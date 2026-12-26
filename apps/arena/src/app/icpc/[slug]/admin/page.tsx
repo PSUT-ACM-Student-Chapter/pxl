@@ -12,7 +12,6 @@ import { baseUrl } from "@/lib/base-url";
 import { getContestStudioData, getIcpcContestBySlug, getIcpcRolePolicy, hasIcpcPermission } from "@/lib/icpc";
 import { getIcpcExportPolicy } from "@/lib/icpc-export-access";
 import { dateTimeFmt } from "@/components/format";
-import { allQuestions, type FormSchema } from "@/lib/form-schema";
 import { findSessionForTarget } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { resolveDomjudgeUrl } from "@/lib/judge-auth";
@@ -36,45 +35,19 @@ import { getContestLockdown, getContestProtectionMode } from "@/lib/contest-lock
 import { getPolicySnapshot, policyForUser } from "@/lib/policy";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { vapidPublicKey } from "@/lib/web-push";
-import { suggestFormImportMapping, type FormImportFieldHint } from "@/lib/icpc-rules";
+import { suggestFormImportMapping } from "@/lib/icpc-rules";
 import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
+import { getLinkedFormSyncSummary } from "@/lib/icpc-form-sync";
+import {
+  extractFormFieldsFromSchema,
+  normalizeParticipantMode,
+  normalizeRegistrationMode,
+} from "@/lib/icpc-registration";
 import { SourceRatingPublishBox } from "@/components/SourceRatingPublishBox";
 import { AdminContestStudio } from "./AdminContestStudio";
 import { loadDomjudgeHealth } from "./domjudge-health";
 
 export const metadata: Metadata = { title: "ICPC Contest Studio · PXL Arena" };
-
-function extractFormFields(schema: unknown): FormImportFieldHint[] {
-  if (!schema || typeof schema !== "object") return [];
-  const obj = schema as { sections?: unknown; fields?: unknown };
-  if (Array.isArray(obj.sections)) {
-    const typed = schema as FormSchema;
-    const blockTitles = new Map<string, string>();
-    for (const sec of typed.sections) {
-      for (const blk of sec.blocks ?? []) {
-        if (blk.title?.trim()) blockTitles.set(blk.id, blk.title.trim());
-      }
-    }
-    return allQuestions(typed).map((q) => {
-      const baseLabel = q.label || q.id;
-      const blockTitle = q.blockId ? blockTitles.get(q.blockId) : undefined;
-      return {
-        id: q.id,
-        label: blockTitle ? `${blockTitle} · ${baseLabel}` : baseLabel,
-        type: q.type,
-        prefill: q.prefill,
-      };
-    });
-  }
-  if (Array.isArray(obj.fields)) {
-    return obj.fields
-      .filter((f): f is { id: string; label?: string; title?: string } =>
-        Boolean(f && typeof f === "object" && typeof (f as { id?: unknown }).id === "string"),
-      )
-      .map((f) => ({ id: f.id, label: f.label || f.title || f.id }));
-  }
-  return [];
-}
 
 export default async function IcpcAdminStudioPage({
   params,
@@ -124,6 +97,7 @@ export default async function IcpcAdminStudioPage({
     clusterTopology,
     contestProtectionMode,
     codeArchiveStats,
+    linkedForm,
   ] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
@@ -200,6 +174,12 @@ export default async function IcpcAdminStudioPage({
         totalWorkspaceFiles: 0,
         archivedSubmissions: 0,
       })),
+      getLinkedFormSyncSummary(
+        contest.id,
+        contest.sourceFormId ?? null,
+        normalizeParticipantMode(contest.participantMode),
+        { includeUnimportedCount: policy.can("forms.manage") },
+      ).catch(() => null),
     ]);
   const roleCountMap = new Map(roleCountsRows.map((r) => [r.roleSlug, Number(r.n)]));
   const staffUserIds = Array.from(new Set(data.staff.map((s) => s.userId)));
@@ -293,6 +273,9 @@ export default async function IcpcAdminStudioPage({
         title: contest.title,
         description: contest.description ?? "",
         status: effectiveStatus,
+        participantMode: normalizeParticipantMode(contest.participantMode),
+        registrationMode: normalizeRegistrationMode(contest.registrationMode),
+        sourceFormId: contest.sourceFormId ?? null,
         isFrozen: contest.isFrozen,
         isEffectivelyFrozen,
         idePolicy: contest.idePolicy,
@@ -355,7 +338,7 @@ export default async function IcpcAdminStudioPage({
       serverNowMs={serverNowMs}
       balloonSummary={data.balloonSummary}
       availableForms={data.availableForms.map((f) => {
-        const fields = extractFormFields(f.schema);
+        const fields = extractFormFieldsFromSchema(f.schema);
         return {
           id: f.id,
           title: f.title,
@@ -364,6 +347,8 @@ export default async function IcpcAdminStudioPage({
           suggestedMapping: suggestFormImportMapping(fields),
         };
       })}
+      linkedForm={linkedForm}
+      canManageForms={policy.can("forms.manage")}
       domjudge={domjudge}
       initialExportPolicy={exportPolicy}
       initialStaff={staffWithPush}

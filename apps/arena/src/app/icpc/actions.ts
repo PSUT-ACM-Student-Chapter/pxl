@@ -13,7 +13,7 @@ import {
   switchContestJudgeBackend,
   switchJudgingModeLive,
 } from "@/lib/icpc-native-judge";
-import { type IcpcJudgeBackend, type IcpcJudgingMode } from "@/lib/icpc-rules";
+import { resolveIcpcContestStatus, type IcpcJudgeBackend, type IcpcJudgingMode } from "@/lib/icpc-rules";
 import { runnerInviteKvKey } from "@/lib/icpc-runner-invite";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import {
@@ -22,12 +22,27 @@ import {
   icpcContests,
   icpcProblems,
   icpcProblemSolutions,
+  icpcSubmissionArchives,
+  icpcSubmissions,
   icpcTeamMembers,
   icpcTeams,
   kv,
   users,
 } from "@/db";
 import type { IcpcBalloonRules } from "@/db/schema";
+import {
+  createLinkedIcpcRegistrationForm,
+  insertIcpcTeamDrafts,
+  syncLinkedFormToIcpcContest,
+} from "@/lib/icpc-form-sync";
+import {
+  evaluateParticipantModeChange,
+  isDraftAllowedForParticipantMode,
+  normalizeParticipantMode,
+  normalizeRegistrationMode,
+  type IcpcParticipantMode,
+  type IcpcRegistrationMode,
+} from "@/lib/icpc-registration";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { setProdDeployPauseState } from "@/lib/prod-deploy-pause";
@@ -75,7 +90,7 @@ import {
   invalidateContestScoreboardCache,
   logIcpcAudit,
 } from "@/lib/icpc-control-plane";
-import { policyForUser } from "@/lib/policy";
+import { guardFeatureWrite, policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
 import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
@@ -166,11 +181,10 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     rawJudgeBackend === "domjudge" || rawJudgeBackend === "shadow" ? rawJudgeBackend : "native";
   const blockPostAcSubmissions = formData.get("blockPostAcSubmissions") === "on";
   const showSubmissionDetails = formData.get("showSubmissionDetails") === "on";
-  const participantMode = formData.get("participantMode") === "solo" ? "solo" : "team";
-  const registrationMode =
-    participantMode === "solo" && formData.get("registrationMode") === "self_register"
-      ? "self_register"
-      : "staff_managed";
+  const participantMode: IcpcParticipantMode = normalizeParticipantMode(formData.get("participantMode"));
+  const registrationMode: IcpcRegistrationMode = normalizeRegistrationMode(formData.get("registrationMode"));
+  const autoCreateForm =
+    registrationMode === "self_register" && formData.get("autoCreateForm") === "on";
   const arenaRated = participantMode === "solo" && formData.get("arenaRated") === "on";
   const rawContestClass = String(formData.get("contestClass") ?? "").trim();
   const contestClass =
@@ -337,9 +351,33 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     }
   }
 
+  let formNote = "";
+  if (createdId && autoCreateForm) {
+    try {
+      const policy = await policyForUser(user);
+      if (policy.can("forms.manage")) {
+        const createdForm = await createLinkedIcpcRegistrationForm({
+          contestId: createdId,
+          contestSlug: slug,
+          contestTitle: title,
+          startsAt,
+          participantMode,
+          actorUserId: user.id,
+        });
+        formNote = ` Linked registration form "/forms/${createdForm.formSlug}".`;
+      } else {
+        formNote = " (Skipped auto-creating registration form — needs forms.manage permission.)";
+      }
+    } catch (err) {
+      console.error("[icpc] auto-create registration form failed:", err);
+      formNote = " (Registration form could not be auto-created — create or link one in Studio Settings.)";
+    }
+  }
+
   invalidateIcpcCache();
   revalidatePath("/icpc");
-  return { ok: true, message: `Contest created.${djNote}${mapNote}`, data: { slug } };
+  revalidatePath("/forms");
+  return { ok: true, message: `Contest created.${djNote}${mapNote}${formNote}`, data: { slug } };
 }
 
 export async function createDomjudgeContestAction(
@@ -481,6 +519,8 @@ const ContestSettingsPatchSchema = z.object({
     .finite()
     .transform((n) => Math.max(0, Math.min(300, Math.round(n))))
     .optional(),
+  participantMode: z.enum(["team", "solo", "both"]).optional(),
+  registrationMode: z.enum(["staff_managed", "self_register"]).optional(),
 });
 
 export async function updateIcpcContestSettingsAction(
@@ -506,6 +546,8 @@ export async function updateIcpcContestSettingsAction(
     domjudgeContestId?: string | null;
     balloonRules?: IcpcBalloonRules;
     submissionCooldownSec?: number;
+    participantMode?: IcpcParticipantMode;
+    registrationMode?: IcpcRegistrationMode;
   },
 ): Promise<ActionResult> {
   const user = await requireUser();
@@ -732,6 +774,68 @@ export async function updateIcpcContestSettingsAction(
         normalizedScheduledFreezeAt !== undefined ||
         clean.freezeMinutesBeforeEnd !== undefined;
 
+      if (clean.participantMode !== undefined && clean.participantMode !== contest.participantMode) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(73431, hashtext(${contest.id}))`);
+        const [freshRows, teamMemberCounts, nativeSubRow, archiveSubRow] = await Promise.all([
+          tx
+            .select({
+              status: icpcContests.status,
+              startsAt: icpcContests.startsAt,
+              endsAt: icpcContests.endsAt,
+              participantMode: icpcContests.participantMode,
+            })
+            .from(icpcContests)
+            .where(eq(icpcContests.id, contest.id))
+            .limit(1),
+          tx
+            .select({
+              teamId: icpcTeams.id,
+              loginUsername: icpcTeams.loginUsername,
+              memberCount: sql<number>`count(${icpcTeamMembers.id})::int`,
+            })
+            .from(icpcTeams)
+            .leftJoin(icpcTeamMembers, eq(icpcTeamMembers.teamId, icpcTeams.id))
+            .where(eq(icpcTeams.contestId, contest.id))
+            .groupBy(icpcTeams.id, icpcTeams.loginUsername),
+          tx
+            .select({ id: icpcSubmissions.id })
+            .from(icpcSubmissions)
+            .where(eq(icpcSubmissions.contestId, contest.id))
+            .limit(1),
+          tx
+            .select({ id: icpcSubmissionArchives.id })
+            .from(icpcSubmissionArchives)
+            .where(eq(icpcSubmissionArchives.contestId, contest.id))
+            .limit(1),
+        ]);
+        const fresh = freshRows[0] ?? contest;
+        let soloTeamCount = 0;
+        let multiMemberTeamCount = 0;
+        for (const t of teamMemberCounts) {
+          if (t.memberCount > 1) multiMemberTeamCount += 1;
+          else if (t.loginUsername.startsWith("solo-") || t.memberCount === 1) soloTeamCount += 1;
+        }
+        const effectiveStatusForMode = resolveIcpcContestStatus(
+          nextStatus ?? fresh.status,
+          startsAtChanged ? nextStartsAt : fresh.startsAt,
+          nextEndsAt ?? fresh.endsAt,
+        );
+        const modeCheck = evaluateParticipantModeChange({
+          currentMode: normalizeParticipantMode(fresh.participantMode),
+          nextMode: clean.participantMode,
+          contestStatus: effectiveStatusForMode,
+          totalTeams: teamMemberCounts.length,
+          soloTeamCount,
+          multiMemberTeamCount,
+          submissionCount: nativeSubRow.length + archiveSubRow.length,
+        });
+        if (!modeCheck.ok) {
+          throw new Error(modeCheck.reason);
+        }
+      }
+
+      const nextParticipantMode = clean.participantMode ?? contest.participantMode;
+
       await tx
         .update(icpcContests)
         .set({
@@ -750,6 +854,14 @@ export async function updateIcpcContestSettingsAction(
           ...(nextDjId !== undefined ? { domjudgeContestId: nextDjId } : {}),
           ...(clean.balloonRules !== undefined ? { balloonRules: clean.balloonRules } : {}),
           ...(clean.submissionCooldownSec !== undefined ? { submissionCooldownSec: clean.submissionCooldownSec } : {}),
+          ...(clean.participantMode !== undefined
+            ? {
+                participantMode: clean.participantMode,
+                ...(nextParticipantMode !== "solo" ? { arenaRated: false, contestClass: null } : {}),
+                ...(nextParticipantMode === "solo" && !contest.contestClass ? { contestClass: "bo" as const } : {}),
+              }
+            : {}),
+          ...(clean.registrationMode !== undefined ? { registrationMode: clean.registrationMode } : {}),
           updatedAt: now,
         })
         .where(eq(icpcContests.id, contest.id));
@@ -2314,233 +2426,158 @@ async function resolveDefaultDomjudgeGroupIds(
   }
 }
 
-async function insertTeamDrafts(
-  contestId: string,
-  drafts: ImportedTeamDraft[],
-  opts: { usernameMode: "slug" | "prefix"; prefix?: string; labSpecText?: string },
-): Promise<{ createdCount: number; linkedUserCount: number; firstTeamId?: string }> {
-  if (drafts.length > MAX_IMPORT_TEAMS) {
-    throw new Error(`Cannot import more than ${MAX_IMPORT_TEAMS} teams at once.`);
+/**
+ * 1-click creation of a pre-mapped Arena Form (Solo, Team, or Mixed) linked to this contest.
+ */
+export async function createAndLinkIcpcRegistrationFormAction(
+  slug: string,
+): Promise<ActionResult<{ formId: string; formSlug: string; formTitle: string }>> {
+  const user = await requireUser();
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  const policy = await policyForUser(user);
+  if (!policy.can("forms.manage")) {
+    return { ok: false, error: "You need forms.manage permission to create registration forms." };
+  }
+  const effectiveStatus = resolveIcpcContestStatus(contest.status, contest.startsAt, contest.endsAt);
+  if (effectiveStatus === "ended" || effectiveStatus === "archived") {
+    return { ok: false, error: "Cannot create a registration form for an ended or archived contest." };
   }
 
-  const existingTeams = await db
-    .select({ loginUsername: icpcTeams.loginUsername, lab: icpcTeams.lab, seat: icpcTeams.seat })
-    .from(icpcTeams)
-    .where(eq(icpcTeams.contestId, contestId));
-  const taken = new Set(existingTeams.map((t) => t.loginUsername));
-  const occupied = new Set(
-    existingTeams.filter((t) => t.lab && t.seat).map((t) => `${t.lab}::${t.seat}`),
-  );
-  const occupiedNormalized = new Set(
-    existingTeams
-      .filter((t) => t.lab && t.seat)
-      .map((t) => `${normalizeSeatKey(t.lab)}::${normalizeSeatKey(t.seat)}`),
-  );
+  try {
+    const created = await createLinkedIcpcRegistrationForm({
+      contestId: contest.id,
+      contestSlug: contest.slug,
+      contestTitle: contest.title,
+      startsAt: contest.startsAt,
+      participantMode: normalizeParticipantMode(contest.participantMode),
+      actorUserId: user.id,
+    });
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath("/icpc");
+    revalidatePath("/forms");
+    return {
+      ok: true,
+      message: `Created & linked "${created.formTitle}" — responses will auto-sync into the contest roster.`,
+      data: created,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not create registration form." };
+  }
+}
 
-  const trimmedSpec = opts.labSpecText?.trim() ?? "";
-  let autoSeats: Array<{ lab: string; seat: string } | null | undefined> = [];
-  if (trimmedSpec) {
-    const labs = parseLabCapacities(trimmedSpec);
-    autoSeats = labs.length > 0 ? assignLabSeats(drafts.length, labs, "PC-", occupied) : [];
-  } else {
-    // Auto-reuse saved visual lab blueprints when no explicit lab spec was provided.
-    try {
-      const rawBp = await getKv(labBlueprintsKvKey(contestId));
-      const blueprints = parseLabBlueprints(rawBp);
-      if (blueprints.length > 0) {
-        const freeSlots: Array<{ lab: string; seat: string }> = [];
-        for (const lab of blueprints) {
-          const isFloorplan = Boolean(lab.floorPlanDataUrl);
-          const seats = getActiveBlueprintSeats(lab)
-            .filter((s) => s.kind === "seat" && !s.blocked)
-            .sort((a, b) =>
-              isFloorplan
-                ? Math.floor((a.yPct ?? 0) / 5) - Math.floor((b.yPct ?? 0) / 5) || (a.xPct ?? 0) - (b.xPct ?? 0)
-                : a.row - b.row || a.col - b.col,
-            );
-          const labKey = normalizeSeatKey(lab.name);
-          for (const s of seats) {
-            const key = `${labKey}::${normalizeSeatKey(s.label)}`;
-            if (!occupiedNormalized.has(key)) {
-              occupiedNormalized.add(key);
-              freeSlots.push({ lab: lab.name, seat: s.label });
-            }
-          }
-        }
-        autoSeats = freeSlots.slice(0, drafts.length);
-      }
-    } catch {
-      autoSeats = [];
+/**
+ * Link or unlink an existing Arena Form to an ICPC contest without manual field mapping.
+ */
+export async function linkIcpcRegistrationFormAction(
+  slug: string,
+  formId: string | null,
+): Promise<ActionResult> {
+  const user = await requireUser();
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  let nextFormId: string | null = null;
+  let linkedTitle: string | null = null;
+  if (formId !== null && formId.trim() !== "") {
+    const effectiveStatus = resolveIcpcContestStatus(contest.status, contest.startsAt, contest.endsAt);
+    if (effectiveStatus === "ended" || effectiveStatus === "archived") {
+      return { ok: false, error: "Cannot link a registration form to an ended or archived contest." };
     }
-  }
-
-  // Look up existing Arena users (non-banned, non-ephemeral test) and already-linked contest users in parallel.
-  const directUserIds = Array.from(
-    new Set(
-      drafts
-        .flatMap((d) => d.members.map((m) => m.userId))
-        .filter((id): id is string => Boolean(id)),
-    ),
-  );
-  const allEmails = Array.from(
-    new Set(
-      drafts
-        .flatMap((d) => d.members.map((m) => m.email?.toLowerCase()))
-        .filter((e): e is string => Boolean(e)),
-    ),
-  );
-  const allStudentIds = Array.from(
-    new Set(
-      drafts
-        .flatMap((d) => d.members.map((m) => m.studentId))
-        .filter((sid): sid is string => Boolean(sid && /^\d{7,10}$/.test(sid))),
-    ),
-  );
-
-  const activeUserFilter = and(eq(users.banned, false), isNull(users.testExpiresAt));
-  const [existingLinkedRows, validDirectUsers, matchedByEmail, matchedBySid] = await Promise.all([
-    db
-      .select({ userId: icpcTeamMembers.userId })
-      .from(icpcTeamMembers)
-      .innerJoin(icpcTeams, eq(icpcTeamMembers.teamId, icpcTeams.id))
-      .where(and(eq(icpcTeams.contestId, contestId), isNotNull(icpcTeamMembers.userId))),
-    directUserIds.length > 0
-      ? db
-          .select({ id: users.id })
-          .from(users)
-          .where(and(activeUserFilter, inArray(users.id, directUserIds)))
-      : Promise.resolve([]),
-    allEmails.length > 0
-      ? db
-          .select({ id: users.id, email: users.email })
-          .from(users)
-          .where(and(activeUserFilter, inArray(sql`lower(${users.email})`, allEmails)))
-          .orderBy(asc(users.createdAt))
-      : Promise.resolve([]),
-    allStudentIds.length > 0
-      ? db
-          .select({ id: users.id, email: users.email, studentId: users.studentId })
-          .from(users)
-          .where(and(activeUserFilter, inArray(users.studentId, allStudentIds)))
-          .orderBy(asc(users.createdAt))
-      : Promise.resolve([]),
-  ]);
-
-  const validDirectUserIds = new Set(validDirectUsers.map((u) => u.id));
-  const userIdByEmail = new Map<string, string>();
-  for (const u of matchedByEmail) {
-    const key = u.email.toLowerCase();
-    if (!userIdByEmail.has(key)) userIdByEmail.set(key, u.id);
-  }
-  const wantedSidSet = new Set(allStudentIds);
-  const userBySid = new Map<string, { id: string; email: string }>();
-  for (const u of matchedBySid) {
-    const sid = u.studentId ?? extractStudentIdFromEmail(u.email);
-    if (sid && wantedSidSet.has(sid) && !userBySid.has(sid)) {
-      userBySid.set(sid, u);
+    const policy = await policyForUser(user);
+    if (!policy.can("forms.manage")) {
+      return { ok: false, error: "You need forms.manage permission to link an Arena form." };
     }
+    const cleanId = formId.trim();
+    if (!UUID_RE.test(cleanId)) return { ok: false, error: "Invalid form ID." };
+    const [activeForm] = await db
+      .select({ id: forms.id, title: forms.title })
+      .from(forms)
+      .where(and(eq(forms.id, cleanId), isNull(forms.deletedAt)))
+      .limit(1);
+    if (!activeForm) return { ok: false, error: "Selected form was deleted or not found." };
+    nextFormId = activeForm.id;
+    linkedTitle = activeForm.title;
   }
 
-  // Prevent linking the same Arena user to multiple teams in the same contest,
-  // prioritizing verified form submitters (m.userId) over untrusted typed Student IDs/emails.
-  const claimedUserIds = new Set(
-    existingLinkedRows.map((r) => r.userId).filter((id): id is string => Boolean(id)),
-  );
-  const reservedSubmitterIds = new Set<string>();
-  for (const d of drafts) {
-    for (const m of d.members) {
-      if (m.userId && validDirectUserIds.has(m.userId) && !claimedUserIds.has(m.userId)) {
-        reservedSubmitterIds.add(m.userId);
-      }
-    }
+  await db
+    .update(icpcContests)
+    .set({
+      sourceFormId: nextFormId,
+      ...(nextFormId ? { registrationMode: "self_register" as const } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(icpcContests.id, contest.id));
+
+  invalidateIcpcCache();
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath("/icpc");
+  return {
+    ok: true,
+    message: nextFormId
+      ? `Linked "${linkedTitle}" — responses will auto-sync to the roster.`
+      : "Unlinked registration form.",
+  };
+}
+
+/**
+ * 1-click zero-mapping sync of new responses/teams from the contest's linked Arena Form.
+ */
+export async function syncLinkedFormRosterAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  const policy = await policyForUser(user);
+  if (!policy.can("forms.manage")) {
+    return { ok: false, error: "You need forms.manage permission to sync form registrations." };
+  }
+  if (!contest.sourceFormId) {
+    return { ok: false, error: "No registration form is linked to this contest yet." };
   }
 
-  // Pre-compute usernames synchronously, then hash passcodes in bounded batches so large imports never OOM scrypt.
-  let seq = existingTeams.length + 1;
-  const staged = drafts.map((d, i) => {
-    const loginUsername =
-      opts.usernameMode === "slug"
-        ? slugifyTeamUsername(d.name, taken)
-        : generateSequentialUsername(opts.prefix || "team", seq++, taken);
-    const passcode = generateHumanPasscode();
-    return { draft: d, loginUsername, passcode, assigned: autoSeats[i] };
-  });
+  try {
+    const res = await syncLinkedFormToIcpcContest(contest.id);
+    const syncNote =
+      res.createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+    const dupNote =
+      res.skippedDuplicateMembers > 0
+        ? ` Skipped ${res.skippedDuplicateMembers} duplicate registration${res.skippedDuplicateMembers === 1 ? "" : "s"} (member already registered).`
+        : "";
+    const lockNote =
+      res.skippedLockedTeamNames.length > 0
+        ? ` Skipped locked team(s): ${res.skippedLockedTeamNames.join(", ")}.`
+        : "";
 
-  const HASH_CONCURRENCY = 8;
-  const prepared: Array<{
-    draft: ImportedTeamDraft;
-    row: typeof icpcTeams.$inferInsert;
-  }> = [];
-  for (let i = 0; i < staged.length; i += HASH_CONCURRENCY) {
-    const slice = staged.slice(i, i + HASH_CONCURRENCY);
-    const batch = await Promise.all(
-      slice.map(async ({ draft: d, loginUsername, passcode, assigned }) => {
-        const passcodeHash = await hashPasscode(passcode);
-        return {
-          draft: d,
-          row: {
-            contestId,
-            name: d.name,
-            affiliation: d.affiliation,
-            category: d.category,
-            lab: d.lab ?? assigned?.lab ?? null,
-            seat: d.seat ?? assigned?.seat ?? null,
-            loginUsername,
-            passcodeHash,
-            passcodeEncrypted: encryptPasscode(passcode),
-            sourceResponseId: d.sourceResponseId ?? null,
-          },
-        };
-      }),
-    );
-    prepared.push(...batch);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    revalidatePath(`/icpc/${slug}`);
+    revalidatePath(`/icpc/${slug}/print`);
+    return {
+      ok: true,
+      message:
+        res.createdCount > 0
+          ? `Synced ${res.createdCount} new entry${res.createdCount === 1 ? "" : " entries"}${res.linkedUserCount > 0 ? ` (${res.linkedUserCount} Arena account(s) linked)` : ""}.${syncNote}${dupNote}${lockNote}`
+          : `Roster is already up to date.${dupNote}${lockNote}`,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Form roster sync failed." };
   }
-
-  let linkedUserCount = 0;
-  const firstTeamId = await db.transaction(async (tx) => {
-    const inserted = await tx
-      .insert(icpcTeams)
-      .values(prepared.map((p) => p.row))
-      .returning({ id: icpcTeams.id });
-
-    const memberRows = inserted.flatMap((team, idx) =>
-      prepared[idx].draft.members.map((m) => {
-        const emailLower = m.email?.toLowerCase() ?? null;
-        const sidMatch = m.studentId ? userBySid.get(m.studentId) : undefined;
-        const verifiedDirect = m.userId && validDirectUserIds.has(m.userId) ? m.userId : null;
-        const candidateUserId =
-          verifiedDirect ?? (emailLower ? userIdByEmail.get(emailLower) : undefined) ?? sidMatch?.id ?? null;
-
-        let resolvedUserId: string | null = null;
-        if (candidateUserId && !claimedUserIds.has(candidateUserId)) {
-          // Do not let an untrusted typed Student ID/email steal a userId reserved for a verified form submitter.
-          if (verifiedDirect === candidateUserId || !reservedSubmitterIds.has(candidateUserId)) {
-            resolvedUserId = candidateUserId;
-            claimedUserIds.add(candidateUserId);
-            linkedUserCount++;
-          }
-        }
-
-        const resolvedEmail = emailLower ?? sidMatch?.email.toLowerCase() ?? null;
-        const resolvedSid = m.studentId ?? extractStudentIdFromEmail(resolvedEmail);
-        return {
-          teamId: team.id,
-          userId: resolvedUserId,
-          displayName: m.displayName,
-          email: resolvedEmail,
-          studentId: resolvedSid,
-        };
-      }),
-    );
-    if (memberRows.length > 0) {
-      await tx.insert(icpcTeamMembers).values(memberRows);
-    }
-    return inserted[0]?.id;
-  });
-
-  await enrollIcpcTeamUsersInContestMode(contestId).catch(() => {});
-
-  return { createdCount: drafts.length, linkedUserCount, firstTeamId };
 }
 
 async function syncContestTeamsToDomjudgeInternal(
@@ -2711,30 +2748,46 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
         ? ` Note: skipped locked team${skippedLockedTeamNames.length === 1 ? "" : "s"} (${skippedLockedTeamNames.join(", ")}) because a member was imported earlier — remove the old solo team and re-sync to import the merged team.`
         : "";
 
-    const drafts = [
+    const participantMode = normalizeParticipantMode(contest.participantMode);
+    const rawDrafts = [
       ...formedTeamDrafts,
       ...extractTeamsFromFormResponses(remainingResponses, mapping, already),
     ];
+    const drafts = rawDrafts.filter((d) => isDraftAllowedForParticipantMode(d, participantMode));
+    const skippedFormatCount = rawDrafts.length - drafts.length;
+    const formatNote =
+      skippedFormatCount > 0
+        ? ` Skipped ${skippedFormatCount} ${skippedFormatCount === 1 ? "entry" : "entries"} incompatible with ${participantMode} format.`
+        : "";
     if (drafts.length === 0) {
-      return { ok: true, message: `No new active form responses to import.${skippedNote}` };
+      return { ok: true, message: `No new eligible active form responses to import.${formatNote}${skippedNote}` };
     }
 
-    const { createdCount, linkedUserCount } = await insertTeamDrafts(contest.id, drafts, {
-      usernameMode,
-      prefix,
-      labSpecText,
-    });
+    const { createdCount, linkedUserCount, skippedDuplicateMembers } = await insertIcpcTeamDrafts(
+      contest.id,
+      drafts,
+      {
+        usernameMode,
+        prefix,
+        labSpecText,
+        blockDuplicateMembers: true,
+      },
+    );
     await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
 
     const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
     const linkedNote = linkedUserCount > 0 ? ` (${linkedUserCount} Arena account(s) linked)` : "";
+    const dupNote =
+      skippedDuplicateMembers > 0
+        ? ` Skipped ${skippedDuplicateMembers} duplicate registration${skippedDuplicateMembers === 1 ? "" : "s"}.`
+        : "";
 
     invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/admin`, "layout");
     revalidatePath(`/icpc/${slug}/print`);
     return {
       ok: true,
-      message: `Imported ${createdCount} new team(s) from active form responses${linkedNote}.${syncNote}${skippedNote}`,
+      message: `Imported ${createdCount} new team(s) from active form responses${linkedNote}.${syncNote}${dupNote}${formatNote}${skippedNote}`,
     };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Form import failed." };
@@ -2761,7 +2814,7 @@ export async function importTeamsCsvAction(slug: string, formData: FormData): Pr
   if (drafts.length === 0) return { ok: false, error: "No valid teams found in CSV." };
 
   try {
-    const { createdCount } = await insertTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
+    const { createdCount } = await insertIcpcTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
     const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
 
     invalidateIcpcCache();
@@ -2801,7 +2854,7 @@ export async function createWalkInTeamAction(
     : [];
 
   try {
-    const { firstTeamId } = await insertTeamDrafts(
+    const { firstTeamId } = await insertIcpcTeamDrafts(
       contest.id,
       [{ name, affiliation, category: "official", lab, seat, members }],
       { usernameMode, prefix: "walkin-" },
@@ -2871,7 +2924,7 @@ export async function registerSingleTeamAction(
   }
 
   try {
-    const { firstTeamId } = await insertTeamDrafts(
+    const { firstTeamId } = await insertIcpcTeamDrafts(
       contest.id,
       [{ name, affiliation, category, lab, seat, members }],
       { usernameMode, prefix },

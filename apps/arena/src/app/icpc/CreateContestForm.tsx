@@ -17,8 +17,9 @@ export function CreateContestForm({
 }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
-  const [participantMode, setParticipantMode] = useState<"team" | "solo">("team");
+  const [participantMode, setParticipantMode] = useState<"team" | "solo" | "both">("team");
   const [registrationMode, setRegistrationMode] = useState<"staff_managed" | "self_register">("staff_managed");
+  const [autoCreateForm, setAutoCreateForm] = useState(true);
   const [arenaRated, setArenaRated] = useState(true);
   const [contestClass, setContestClass] = useState<ContestClassId>("bo");
   const [ratedMin, setRatedMin] = useState<string>("");
@@ -37,11 +38,25 @@ export function CreateContestForm({
     setAllowUnrated(def.defaultAllowUnrated);
   }
 
+  function handleSelectFormat(next: "team" | "solo" | "both") {
+    setParticipantMode(next);
+    if (next === "solo") {
+      setRegistrationMode("self_register");
+      setAutoCreateForm(false);
+    } else if (next === "both") {
+      setRegistrationMode("self_register");
+      setAutoCreateForm(true);
+    } else {
+      setAutoCreateForm(true);
+    }
+  }
+
   function handleClose() {
     if (pending) return;
     setError(null);
     setParticipantMode("team");
     setRegistrationMode("staff_managed");
+    setAutoCreateForm(true);
     setArenaRated(true);
     selectMascotClass("bo");
     setJudgeBackend("native");
@@ -92,6 +107,7 @@ export function CreateContestForm({
               }
               setParticipantMode("team");
               setRegistrationMode("staff_managed");
+              setAutoCreateForm(true);
               setArenaRated(true);
               selectMascotClass("bo");
               setJudgeBackend("native");
@@ -119,51 +135,100 @@ export function CreateContestForm({
           />
         </div>
 
-        {/* Participant Format & Solo Online Arena Rating */}
-        <div className="space-y-3 rounded-[2px] border border-line-soft bg-surface/70 p-3 sm:col-span-2">
+        {/* Two Plain Controls: Format [ Team | Solo | Both ] & Registration [ Open | Closed ] */}
+        <div className="space-y-3 rounded-[2px] border border-line-soft bg-subtle/50 p-3 sm:col-span-2">
+          <input type="hidden" name="participantMode" value={participantMode} />
+          <input type="hidden" name="registrationMode" value={registrationMode} />
+
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <label htmlFor="create-participant-mode" className="block font-term text-sm uppercase text-ink/75">
-                Contest Format
-              </label>
-              <select
-                id="create-participant-mode"
-                name="participantMode"
-                value={participantMode}
-                onChange={(e) => {
-                  const next = e.target.value === "solo" ? "solo" : "team";
-                  setParticipantMode(next);
-                  setRegistrationMode(next === "solo" ? "self_register" : "staff_managed");
-                }}
-                className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
-              >
-                <option value="team">Team ICPC Contest (1–3 members)</option>
-                <option value="solo">Solo Round (Individual · Arena Rated)</option>
-              </select>
+            <div className="space-y-1.5">
+              <span className="block font-term text-sm uppercase text-ink/75">Format</span>
+              <div className="grid grid-cols-3 gap-1" role="group" aria-label="Contest format">
+                {(
+                  [
+                    ["team", "Team"],
+                    ["solo", "Solo"],
+                    ["both", "Both"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={participantMode === mode}
+                    onClick={() => handleSelectFormat(mode)}
+                    className={`min-h-10 cursor-pointer rounded-[2px] border-2 px-2 py-1.5 font-mono text-xs font-bold uppercase transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                      participantMode === mode
+                        ? "border-control bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "border-line-soft bg-surface text-ink hover:border-control"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-ink/70">
+                {participantMode === "team"
+                  ? "Team entries (2–3 members)."
+                  : participantMode === "solo"
+                    ? "Individual contestants (optional Arena Rating)."
+                    : "Allows both teams and solo contestants in the same contest."}
+              </p>
             </div>
 
-            {participantMode === "solo" ? (
-              <div className="space-y-1">
-                <label htmlFor="create-registration-mode" className="block font-term text-sm uppercase text-ink/75">
-                  Registration Flow
-                </label>
-                <select
-                  id="create-registration-mode"
-                  name="registrationMode"
-                  value={registrationMode}
-                  onChange={(e) =>
-                    setRegistrationMode(e.target.value === "staff_managed" ? "staff_managed" : "self_register")
-                  }
-                  className="w-full border-2 border-control bg-surface px-3 py-2 font-term text-base focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2"
-                >
-                  <option value="self_register">Online Self-Register (1-Click Arena Login)</option>
-                  <option value="staff_managed">Staff-Managed (Lab Passcodes)</option>
-                </select>
+            <div className="space-y-1.5">
+              <span className="block font-term text-sm uppercase text-ink/75">Registration</span>
+              <div className="grid grid-cols-2 gap-1" role="group" aria-label="Registration mode">
+                {(
+                  [
+                    ["self_register", "Open"],
+                    ["staff_managed", "Closed (Staff)"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={registrationMode === mode}
+                    onClick={() => setRegistrationMode(mode)}
+                    className={`min-h-10 cursor-pointer rounded-[2px] border-2 px-2 py-1.5 font-mono text-xs font-bold uppercase transition-colors focus-visible:outline-[3px] focus-visible:outline-amber focus-visible:outline-offset-2 pointer-coarse:min-h-11 ${
+                      registrationMode === mode
+                        ? "border-control bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "border-line-soft bg-surface text-ink hover:border-control"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
-            ) : (
-              <input type="hidden" name="registrationMode" value="staff_managed" />
-            )}
+              <p className="text-[11px] text-ink/70">
+                {registrationMode === "self_register"
+                  ? participantMode === "solo"
+                    ? autoCreateForm
+                      ? "Creates a short pre-linked Solo registration form."
+                      : "1-click Arena registration (or link a Solo form later)."
+                    : autoCreateForm
+                      ? "Students register via linked form (with Arena Team prefill & auto-sync)."
+                      : "You can create or link a registration form later in Admin Studio."
+                  : "Passcode-only / staff-managed roster (CSV or manual import)."}
+              </p>
+            </div>
           </div>
+
+          {registrationMode === "self_register" && (
+            <label className="flex cursor-pointer items-center gap-2 border-t border-line-soft pt-2.5 text-xs text-ink pointer-coarse:min-h-11">
+              <input
+                type="checkbox"
+                name="autoCreateForm"
+                checked={autoCreateForm}
+                onChange={(e) => setAutoCreateForm(e.target.checked)}
+                className="h-4 w-4 accent-acm"
+              />
+              <span>
+                {participantMode === "solo"
+                  ? "Use a registration form instead of 1-click button (adds a pre-linked Solo form)"
+                  : "Auto-create & link Registration Form (Arena Team prefill + Team Finder + auto-sync)"}
+              </span>
+            </label>
+          )}
 
           {participantMode === "solo" ? (
             <div className="space-y-3 border-t border-line-soft pt-3">

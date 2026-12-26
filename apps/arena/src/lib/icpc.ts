@@ -1277,13 +1277,23 @@ export async function loadFormResponsesForImport(formId: string) {
 export async function findOrLinkIcpcTeamForUser(
   contestId: string,
   user: Pick<User, "id" | "email"> & { studentId?: string | null },
-): Promise<{ id: string; name: string; domjudgeTeamId: string | null; lab: string | null; seat: string | null } | null> {
+): Promise<{
+  id: string;
+  name: string;
+  domjudgeTeamId: string | null;
+  lab: string | null;
+  seat: string | null;
+  category: "official" | "unofficial" | "guest";
+  loginUsername: string;
+} | null> {
   const selectTeam = {
     id: icpcTeams.id,
     name: icpcTeams.name,
     domjudgeTeamId: icpcTeams.domjudgeTeamId,
     lab: icpcTeams.lab,
     seat: icpcTeams.seat,
+    category: icpcTeams.category,
+    loginUsername: icpcTeams.loginUsername,
   };
 
   const [direct] = await db
@@ -1307,6 +1317,8 @@ export async function findOrLinkIcpcTeamForUser(
     domjudgeTeamId: icpcTeams.domjudgeTeamId,
     lab: icpcTeams.lab,
     seat: icpcTeams.seat,
+    category: icpcTeams.category,
+    loginUsername: icpcTeams.loginUsername,
   };
 
   // Query by indexed studentId first so Postgres uses icpc_team_members_student_id_idx;
@@ -1320,6 +1332,8 @@ export async function findOrLinkIcpcTeamForUser(
         domjudgeTeamId: string | null;
         lab: string | null;
         seat: string | null;
+        category: "official" | "unofficial" | "guest";
+        loginUsername: string;
       }
     | undefined;
 
@@ -1371,6 +1385,8 @@ export async function findOrLinkIcpcTeamForUser(
       domjudgeTeamId: candidate.domjudgeTeamId,
       lab: candidate.lab,
       seat: candidate.seat,
+      category: candidate.category,
+      loginUsername: candidate.loginUsername,
     };
   }
 
