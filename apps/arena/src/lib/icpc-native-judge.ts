@@ -20,6 +20,12 @@ import { canonicalJson, getLocalCasStore, MAX_CAS_INGEST_ZIP_BYTES, sha256Hex } 
 import { bumpCasRevisionGen } from "./cas-auth";
 import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { formatHlc, hlcTick, newUlid, parseHlc, type HlcTimestamp } from "./icpc-cluster-clock";
+import {
+  buildCoordinatorTickets,
+  isCoordinatorEnabled,
+  pushCoordinatorTicket,
+  pushCoordinatorTicketsBatch,
+} from "./icpc-coordinator-client";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
@@ -783,6 +789,7 @@ export async function submitNativeSolution(params: {
     const row = inserted;
     let balloonChanged = false;
 
+    let enqueuedJobId: string | null = null;
     if (memoized && memoJudgementId) {
       await tx.insert(icpcJudgements).values({
         id: memoJudgementId,
@@ -813,10 +820,11 @@ export async function submitNativeSolution(params: {
         });
       }
     } else if (!isPureManual) {
+      enqueuedJobId = newUlid(now.getTime());
       await tx
         .insert(judgeJobs)
         .values({
-          id: newUlid(now.getTime()),
+          id: enqueuedJobId,
           kind: "submission",
           contestId: params.contestId,
           submissionId: row.id,
@@ -880,12 +888,27 @@ export async function submitNativeSolution(params: {
       });
     }
 
-    return { row, deduplicated: false, usedMemo: Boolean(memoized), balloonChanged };
+    return { row, deduplicated: false, usedMemo: Boolean(memoized), balloonChanged, enqueuedJobId };
   });
 
   if (!created.deduplicated) {
     if (!isPureManual && !created.usedMemo) {
       notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: 2 });
+      if (created.enqueuedJobId && isCoordinatorEnabled()) {
+        void pushCoordinatorTicket({
+          jobId: created.enqueuedJobId,
+          kind: "submission",
+          contestId: params.contestId,
+          submissionId: created.row.id,
+          problemId: params.problemId,
+          manifestSha256: params.manifestSha256,
+          sourceSha256,
+          teamId: params.teamId,
+          priority: 0,
+          requiredPool: "official",
+          enqueuedAtMs: created.row.submittedAt.getTime(),
+        }).catch(() => {});
+      }
     }
     const prevGen = getIcpcCacheGen();
     const nextGen = bumpIcpcCacheGen();
@@ -1168,9 +1191,11 @@ export async function switchJudgingModeLive(params: {
       }
     }
 
+    const insertedJobIds = new Set<string>();
     for (let i = 0; i < jobsToInsert.length; i += BULK_SQL_CHUNK) {
       const chunk = jobsToInsert.slice(i, i + BULK_SQL_CHUNK);
-      await tx.insert(judgeJobs).values(chunk).onConflictDoNothing();
+      const inserted = await tx.insert(judgeJobs).values(chunk).onConflictDoNothing().returning({ id: judgeJobs.id });
+      for (const r of inserted) insertedJobIds.add(r.id);
     }
 
     await appendClusterEvent(tx, {
@@ -1187,15 +1212,27 @@ export async function switchJudgingModeLive(params: {
       },
     });
 
-    return { publishedImmediately, queuedForAuto, preservedManualLocked };
+    const coordinatorBatch = buildCoordinatorTickets(
+      jobsToInsert.filter((j) => insertedJobIds.has(j.id)),
+      { kind: "submission", requiredPool: "official" },
+    );
+
+    return { publishedImmediately, queuedForAuto, preservedManualLocked, coordinatorBatch };
   });
 
   if (stats.queuedForAuto > 0) {
     notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, stats.queuedForAuto) });
+    if (isCoordinatorEnabled() && stats.coordinatorBatch && stats.coordinatorBatch.length > 0) {
+      void pushCoordinatorTicketsBatch(stats.coordinatorBatch).catch(() => {});
+    }
   }
   bumpIcpcCacheGen();
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
-  return stats;
+  return {
+    publishedImmediately: stats.publishedImmediately,
+    queuedForAuto: stats.queuedForAuto,
+    preservedManualLocked: stats.preservedManualLocked,
+  };
 }
 
 /** Switch contest judge backend (`domjudge` | `native` | `shadow`) live with HLC + configVersion bump. */

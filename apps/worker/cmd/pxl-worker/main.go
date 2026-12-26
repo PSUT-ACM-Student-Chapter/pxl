@@ -23,6 +23,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/casproxy"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/client"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/clustersync"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/coordinator"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/doctor"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/peercas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/runner"
@@ -61,6 +62,10 @@ func main() {
 		if err := runSSERelay(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker sse-relay: %v", err)
 		}
+	case "coordinator":
+		if err := runCoordinator(os.Args[2:]); err != nil {
+			log.Fatalf("pxl-worker coordinator: %v", err)
+		}
 	case "join":
 		if err := runJoin(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker: %v", err)
@@ -77,6 +82,7 @@ func printUsage() {
 	fmt.Println("  pxl-worker cas-proxy --upstream <url> [--listen 0.0.0.0:8090] [--cas-dir /var/lib/pxl-cas-proxy] [--cas-max-gb 16]")
 	fmt.Println("  PXL_NODE_TOKEN=... pxl-worker cluster-sync --primary <url> --local <url> --contest-id <uuid> [--health-listen 127.0.0.1:8095]")
 	fmt.Println("  PXL_PROJECTOR_KEY=... pxl-worker sse-relay --upstream <url> --slug <contest-slug> [--listen 0.0.0.0:8096] [--max-clients 10000]")
+	fmt.Println("  PXL_COORDINATOR_SECRET=... pxl-worker coordinator [--arena <url>] [--listen 127.0.0.1:8097] [--max-queue 10000] [--grace-sec 7]")
 	fmt.Println("  pxl-worker doctor [--cas-dir /var/lib/pxl-cas] [--json]")
 	fmt.Println("  pxl-worker calibrate")
 	fmt.Println("  pxl-worker version")
@@ -833,3 +839,120 @@ func runSSERelay(args []string) error {
 	}
 }
 
+func runCoordinator(args []string) error {
+	fs := flag.NewFlagSet("coordinator", flag.ExitOnError)
+	listenFlag := fs.String("listen", envStrOrDefault("PXL_COORDINATOR_LISTEN", "127.0.0.1:8097"), "HTTP/2 + HTTP/1.1 listen address")
+	arenaFlag := fs.String("arena", strings.TrimSpace(os.Getenv("PXL_ARENA_URL")), "Optional Arena base URL for sliding-window pending job recovery")
+	secretFlag := fs.String("secret", strings.TrimSpace(os.Getenv("PXL_COORDINATOR_SECRET")), "Shared secret (prefer PXL_COORDINATOR_SECRET env var)")
+	maxQueueFlag := fs.Int("max-queue", envIntOrDefault("PXL_COORDINATOR_MAX_QUEUE", coordinator.DefaultMaxQueueSize), "Hard in-memory metadata ticket cap")
+	graceSecFlag := fs.Int("grace-sec", envIntOrDefault("PXL_COORDINATOR_GRACE_SEC", 7), "Startup reconciliation grace window in seconds (5-10s recommended)")
+	leaseSecFlag := fs.Int("lease-sec", envIntOrDefault("PXL_COORDINATOR_LEASE_SEC", 15), "Worker lease TTL in seconds")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	secret := strings.TrimSpace(*secretFlag)
+	if len(secret) < 16 {
+		return fmt.Errorf("PXL_COORDINATOR_SECRET (or --secret) must be at least 16 characters")
+	}
+	arenaURL, err := coordinator.ValidateArenaURL(*arenaFlag)
+	if err != nil {
+		return fmt.Errorf("invalid --arena / PXL_ARENA_URL: %w", err)
+	}
+	graceSec := *graceSecFlag
+	if graceSec < 0 {
+		graceSec = 0
+	}
+	if graceSec > 30 {
+		graceSec = 30
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
+	defer stop()
+
+	var srv *coordinator.Server
+	refillCh := make(chan struct{}, 1)
+	var onRefill func()
+	if arenaURL != "" {
+		onRefill = func() {
+			select {
+			case refillCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	broker := coordinator.NewBroker(coordinator.Config{
+		MaxQueueSize:   *maxQueueFlag,
+		GraceWindow:    time.Duration(graceSec) * time.Second,
+		LeaseTTL:       time.Duration(*leaseSecFlag) * time.Second,
+		OnRefillNeeded: onRefill,
+	})
+	defer broker.Close()
+
+	srv = coordinator.NewServer(broker, secret, arenaURL)
+
+	ln, err := net.Listen("tcp", strings.TrimSpace(*listenFlag))
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", *listenFlag, err)
+	}
+
+	// Enable both HTTP/1.1 and unencrypted HTTP/2 (h2c) for multiplexed <1ms dispatch inside Docker/LAN.
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+
+	httpSrv := &http.Server{
+		Handler:           srv,
+		Protocols:         &protocols,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+
+	// Startup sliding-window recovery (bounded <=500 IDs/page) + reactive low-water refill loop.
+	var bgWg sync.WaitGroup
+	if arenaURL != "" {
+		bgWg.Add(1)
+		go func() {
+			defer bgWg.Done()
+			if _, err := srv.RefillFromArena(ctx, true); err != nil && ctx.Err() == nil {
+				log.Printf("[coordinator] initial sliding-window recovery skipped/failed: %v", err)
+			}
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-refillCh:
+					if _, err := srv.RefillFromArena(ctx, false); err != nil && ctx.Err() == nil {
+						log.Printf("[coordinator] sliding-window refill error: %v", err)
+					}
+				}
+			}
+		}()
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("[coordinator] listening on http://%s (maxQueue=%d, grace=%ds, arenaRecovery=%v)",
+			ln.Addr().String(), *maxQueueFlag, graceSec, arenaURL != "")
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	select {
+	case serveErr := <-errCh:
+		stop()
+		bgWg.Wait()
+		return serveErr
+	case <-ctx.Done():
+		log.Printf("[coordinator] shutdown signal received — draining HTTP server...")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		bgWg.Wait()
+		return nil
+	}
+}

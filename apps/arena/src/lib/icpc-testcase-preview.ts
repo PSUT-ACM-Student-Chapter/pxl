@@ -18,6 +18,13 @@ import { bumpCasRevisionGen } from "./cas-auth";
 import { invalidateBalloonQueueCache } from "./icpc-balloons";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { newUlid } from "./icpc-cluster-clock";
+import {
+  ackCoordinatorJobsBatch,
+  buildCoordinatorTickets,
+  isCoordinatorEnabled,
+  pushCoordinatorTicketsBatch,
+  type CoordinatorTicket,
+} from "./icpc-coordinator-client";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { invalidateJudgeConsoleCache } from "./icpc-judge";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
@@ -251,7 +258,7 @@ export async function stageTestcasePreview(params: {
   const totalTargets = models.length + selectedSubs.length;
   const now = new Date();
 
-  const previewId = await db.transaction(async (tx) => {
+  const previewResult = await db.transaction(async (tx) => {
     const [preview] = await tx
       .insert(icpcTestcasePreviews)
       .values({
@@ -338,16 +345,22 @@ export async function stageTestcasePreview(params: {
       await tx.insert(judgeJobs).values(jobsToInsert.slice(i, i + BULK_CHUNK));
     }
 
-    return preview.id;
+    return {
+      previewId: preview.id,
+      coordinatorBatch: buildCoordinatorTickets(jobsToInsert, { kind: "shadow_testcase", requiredPool: "official" }),
+    };
   });
 
   // Expose the two draft CAS hashes to scoped contest workers immediately.
   bumpCasRevisionGen();
   if (totalTargets > 0) {
     notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, totalTargets) });
+    if (isCoordinatorEnabled() && previewResult.coordinatorBatch.length > 0) {
+      void pushCoordinatorTicketsBatch(previewResult.coordinatorBatch).catch(() => {});
+    }
   }
 
-  return { previewId, totalTargets };
+  return { previewId: previewResult.previewId, totalTargets };
 }
 
 export async function listContestTestcasePreviews(contestId: string): Promise<TestcasePreviewSummary[]> {
@@ -483,7 +496,7 @@ export async function discardTestcasePreview(params: {
   }
 
   // Cancel any still-queued shadow jobs for this preview.
-  await db
+  const canceledShadow = await db
     .update(judgeJobs)
     .set({ status: "canceled", lastError: "Preview discarded", updatedAt: now })
     .where(
@@ -493,7 +506,12 @@ export async function discardTestcasePreview(params: {
         eq(judgeJobs.status, "queued"),
         sql`${judgeJobs.payloadJson}->>'previewId' = ${params.previewId}`,
       ),
-    );
+    )
+    .returning({ id: judgeJobs.id });
+
+  if (canceledShadow.length > 0 && isCoordinatorEnabled()) {
+    void ackCoordinatorJobsBatch(canceledShadow.map((r) => r.id)).catch(() => {});
+  }
 
   return { ok: true };
 }
@@ -837,7 +855,7 @@ export async function commitTestcasePreview(params: {
       .where(eq(icpcTestcasePreviews.id, preview.id));
 
     // Cancel any remaining queued shadow_testcase jobs for this preview.
-    await tx
+    const canceledShadowRows = await tx
       .update(judgeJobs)
       .set({ status: "canceled", lastError: "Preview committed", updatedAt: now })
       .where(
@@ -847,13 +865,16 @@ export async function commitTestcasePreview(params: {
           eq(judgeJobs.status, "queued"),
           sql`${judgeJobs.payloadJson}->>'previewId' = ${preview.id}`,
         ),
-      );
+      )
+      .returning({ id: judgeJobs.id });
 
+    const canceledJobIds: string[] = canceledShadowRows.map((r) => r.id);
     let fastAppliedCount = 0;
     let requeuedCount = 0;
     let truncated = false;
     let balloonChanged = false;
     const contestantNotifications: FastAppliedNotification[] = [];
+    const coordinatorBatch: CoordinatorTicket[] = [];
 
     if (params.applyMode === "fast_apply") {
       // ONLY downgrade previously-AC submissions that FAILED the new testcase.
@@ -997,7 +1018,7 @@ export async function commitTestcasePreview(params: {
     } else if (params.applyMode === "full_rejudge") {
       // Cancel any still-queued submission jobs pointing to the superseded revision manifest
       // so the new Revision N+1 jobs are not skipped by judge_jobs_active_submission_uniq.
-      await tx
+      const canceledSuperseded = await tx
         .update(judgeJobs)
         .set({ status: "canceled", lastError: `Superseded by revision v${nextRevision}`, updatedAt: now })
         .where(
@@ -1007,7 +1028,9 @@ export async function commitTestcasePreview(params: {
             eq(judgeJobs.kind, "submission"),
             eq(judgeJobs.status, "queued"),
           ),
-        );
+        )
+        .returning({ id: judgeJobs.id });
+      for (const r of canceledSuperseded) canceledJobIds.push(r.id);
 
       const subsRaw = await tx
         .select({
@@ -1056,13 +1079,23 @@ export async function commitTestcasePreview(params: {
           stage: "queued",
         });
       }
+      const insertedIds = new Set<string>();
       for (let i = 0; i < jobs.length; i += BULK_CHUNK) {
         const res = await tx
           .insert(judgeJobs)
           .values(jobs.slice(i, i + BULK_CHUNK))
           .onConflictDoNothing()
           .returning({ id: judgeJobs.id });
+        for (const r of res) insertedIds.add(r.id);
         requeuedCount += res.length;
+      }
+      if (isCoordinatorEnabled()) {
+        coordinatorBatch.push(
+          ...buildCoordinatorTickets(
+            jobs.filter((j) => insertedIds.has(j.id)),
+            { kind: "submission", requiredPool: "official" },
+          ),
+        );
       }
     }
 
@@ -1094,6 +1127,8 @@ export async function commitTestcasePreview(params: {
       problemLetter: prob.letter,
       testcasePath: `${preview.groupName}/${preview.testcaseName}`,
       contestantNotifications,
+      coordinatorBatch,
+      canceledJobIds,
     };
   });
 
@@ -1103,8 +1138,14 @@ export async function commitTestcasePreview(params: {
   bumpIcpcCacheGen();
   invalidateJudgeConsoleCache(params.contestId);
   if (txOutcome.balloonChanged) invalidateBalloonQueueCache(params.contestId);
+  if (isCoordinatorEnabled() && txOutcome.canceledJobIds.length > 0) {
+    void ackCoordinatorJobsBatch(txOutcome.canceledJobIds).catch(() => {});
+  }
   if (txOutcome.requeuedCount > 0) {
     notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, txOutcome.requeuedCount) });
+    if (isCoordinatorEnabled() && txOutcome.coordinatorBatch.length > 0) {
+      void pushCoordinatorTicketsBatch(txOutcome.coordinatorBatch).catch(() => {});
+    }
   }
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   for (const n of txOutcome.contestantNotifications) {
@@ -1399,12 +1440,14 @@ export async function enqueueSurgicalRejudge(params: {
   }
 
   let enqueued = 0;
+  const insertedIds = new Set<string>();
   for (let i = 0; i < jobs.length; i += BULK_CHUNK) {
     const res = await db
       .insert(judgeJobs)
       .values(jobs.slice(i, i + BULK_CHUNK))
       .onConflictDoNothing()
       .returning({ id: judgeJobs.id });
+    for (const r of res) insertedIds.add(r.id);
     enqueued += res.length;
   }
 
@@ -1416,6 +1459,15 @@ export async function enqueueSurgicalRejudge(params: {
   }
   if (enqueued > 0) {
     notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, enqueued) });
+    if (isCoordinatorEnabled()) {
+      const batch = buildCoordinatorTickets(
+        jobs.filter((j) => insertedIds.has(j.id)),
+        { kind: "submission", requiredPool: "official" },
+      );
+      if (batch.length > 0) {
+        void pushCoordinatorTicketsBatch(batch).catch(() => {});
+      }
+    }
   }
   return { matched: subs.length, enqueued, memoApplied, skippedLocked, truncated };
 }
@@ -1434,6 +1486,9 @@ export async function cancelQueuedRejudges(contestId: string): Promise<number> {
       ),
     )
     .returning({ id: judgeJobs.id });
+  if (res.length > 0 && isCoordinatorEnabled()) {
+    void ackCoordinatorJobsBatch(res.map((r) => r.id)).catch(() => {});
+  }
   return res.length;
 }
 
