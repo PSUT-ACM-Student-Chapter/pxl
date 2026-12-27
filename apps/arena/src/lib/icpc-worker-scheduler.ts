@@ -14,6 +14,8 @@ import {
   judgeJobs,
   judgeWorkers,
   kv,
+  problemVault,
+  tournamentMatchSubmissions,
   type NativeJudgementRunSummary,
 } from "@/db";
 import type { CasPrincipal } from "./cas-auth";
@@ -1168,6 +1170,14 @@ async function revokeAndHandleStuckJob(
           effectiveVerdict: sql`CASE WHEN ${icpcSubmissions.verdictSource} = 'manual_locked' THEN ${icpcSubmissions.effectiveVerdict} ELSE 'JUDGE_ERROR' END`,
         })
         .where(eq(icpcSubmissions.id, job.submissionId));
+    } else if (isPoisonPill && !job.submissionId) {
+      const p = (updated[0]?.payloadJson ?? {}) as Record<string, unknown>;
+      if (typeof p.tournamentSubmissionId === "string" && p.tournamentSubmissionId) {
+        await tx
+          .update(tournamentMatchSubmissions)
+          .set({ verdict: "JUDGE_ERROR", judgedAt: now })
+          .where(eq(tournamentMatchSubmissions.id, p.tournamentSubmissionId));
+      }
     }
 
     return { didUpdate: true, autoQuarantined, row: updated[0]! };
@@ -1746,20 +1756,38 @@ export async function claimNextJudgeJob(
     const subIds = [
       ...new Set(claimedBatch.map((item) => item.chosen.submissionId).filter((id): id is string => Boolean(id))),
     ];
+    const tSubIds = [
+      ...new Set(
+        claimedBatch
+          .map(({ chosen }) => {
+            if (chosen.submissionId) return null;
+            const p = (chosen.payloadJson ?? {}) as Record<string, unknown>;
+            return typeof p.tournamentSubmissionId === "string" && p.tournamentSubmissionId
+              ? p.tournamentSubmissionId
+              : null;
+          })
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
 
     const shaLookups = new Set<string>();
+    const vaultShaLookups = new Set<string>();
     const latestProblemLookups = new Set<string>();
     for (const { chosen } of claimedBatch) {
-      if (!chosen.problemId) continue;
       const p = (chosen.payloadJson ?? {}) as Record<string, unknown>;
       const sha = typeof p.manifestSha256 === "string" ? p.manifestSha256 : null;
+      if (!chosen.problemId) {
+        if (sha && typeof p.tournamentSubmissionId === "string") vaultShaLookups.add(sha);
+        continue;
+      }
       if (sha) shaLookups.add(sha);
       else latestProblemLookups.add(chosen.problemId);
     }
     const shaList = [...shaLookups];
+    const vaultShaList = [...vaultShaLookups];
     const latestProbList = [...latestProblemLookups];
 
-    const [canonicalEntries, subRows, shaRevRows, latestRevEntries] = await Promise.all([
+    const [canonicalEntries, subRows, tSubRows, shaRevRows, vaultRevRows, latestRevEntries] = await Promise.all([
       Promise.all(
         contestIdsForCanonical.map(async (cid) => [cid, await getCanonicalOrderProblemIds(cid).catch(() => new Set<string>())] as const),
       ),
@@ -1773,6 +1801,16 @@ export async function claimNextJudgeJob(
             .from(icpcSubmissions)
             .where(inArray(icpcSubmissions.id, subIds))
         : Promise.resolve([]),
+      tSubIds.length > 0
+        ? db
+            .select({
+              id: tournamentMatchSubmissions.id,
+              sourceCode: tournamentMatchSubmissions.sourceCode,
+              userId: tournamentMatchSubmissions.userId,
+            })
+            .from(tournamentMatchSubmissions)
+            .where(inArray(tournamentMatchSubmissions.id, tSubIds))
+        : Promise.resolve([]),
       shaList.length > 0
         ? db
             .select({
@@ -1782,6 +1820,15 @@ export async function claimNextJudgeJob(
             })
             .from(icpcProblemRevisions)
             .where(inArray(icpcProblemRevisions.manifestSha256, shaList))
+        : Promise.resolve([]),
+      vaultShaList.length > 0
+        ? db
+            .select({
+              manifestJson: problemVault.manifestJson,
+              manifestSha256: problemVault.manifestSha256,
+            })
+            .from(problemVault)
+            .where(inArray(problemVault.manifestSha256, vaultShaList))
         : Promise.resolve([]),
       Promise.all(
         latestProbList.map(async (pid) => {
@@ -1802,9 +1849,14 @@ export async function claimNextJudgeJob(
 
     const canonicalByContest = new Map(canonicalEntries);
     const subById = new Map(subRows.map((r) => [r.id, r]));
+    const tSubById = new Map(tSubRows.map((r) => [r.id, r]));
     const revByKey = new Map<string, { manifestJson: unknown; manifestSha256: string } | null>(latestRevEntries);
     for (const r of shaRevRows) {
       revByKey.set(`${r.problemId}|${r.manifestSha256}`, r);
+    }
+    const vaultBySha = new Map<string, { manifestJson: unknown; manifestSha256: string }>();
+    for (const r of vaultRevRows) {
+      if (r.manifestSha256) vaultBySha.set(r.manifestSha256, { manifestJson: r.manifestJson, manifestSha256: r.manifestSha256 });
     }
 
     const hydratedJobs: ClaimedWorkerJob[] = claimedBatch.map(({ chosen, nextEpoch, hardDeadlineAt }) => {
@@ -1815,10 +1867,16 @@ export async function claimNextJudgeJob(
       }
 
       const subRow = chosen.submissionId ? subById.get(chosen.submissionId) ?? null : null;
+      const tSubId = typeof payload.tournamentSubmissionId === "string" ? payload.tournamentSubmissionId : null;
+      const tSubRow = !subRow && tSubId ? tSubById.get(tSubId) ?? null : null;
       const revSha = typeof payload.manifestSha256 === "string" ? payload.manifestSha256 : null;
-      const revRow = chosen.problemId ? revByKey.get(`${chosen.problemId}|${revSha ?? "latest"}`) ?? null : null;
+      const revRow = chosen.problemId
+        ? revByKey.get(`${chosen.problemId}|${revSha ?? "latest"}`) ?? null
+        : revSha
+          ? vaultBySha.get(revSha) ?? null
+          : null;
 
-      const sourceCode: string | undefined = subRow?.sourceCode;
+      const sourceCode: string | undefined = subRow?.sourceCode ?? tSubRow?.sourceCode;
       const manifestJson: Record<string, unknown> | null = (revRow?.manifestJson as Record<string, unknown>) ?? null;
       if (revRow?.manifestSha256 && typeof payload.manifestSha256 !== "string") {
         payload.manifestSha256 = revRow.manifestSha256;
@@ -1832,7 +1890,7 @@ export async function claimNextJudgeJob(
         submissionId: chosen.submissionId,
         teamId: chosen.teamId,
         problemId: chosen.problemId,
-        submissionUserId: subRow?.userId ?? null,
+        submissionUserId: subRow?.userId ?? tSubRow?.userId ?? null,
         attemptEpoch: nextEpoch,
         workerId: worker.id,
         scopedContestId: principal.scopedContestId,
@@ -2337,6 +2395,90 @@ export async function completeJudgeJob(
     heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
     if (isCoordinatorEnabled()) {
       void ackCoordinatorJob({ jobId: job.id, workerId: worker.id, attemptEpoch: input.attemptEpoch }).catch(() => {});
+    }
+    return { ok: true, status: "committed" };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 2b: Native Polygon Tournament Match Submission
+  // -------------------------------------------------------------------------
+  const rawPayload = (job.payloadJson ?? {}) as Record<string, unknown>;
+  if (typeof rawPayload.tournamentSubmissionId === "string" && rawPayload.tournamentSubmissionId) {
+    const tSubId = rawPayload.tournamentSubmissionId;
+    const tMatchId = typeof rawPayload.matchId === "string" ? rawPayload.matchId : null;
+    const tUserId = typeof rawPayload.userId === "string" ? rawPayload.userId : null;
+    const verdict = input.verdict.trim().toUpperCase().slice(0, 24) || "JUDGE_ERROR";
+    const runs = (input.runs ?? []).slice(0, MAX_RUNS_JSON_ITEMS);
+    const passedTests = runs.filter((r) => r.verdict.toUpperCase() === "AC").length;
+    const totalTests = runs.length;
+    const maxRuntimeMs = runs.reduce((acc, r) => Math.max(acc, Math.round(r.cpuMs ?? 0)), Math.round(input.rawCpuMs ?? 0));
+    const maxMemoryKb = runs.reduce((acc, r) => Math.max(acc, Math.round(r.memoryKb ?? 0)), 0);
+    const compileOutput = input.compileOutput ? input.compileOutput.slice(0, 4000) : null;
+
+    const committed = await db.transaction(async (tx) => {
+      const updated = await tx
+        .update(judgeJobs)
+        .set({
+          status: "completed",
+          stage: "finalizing",
+          leaseExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(judgeJobs.id, job.id),
+            eq(judgeJobs.status, "running"),
+            eq(judgeJobs.attemptEpoch, input.attemptEpoch),
+            eq(judgeJobs.claimedByWorkerId, worker.id),
+          ),
+        )
+        .returning({ id: judgeJobs.id });
+      if (updated.length === 0) return false;
+
+      await tx
+        .update(judgeWorkers)
+        .set({
+          activeSlots: sql`GREATEST(0, ${judgeWorkers.activeSlots} - 1)`,
+          consecutiveFailures: 0,
+          lastSeenAt: now,
+        })
+        .where(eq(judgeWorkers.id, worker.id));
+
+      await tx
+        .update(tournamentMatchSubmissions)
+        .set({
+          verdict,
+          maxRuntimeMs,
+          maxMemoryKb: maxMemoryKb > 0 ? maxMemoryKb : null,
+          passedTests,
+          totalTests,
+          compileOutput,
+          judgedAt: now,
+        })
+        .where(eq(tournamentMatchSubmissions.id, tSubId));
+
+      return true;
+    });
+
+    if (!committed) return { ok: false, stale: true, error: "Stale job lease or duplicate result." };
+    cancelLeaseWatch(job.id, input.attemptEpoch);
+    heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
+    heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
+    if (isCoordinatorEnabled()) {
+      void ackCoordinatorJob({ jobId: job.id, workerId: worker.id, attemptEpoch: input.attemptEpoch }).catch(() => {});
+    }
+    if (verdict === "AC" && tMatchId && tUserId) {
+      const expectedTournamentProblemId =
+        typeof rawPayload.tournamentProblemId === "string" && rawPayload.tournamentProblemId
+          ? rawPayload.tournamentProblemId
+          : null;
+      const { recordMatchOutcome } = await import("./tournaments");
+      await recordMatchOutcome(tMatchId, tUserId, {
+        isDraw: false,
+        requireLive: true,
+        expectedTournamentProblemId,
+        requireNative: true,
+      }).catch((e) => console.error("[tournaments] native AC outcome commit failed:", e));
     }
     return { ok: true, status: "committed" };
   }

@@ -1699,12 +1699,15 @@ export const tournamentPlayers = pgTable(
   ],
 );
 
-/** Manager-curated per-bracket problem bank (CF problemset, public Gym, or private CF Group/Polygon). */
+/** Manager-curated per-bracket problem bank (Polygon native, CF problemset/Gym/Group, or external link). */
 export const tournamentProblems = pgTable(
   "tournament_problems",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     tournamentId: uuid("tournament_id").references(() => tournaments.id, { onDelete: "cascade" }),
+    vaultProblemId: uuid("vault_problem_id").references(() => problemVault.id, { onDelete: "set null" }),
+    sourceKind: text("source_kind", { enum: ["polygon", "codeforces", "link"] }).notNull().default("codeforces"),
+    judgingMode: text("judging_mode", { enum: ["native", "cf_poll", "manual"] }).notNull().default("cf_poll"),
     problemKey: text("problem_key").notNull(),
     problemName: text("problem_name").notNull(),
     problemUrl: text("problem_url").notNull(),
@@ -1714,11 +1717,22 @@ export const tournamentProblems = pgTable(
     groupCode: text("group_code"),
     difficulty: tournamentDifficultyEnum("difficulty").notNull(),
     cfRating: integer("cf_rating"),
+    manifestSha256: text("manifest_sha256"),
+    judgeSpecHash: text("judge_spec_hash"),
+    statementPdfHash: text("statement_pdf_hash"),
+    timeLimitMs: integer("time_limit_ms").notNull().default(2000),
+    memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
     addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
     usedInMatchId: uuid("used_in_match_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("tournament_problems_tourney_idx").on(t.tournamentId, t.difficulty)],
+  (t) => [
+    index("tournament_problems_tourney_idx").on(t.tournamentId, t.difficulty),
+    index("tournament_problems_vault_idx").on(t.vaultProblemId),
+    uniqueIndex("tournament_problems_tourney_vault_uniq")
+      .on(t.tournamentId, t.vaultProblemId)
+      .where(sql`${t.vaultProblemId} IS NOT NULL`),
+  ],
 );
 
 export const tournamentMatches = pgTable(
@@ -1737,6 +1751,10 @@ export const tournamentMatches = pgTable(
     status: tournamentMatchStatusEnum("status").notNull().default("pending"),
     difficulty: tournamentDifficultyEnum("difficulty"),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    judgingMode: text("judging_mode", { enum: ["native", "cf_poll", "manual"] }).notNull().default("cf_poll"),
+    tournamentProblemId: uuid("tournament_problem_id").references(() => tournamentProblems.id, { onDelete: "set null" }),
     duelId: uuid("duel_id").references(() => duels.id, { onDelete: "set null" }),
     nextMatchId: uuid("next_match_id"),
     nextSlot: text("next_slot").$type<"a" | "b">(),
@@ -1746,6 +1764,7 @@ export const tournamentMatches = pgTable(
   (t) => [
     uniqueIndex("tournament_matches_slot_uniq").on(t.tournamentId, t.round, t.slot),
     index("tournament_matches_duel_idx").on(t.duelId),
+    index("tournament_matches_problem_idx").on(t.tournamentProblemId),
     index("tournament_matches_status_created_idx").on(t.tournamentId, t.status, t.createdAt),
   ],
 );
@@ -3651,5 +3670,97 @@ export const arenaSemesterRatings = pgTable(
     index("arena_semester_ratings_board_idx").on(t.semesterId, t.rating.desc()),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Shared Problem Vault (Polygon native packages, Codeforces/Gym, External links)
+// & Native Tournament Match Submissions (judged via pxl-worker + CAS)
+// ---------------------------------------------------------------------------
+
+export const problemVault = pgTable(
+  "problem_vault",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    sourceKind: text("source_kind", { enum: ["polygon", "codeforces", "link"] }).notNull(),
+    judgingMode: text("judging_mode", { enum: ["native", "cf_poll", "manual"] }).notNull(),
+    difficulty: text("difficulty", { enum: ["easy", "medium", "hard"] }).notNull().default("medium"),
+    topics: jsonb("topics").$type<string[]>().notNull().default([]),
+    notes: text("notes"),
+    problemKey: text("problem_key"),
+    problemUrl: text("problem_url"),
+    contestId: integer("contest_id"),
+    problemIndex: text("problem_index"),
+    groupCode: text("group_code"),
+    cfRating: integer("cf_rating"),
+    polygonProblemId: integer("polygon_problem_id"),
+    manifestSha256: text("manifest_sha256"),
+    manifestJson: jsonb("manifest_json").$type<Record<string, unknown>>(),
+    judgeSpecHash: text("judge_spec_hash"),
+    statementPdfHash: text("statement_pdf_hash"),
+    timeLimitMs: integer("time_limit_ms").notNull().default(2000),
+    memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
+    samples: jsonb("samples").$type<IcpcProblemSample[]>().notNull().default([]),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("problem_vault_diff_source_idx").on(t.difficulty, t.sourceKind),
+    index("problem_vault_created_at_idx").on(t.createdAt),
+    index("problem_vault_manifest_idx")
+      .on(t.manifestSha256)
+      .where(sql`${t.manifestSha256} IS NOT NULL`),
+  ],
+);
+
+export const problemVaultUsages = pgTable(
+  "problem_vault_usages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    vaultProblemId: uuid("vault_problem_id")
+      .notNull()
+      .references(() => problemVault.id, { onDelete: "cascade" }),
+    targetKind: text("target_kind", { enum: ["icpc", "tournament", "minidiv"] }).notNull(),
+    targetId: uuid("target_id").notNull(),
+    targetTitle: text("target_title").notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("problem_vault_usages_problem_idx").on(t.vaultProblemId, t.usedAt),
+    uniqueIndex("problem_vault_usages_uniq").on(t.vaultProblemId, t.targetKind, t.targetId),
+  ],
+);
+
+export const tournamentMatchSubmissions = pgTable(
+  "tournament_match_submissions",
+  {
+    id: text("id").primaryKey(), // ULID
+    matchId: uuid("match_id")
+      .notNull()
+      .references(() => tournamentMatches.id, { onDelete: "cascade" }),
+    tournamentId: uuid("tournament_id")
+      .notNull()
+      .references(() => tournaments.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    language: text("language", { enum: ["cpp", "java", "python"] }).notNull().default("cpp"),
+    sourceCode: text("source_code").notNull(),
+    verdict: text("verdict").notNull().default("PENDING"),
+    maxRuntimeMs: integer("max_runtime_ms"),
+    maxMemoryKb: integer("max_memory_kb"),
+    passedTests: integer("passed_tests").notNull().default(0),
+    totalTests: integer("total_tests").notNull().default(0),
+    compileOutput: text("compile_output"),
+    jobId: text("job_id"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+    judgedAt: timestamp("judged_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("tournament_match_subs_match_idx").on(t.matchId, t.submittedAt),
+    index("tournament_match_subs_user_idx").on(t.matchId, t.userId, t.submittedAt),
+  ],
+);
+
 
 

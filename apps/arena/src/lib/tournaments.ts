@@ -45,6 +45,11 @@ import {
   type TournamentDifficulty,
   type TournamentFormat,
 } from "./tournament-engine";
+import {
+  parseVaultOrTournamentProblemLink,
+  type VaultJudgingMode,
+  type VaultSourceKind,
+} from "./problem-vault-rules";
 
 export type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -423,24 +428,24 @@ export async function addBankProblem(
     cfRating?: number | null;
   },
 ): Promise<Result<{ id: string }>> {
-  const parsed = parseTournamentProblemInput(input.rawUrlOrKey);
+  const parsed = parseVaultOrTournamentProblemLink(input.rawUrlOrKey);
   if (!parsed) {
     return {
       ok: false,
-      error: "Paste a Codeforces problemset, contest, Gym, or Group/Polygon URL (or ID like 1950C).",
+      error: "Paste a Codeforces problemset/Gym/Group URL (or ID like 1950C) or a public https:// problem link.",
     };
   }
 
   let problemName = (input.customName ?? "").trim();
   let cfRating = input.cfRating ?? null;
-  if (!parsed.isGym) {
+  if (parsed.kind === "codeforces" && parsed.contestId < 100000 && !parsed.groupCode) {
     const [known] = await db.select().from(problems).where(eq(problems.key, parsed.problemKey));
     if (known) {
       if (!problemName) problemName = known.name;
       if (cfRating == null) cfRating = known.rating ?? null;
     }
   }
-  if (!problemName) problemName = parsed.problemKey;
+  if (!problemName) problemName = parsed.suggestedTitle;
 
   const [existing] = await db
     .select({ id: tournamentProblems.id })
@@ -453,6 +458,8 @@ export async function addBankProblem(
     .insert(tournamentProblems)
     .values({
       tournamentId: input.tournamentId,
+      sourceKind: parsed.kind,
+      judgingMode: parsed.judgingMode,
       problemKey: parsed.problemKey,
       problemName,
       problemUrl: parsed.problemUrl,
@@ -653,6 +660,8 @@ async function attemptedInDb(userIds: string[]): Promise<Set<string>> {
 
 type PickedProblem = {
   bankId: string | null;
+  sourceKind: VaultSourceKind;
+  judgingMode: VaultJudgingMode;
   problemKey: string;
   problemName: string;
   problemRating: number | null;
@@ -688,11 +697,15 @@ async function pickProblemForMatch(
     .orderBy(sql`random()`);
 
   const freshPool = poolRows.find(
-    (p) => (!p.addedBy || !playerIds.has(p.addedBy)) && (p.groupCode != null || !tried.has(p.problemKey)),
+    (p) =>
+      (!p.addedBy || !playerIds.has(p.addedBy)) &&
+      (p.sourceKind !== "codeforces" || p.groupCode != null || !tried.has(p.problemKey)),
   );
   if (freshPool) {
     return {
       bankId: freshPool.id,
+      sourceKind: freshPool.sourceKind,
+      judgingMode: freshPool.judgingMode,
       problemKey: freshPool.problemKey,
       problemName: freshPool.problemName,
       problemRating: freshPool.cfRating,
@@ -716,6 +729,8 @@ async function pickProblemForMatch(
   if (!picked) return null;
   return {
     bankId: null,
+    sourceKind: "codeforces",
+    judgingMode: "cf_poll",
     problemKey: picked.key,
     problemName: picked.name,
     problemRating: picked.rating ?? targetRating,
@@ -725,7 +740,7 @@ async function pickProblemForMatch(
   };
 }
 
-export async function spawnMatchDuel(matchId: string, expectedTournamentId?: string): Promise<Result<{ duelId: string }>> {
+export async function spawnMatchDuel(matchId: string, expectedTournamentId?: string): Promise<Result<{ duelId: string | null }>> {
   // Serialize per match so concurrent triggers can never double-spawn or share a curated problem.
   const precheck = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tmatch:${matchId}`}))`);
@@ -734,8 +749,10 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
       : eq(tournamentMatches.id, matchId);
     const [m] = await tx.select().from(tournamentMatches).where(where);
     if (!m) return { ok: false as const, error: "Match not found." };
-    if (!m.playerAId || !m.playerBId) return { ok: false as const, error: "Both players must be set before spawning a duel." };
-    if (m.duelId && m.status === "live") return { ok: true as const, alreadyDuelId: m.duelId };
+    if (!m.playerAId || !m.playerBId) return { ok: false as const, error: "Both players must be set before spawning a match." };
+    if (m.status === "live" && (m.duelId || m.tournamentProblemId)) {
+      return { ok: true as const, alreadyLive: true as const, alreadyDuelId: m.duelId };
+    }
     if (m.status === "finished" || m.status === "bye" || m.status === "cancelled") {
       return { ok: false as const, error: "This match is already closed." };
     }
@@ -743,7 +760,7 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
   });
 
   if (!precheck.ok) return precheck;
-  if ("alreadyDuelId" in precheck && precheck.alreadyDuelId) return { ok: true, duelId: precheck.alreadyDuelId };
+  if ("alreadyLive" in precheck && precheck.alreadyLive) return { ok: true, duelId: precheck.alreadyDuelId ?? null };
 
   const m = precheck.match!;
   const [t] = await db.select().from(tournaments).where(eq(tournaments.id, m.tournamentId));
@@ -761,14 +778,13 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
     return { ok: false, error: "No fresh problem available in this bracket's bank for this match's difficulty tier." };
   }
 
-  // Atomically claim the match & curated problem before inserting the duel.
+  // Atomically claim the match & curated problem before inserting the duel or opening native match room.
   const txRes = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tmatch:${matchId}`}))`);
     const [freshMatch] = await tx.select().from(tournamentMatches).where(eq(tournamentMatches.id, matchId));
-    if (!freshMatch || (freshMatch.duelId && freshMatch.status === "live")) {
-      return freshMatch?.duelId
-        ? { ok: true as const, duelId: freshMatch.duelId, already: true as const }
-        : { ok: false as const, error: "Match not found." };
+    if (!freshMatch) return { ok: false as const, error: "Match not found." };
+    if (freshMatch.status === "live" && (freshMatch.duelId || freshMatch.tournamentProblemId)) {
+      return { ok: true as const, duelId: freshMatch.duelId ?? null, already: true as const, isNativeRoom: !freshMatch.duelId };
     }
 
     if (picked.bankId) {
@@ -780,6 +796,25 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
       if (!claimedProblem.length) {
         return { ok: false as const, error: "Problem was just taken by another match. Try spawning again." };
       }
+    }
+
+    const now = new Date();
+    const endsAt = new Date(now.getTime() + t.matchDurationMin * 60_000);
+
+    // Native Polygon (pxl-worker) or Manual Link match: open directly in Arena's Match Room.
+    if (picked.judgingMode !== "cf_poll") {
+      await tx
+        .update(tournamentMatches)
+        .set({
+          status: "live",
+          difficulty: picked.difficulty,
+          judgingMode: picked.judgingMode,
+          tournamentProblemId: picked.bankId,
+          startedAt: now,
+          endsAt,
+        })
+        .where(eq(tournamentMatches.id, m.id));
+      return { ok: true as const, duelId: null, already: false as const, isNativeRoom: true };
     }
 
     const spawned = await spawnTournamentDuel({
@@ -801,19 +836,28 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
 
     await tx
       .update(tournamentMatches)
-      .set({ duelId: spawned.id, status: "live", difficulty: picked.difficulty })
+      .set({
+        duelId: spawned.id,
+        tournamentProblemId: picked.bankId,
+        judgingMode: "cf_poll",
+        startedAt: now,
+        endsAt,
+        status: "live",
+        difficulty: picked.difficulty,
+      })
       .where(eq(tournamentMatches.id, m.id));
 
-    return { ok: true as const, duelId: spawned.id, already: false as const };
+    return { ok: true as const, duelId: spawned.id, already: false as const, isNativeRoom: false };
   });
 
   if (txRes.ok && !txRes.already) {
+    const matchUrl = txRes.duelId ? `/duels/${txRes.duelId}` : `/tournaments/${t.id}/match/${m.id}`;
     await notifyMany([m.playerAId!, m.playerBId!], {
       category: "duels",
       title: `Your tournament match is LIVE · ${t.title}`,
-      body: `Round ${m.round} duel has started (${t.matchDurationMin} min). Jump into the duel room now!`,
-      url: `/duels/${txRes.duelId}`,
-      dedupeKey: `tournament:match:${m.id}:${txRes.duelId}`,
+      body: `Round ${m.round} match has started (${t.matchDurationMin} min). Jump into the match room now!`,
+      url: matchUrl,
+      dedupeKey: `tournament:match:${m.id}:${txRes.duelId ?? "room"}`,
     });
   }
   return txRes.ok ? { ok: true, duelId: txRes.duelId } : txRes;
@@ -851,8 +895,9 @@ export async function spawnRoundDuels(tournamentId: string, round: number): Prom
     const res = await spawnMatchDuel(m.id, tournamentId);
     if (res.ok) {
       spawned++;
+      const watchUrl = res.duelId ? `${SITE}/duels/${res.duelId}` : `${SITE}/tournaments/${t.id}/match/${m.id}`;
       duelLines.push(
-        `**${handleById.get(m.playerAId)}** vs **${handleById.get(m.playerBId)}** — [Watch duel](${SITE}/duels/${res.duelId})`,
+        `**${handleById.get(m.playerAId)}** vs **${handleById.get(m.playerBId)}** — [${res.duelId ? "Watch duel" : "Match room"}](${watchUrl})`,
       );
     } else {
       errors.push(res.error);
@@ -919,11 +964,29 @@ export async function onTournamentDuelFinished(duelId: string) {
 export async function recordMatchOutcome(
   matchId: string,
   winnerId: string | null,
-  opts: { isDraw?: boolean; forfeitedBy?: string | null } = {},
+  opts: {
+    isDraw?: boolean;
+    forfeitedBy?: string | null;
+    requireLive?: boolean;
+    expectedTournamentProblemId?: string | null;
+    requireNative?: boolean;
+  } = {},
 ): Promise<Result> {
   const isDraw = opts.isDraw ?? winnerId == null;
 
   // Atomically claim the match completion so concurrent calls can't double-advance or double-pair.
+  const statusCond = opts.requireLive
+    ? eq(tournamentMatches.status, "live")
+    : inArray(tournamentMatches.status, ["pending", "scheduled", "live"]);
+
+  const conditions = [eq(tournamentMatches.id, matchId), statusCond];
+  if (opts.expectedTournamentProblemId) {
+    conditions.push(eq(tournamentMatches.tournamentProblemId, opts.expectedTournamentProblemId));
+  }
+  if (opts.requireNative) {
+    conditions.push(eq(tournamentMatches.judgingMode, "native"));
+  }
+
   const [m] = await db
     .update(tournamentMatches)
     .set({
@@ -932,7 +995,7 @@ export async function recordMatchOutcome(
       forfeitedBy: opts.forfeitedBy ?? null,
       status: "finished",
     })
-    .where(and(eq(tournamentMatches.id, matchId), ne(tournamentMatches.status, "finished")))
+    .where(and(...conditions))
     .returning();
   if (!m) return { ok: true };
 
@@ -1094,7 +1157,7 @@ export async function forceMatchWinner(tournamentId: string, matchId: string, wi
   return recordMatchOutcome(matchId, winnerId, { isDraw: false, forfeitedBy: loserId });
 }
 
-export async function respawnMatchDuel(tournamentId: string, matchId: string): Promise<Result<{ duelId: string }>> {
+export async function respawnMatchDuel(tournamentId: string, matchId: string): Promise<Result<{ duelId: string | null }>> {
   const [m] = await db
     .select()
     .from(tournamentMatches)
@@ -1105,7 +1168,7 @@ export async function respawnMatchDuel(tournamentId: string, matchId: string): P
   }
   await db
     .update(tournamentMatches)
-    .set({ duelId: null, status: "scheduled" })
+    .set({ duelId: null, tournamentProblemId: null, startedAt: null, endsAt: null, status: "scheduled" })
     .where(and(eq(tournamentMatches.id, matchId), eq(tournamentMatches.tournamentId, tournamentId)));
   return spawnMatchDuel(matchId, tournamentId);
 }
@@ -1350,6 +1413,9 @@ export async function getTournamentView(
     }),
     pool: poolRows.map((r) => ({
       id: r.problem.id,
+      vaultProblemId: r.problem.vaultProblemId,
+      sourceKind: r.problem.sourceKind,
+      judgingMode: r.problem.judgingMode,
       problemKey: r.problem.problemKey,
       problemName: r.problem.problemName,
       problemUrl: r.problem.problemUrl,
