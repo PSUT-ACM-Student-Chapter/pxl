@@ -30,6 +30,8 @@ import {
   type CreatorRole,
 } from "@/lib/tournaments";
 import type { TournamentDifficulty, TournamentFormat } from "@/lib/tournament-engine";
+import { invalidateUnifiedContestsCache } from "@/lib/contests-unified";
+import { normalizeDeliveryMode, normalizeProblemSource, normalizeVenue } from "@/lib/contests-unified-rules";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAIVE_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
@@ -100,6 +102,9 @@ export async function createTournamentAction(form: FormData) {
     redirect(flashUrl("/tournaments", "You don't have permission to create tournaments right now.", true));
   }
   const format: TournamentFormat = form.get("format") === "swiss" ? "swiss" : "knockout";
+  const deliveryMode = normalizeDeliveryMode(form.get("deliveryMode"), "online");
+  const venue = normalizeVenue(form.get("venue"), deliveryMode);
+  const problemSource = normalizeProblemSource(form.get("problemSource"), "codeforces");
   const res = await createTournament(user.id, {
     title: String(form.get("title") ?? ""),
     description: String(form.get("description") ?? ""),
@@ -123,6 +128,9 @@ export async function createTournamentAction(form: FormData) {
     regClosesAt: dateOrNull(form.get("regClosesAt")),
     startsAt: dateOrNull(form.get("startsAt")),
     roundIntervalMin: intOrNull(form.get("roundIntervalMin")) ?? 60,
+    deliveryMode,
+    venue,
+    problemSource,
   });
   if (!res.ok) redirect(flashUrl("/tournaments?tab=create", res.error, true));
   const title = String(form.get("title") ?? "").trim();
@@ -146,7 +154,9 @@ export async function createTournamentAction(form: FormData) {
       });
     });
   }
+  invalidateUnifiedContestsCache();
   revalidatePath("/tournaments");
+  revalidatePath("/contests");
   redirect(`/tournaments/${res.id}?tab=bank&ok=${encodeURIComponent("Bracket created! Add Easy, Medium & Hard problems for this bracket below.")}`);
 }
 

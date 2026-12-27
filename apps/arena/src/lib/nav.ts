@@ -94,13 +94,11 @@ export function navGroups(v: Viewer): NavGroup[] {
   const competeItems: NavItem[] = [
     {
       href: "/contests",
-      label: v.live.length ? "● Rounds (Live)" : "Rounds",
-      hint: v.live.length ? `LIVE: ${v.live.join(" + ")}` : "upcoming contests, live tracker and round results",
+      label: v.live.length ? "● Contests (Live)" : "Contests",
+      hint: v.live.length ? `LIVE: ${v.live.join(" + ")}` : "PSUT ICPC, tournaments, Mini Divs, Codeforces & AtCoder",
       dot: v.live.length > 0,
     },
     ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
-    ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets with auto-seeded Arena duels" }] : []),
-    ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }] : []),
     ...(featOn(v, "teams")
       ? [
           {
@@ -110,9 +108,6 @@ export function navGroups(v: Viewer): NavGroup[] {
             badge: v.teamInvites || undefined,
           },
         ]
-      : []),
-    ...(v.features?.icpc === true && !v.icpcStaff
-      ? [{ href: "/icpc", label: "ICPC Contests", hint: "hosted ICPC team contests, PXL IDE cockpit, judging & balloons" }]
       : []),
   ];
 
@@ -292,8 +287,10 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     { href: "#tour", label: "Tour with PXL", hint: "lost? a quick walk around the Arena" },
     // Tabs.
     ...(featOn(v, "gitgud") ? GIT_GUD_SECTIONS.map((s) => ({ href: `/gitgud?tab=${s.id}`, label: `Gitgud · ${s.label}`, hint: s.hint })) : []),
-    ...tab("/contests", "Rounds", CONTEST_TABS),
-    ...(featOn(v, "minidiv") ? tab("/minidiv", "Mini Div", MINIDIV_TABS) : []),
+    ...tab("/contests", "Contests", CONTEST_TABS),
+    ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets" }] : []),
+    ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }, ...tab("/minidiv", "Mini Div", MINIDIV_TABS)] : []),
+    ...(v.features?.icpc === true && !v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "hosted ICPC contests, PXL IDE cockpit & balloons" }] : []),
     ...(featOn(v, "leaderboard")
       ? [
           ...Object.entries(LEADERBOARD_VIEWS).map(([id, b]) => ({ href: `/leaderboard?view=${id}`, label: `Scoreboards · ${b.label}`, hint: b.blurb })),

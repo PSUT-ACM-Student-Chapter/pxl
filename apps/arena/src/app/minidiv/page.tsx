@@ -12,6 +12,7 @@ import { requireUser } from "@/lib/auth";
 import { canManageIdeContest } from "@/lib/ide-contest";
 import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
 import { checkFeature } from "@/lib/policy";
+import { contestMetaBadges } from "@/lib/contests-unified-rules";
 import { CreateForm } from "./CreateForm";
 
 export const metadata: Metadata = { title: "Mini Div · PXL Arena" };
@@ -30,26 +31,36 @@ type Round = Awaited<ReturnType<typeof listMinidivs>>[number];
 function RoundList({ rows }: { rows: Round[] }) {
   return (
     <ul className="divide-y divide-line-soft">
-      {rows.map((r) => (
-        <li key={r.id} className="flex flex-wrap items-center gap-3 py-2.5">
-          <Badge tone={STATUS_TONE[r.status] ?? "neutral"} className="w-20 justify-center uppercase">
-            {r.status}
-          </Badge>
-          <div className="min-w-0 flex-1">
-            <Link href={`/minidiv/${r.id}`} className="font-semibold text-title hover:underline">
-              {r.title}
-            </Link>
-            <div className="text-xs text-ink/75">
-              by {r.host} · {r.players} player{r.players === 1 ? "" : "s"} · {r.problemCount} problems · {r.durationMin} min
-              {r.startsAt ? ` · ${weekdayTimeFmt.format(r.startsAt)}` : ""}
-              {r.winner ? ` · 🏆 ${r.winner}` : ""}
+      {rows.map((r) => {
+        const metaBadges = contestMetaBadges("minidiv", r.deliveryMode, r.venue, r.problemSource);
+        return (
+          <li key={r.id} className="flex flex-wrap items-center gap-3 py-2.5">
+            <Badge tone={STATUS_TONE[r.status] ?? "neutral"} className="w-20 justify-center uppercase">
+              {r.status}
+            </Badge>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Link href={`/minidiv/${r.id}`} className="font-semibold text-title hover:underline">
+                  {r.title}
+                </Link>
+                {metaBadges.map((b) => (
+                  <Badge key={b.label} tone={b.tone}>
+                    {b.label}
+                  </Badge>
+                ))}
+              </div>
+              <div className="text-xs text-ink/75">
+                by {r.host} · {r.players} player{r.players === 1 ? "" : "s"} · {r.problemCount} problems · {r.durationMin} min
+                {r.startsAt ? ` · ${weekdayTimeFmt.format(r.startsAt)}` : ""}
+                {r.winner ? ` · 🏆 ${r.winner}` : ""}
+              </div>
             </div>
-          </div>
-          <ButtonLink href={`/minidiv/${r.id}`} variant={r.status === "lobby" ? "primary" : "secondary"} size="sm">
-            {r.status === "lobby" ? "Join ▶" : r.status === "running" ? "Standings ▶" : "Open"}
-          </ButtonLink>
-        </li>
-      ))}
+            <ButtonLink href={`/minidiv/${r.id}`} variant={r.status === "lobby" ? "primary" : "secondary"} size="sm">
+              {r.status === "lobby" ? "Join ▶" : r.status === "running" ? "Standings ▶" : "Open"}
+            </ButtonLink>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -73,11 +84,16 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
         title="Mini Div"
         subtitle="Your own mini Codeforces round with friends: 4–6 unsolved problems and live ICPC standings."
         actions={
-          tab === "join" && gate.writable ? (
-            <ButtonLink href="/minidiv?tab=host" variant="primary" size="sm">
-              + Host a Mini Div
+          <>
+            <ButtonLink href="/contests?tab=club&kind=minidiv" variant="ghost" size="sm">
+              ← All Contests
             </ButtonLink>
-          ) : undefined
+            {tab === "join" && gate.writable && (
+              <ButtonLink href="/minidiv?tab=host" variant="primary" size="sm">
+                + Host a Mini Div
+              </ButtonLink>
+            )}
+          </>
         }
       />
 

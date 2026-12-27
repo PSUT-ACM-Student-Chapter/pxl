@@ -14,6 +14,8 @@ import {
   switchJudgingModeLive,
 } from "@/lib/icpc-native-judge";
 import { resolveIcpcContestStatus, type IcpcJudgeBackend, type IcpcJudgingMode } from "@/lib/icpc-rules";
+import { invalidateUnifiedContestsCache } from "@/lib/contests-unified";
+import { normalizeDeliveryMode, normalizeProblemSource, normalizeVenue, parseAmmanDate } from "@/lib/contests-unified-rules";
 import { runnerInviteKvKey } from "@/lib/icpc-runner-invite";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import {
@@ -157,6 +159,8 @@ function cleanSlug(raw: string): string {
 // ---------------------------------------------------------------------------
 
 export async function createIcpcContestAction(formData: FormData): Promise<ActionResult<{ slug: string }>> {
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
   const user = await requireUser();
   if (!(await hasIcpcPermission(user, "icpc.manage"))) {
     return { ok: false, error: "You need icpc.manage permission to create a contest." };
@@ -207,10 +211,14 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   }
   const rawSeatMapTemplateId = String(formData.get("seatMapTemplateId") ?? "").trim();
   const seatMapTemplateId = isValidSeatMapTemplateId(rawSeatMapTemplateId) ? rawSeatMapTemplateId : null;
+  const deliveryMode = normalizeDeliveryMode(formData.get("deliveryMode"), "onsite");
+  const venue = normalizeVenue(formData.get("venue"), deliveryMode);
+  const problemSource = normalizeProblemSource(formData.get("problemSource"), "polygon");
 
   if (!title || !slug) return { ok: false, error: "Title and valid slug are required." };
-  const startsAt = startsAtRaw ? new Date(startsAtRaw) : new Date(Date.now() + 3600_000);
-  if (Number.isNaN(startsAt.getTime())) return { ok: false, error: "Invalid start time." };
+  const startParsed = parseAmmanDate(startsAtRaw);
+  if (startParsed.provided && !startParsed.date) return { ok: false, error: "Invalid start time." };
+  const startsAt = startParsed.date ?? new Date(Date.now() + 3600_000);
   const endsAt = new Date(startsAt.getTime() + durationHours * 3600_000);
   const durationMinutes = Math.round(durationHours * 60);
   const rawFreezeMin = formData.get("freezeMinutesBeforeEnd");
@@ -324,6 +332,9 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
         ratedMinRating,
         ratedMaxRating,
         allowUnrated,
+        deliveryMode,
+        venue,
+        problemSource,
         createdBy: user.id,
       })
       .returning({ id: icpcContests.id });
@@ -375,7 +386,9 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   }
 
   invalidateIcpcCache();
+  invalidateUnifiedContestsCache();
   revalidatePath("/icpc");
+  revalidatePath("/contests");
   revalidatePath("/forms");
   return { ok: true, message: `Contest created.${djNote}${mapNote}${formNote}`, data: { slug } };
 }

@@ -15,9 +15,10 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
 
 // /contests?tab=
 export const CONTEST_TABS = {
-  upcoming: { label: "UPCOMING", icon: "📅", hint: "upcoming Codeforces, AtCoder and Mini Div rounds" },
+  club: { label: "PSUT CONTESTS", icon: "🏆", hint: "ICPC contests, tournaments and Mini Divs in one place" },
+  upcoming: { label: "SCHEDULE", icon: "📅", hint: "upcoming PSUT, Codeforces and AtCoder contests + calendar" },
   live: { label: "LIVE", icon: "●", hint: "follow PSUT live during a Codeforces round, or replay the last one" },
-  results: { label: "ROUND RESULTS", icon: "▲", hint: "rating changes: who gained, lost and ranked up in each rated round" },
+  results: { label: "RESULTS", icon: "▲", hint: "rating changes: who gained, lost and ranked up in each rated round" },
   analysis: { label: "ANALYSIS", icon: "📈", hint: "club-wide round trends, division splits, upsolve pulse and problem walls" },
 } as const;
 

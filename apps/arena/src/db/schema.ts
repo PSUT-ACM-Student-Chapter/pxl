@@ -745,10 +745,13 @@ export const minidivs = pgTable(
     polledAt: timestamp("polled_at", { withTimezone: true }),
     // Set when it finishes; ties go to the earlier last accepted submission.
     winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    deliveryMode: text("delivery_mode", { enum: ["online", "onsite", "hybrid"] }).notNull().default("online"),
+    venue: text("venue"),
+    problemSource: text("problem_source", { enum: ["polygon", "codeforces", "links", "mixed"] }).notNull().default("codeforces"),
     playerCount: integer("player_count"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("minidivs_status_idx").on(t.status)],
+  (t) => [index("minidivs_status_idx").on(t.status), index("minidivs_created_at_idx").on(t.createdAt)],
 );
 
 export const minidivPlayers = pgTable(
@@ -1662,12 +1665,15 @@ export const tournaments = pgTable(
     totalRounds: integer("total_rounds").notNull().default(0),
     currentRound: integer("current_round").notNull().default(0),
     winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
+    deliveryMode: text("delivery_mode", { enum: ["online", "onsite", "hybrid"] }).notNull().default("online"),
+    venue: text("venue"),
+    problemSource: text("problem_source", { enum: ["polygon", "codeforces", "links", "mixed"] }).notNull().default("codeforces"),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("tournaments_status_idx").on(t.status)],
+  (t) => [index("tournaments_status_idx").on(t.status), index("tournaments_created_at_idx").on(t.createdAt)],
 );
 
 export const tournamentPlayers = pgTable(
@@ -2560,6 +2566,9 @@ export const icpcContests = pgTable(
     ratedMinRating: integer("rated_min_rating"),
     ratedMaxRating: integer("rated_max_rating"),
     allowUnrated: boolean("allow_unrated").notNull().default(true),
+    deliveryMode: text("delivery_mode", { enum: ["online", "onsite", "hybrid"] }).notNull().default("onsite"),
+    venue: text("venue"),
+    problemSource: text("problem_source", { enum: ["polygon", "codeforces", "links", "mixed"] }).notNull().default("polygon"),
     status: text("status", { enum: ["draft", "scheduled", "running", "ended", "archived"] }).notNull().default("draft"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2567,6 +2576,7 @@ export const icpcContests = pgTable(
   },
   (t) => [
     index("icpc_contests_status_starts_idx").on(t.status, t.startsAt),
+    index("icpc_contests_starts_at_idx").on(t.startsAt),
     index("icpc_contests_source_form_idx")
       .on(t.sourceFormId)
       .where(sql`${t.sourceFormId} IS NOT NULL`),

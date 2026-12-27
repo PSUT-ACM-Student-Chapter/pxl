@@ -20,6 +20,7 @@ import { bustTag, cached } from "./cache";
 import * as cf from "./cf";
 import { notifyMany } from "./notify";
 import { hasCapabilityByUserId } from "./policy";
+import { normalizeDeliveryMode, normalizeProblemSource, normalizeVenue } from "./contests-unified-rules";
 import {
   notifyTournamentFinished,
   notifyTournamentOpen,
@@ -251,28 +252,39 @@ export type CreateTournamentInput = {
   regClosesAt?: Date | null;
   startsAt?: Date | null;
   roundIntervalMin?: number;
+  deliveryMode?: "online" | "onsite" | "hybrid";
+  venue?: string | null;
+  problemSource?: "polygon" | "codeforces" | "links" | "mixed";
 };
 
 export async function createTournament(creatorId: string, input: CreateTournamentInput): Promise<Result<{ id: string }>> {
   const title = input.title.trim();
   if (!title) return { ok: false, error: "Title is required." };
+  if (title.length > 120) return { ok: false, error: "Title must be 120 characters or fewer." };
+  const description = (input.description ?? "").trim().slice(0, 500);
   const maxPlayers = Math.min(32, Math.max(4, Math.floor(input.maxPlayers || 16)));
+  const minRating = input.minRating != null ? Math.max(0, Math.min(3500, input.minRating)) : null;
+  const maxRating = input.maxRating != null ? Math.max(0, Math.min(3500, input.maxRating)) : null;
+  if (minRating != null && maxRating != null && minRating > maxRating) {
+    return { ok: false, error: "Min rating cannot be greater than Max rating." };
+  }
   const easyMax = input.easyMaxRating ?? 1200;
   const medMax = Math.max(easyMax + 100, input.mediumMaxRating ?? 1600);
   const ideContestMode = Boolean(input.ideContestMode);
   const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
+  const deliveryMode = normalizeDeliveryMode(input.deliveryMode, "online");
 
   const [created] = await db
     .insert(tournaments)
     .values({
       title,
-      description: (input.description ?? "").trim(),
+      description,
       format: input.format,
       status: "registration",
       maxPlayers,
       swissRounds: input.format === "swiss" ? Math.min(7, Math.max(2, input.swissRounds ?? 4)) : null,
-      minRating: input.minRating ?? null,
-      maxRating: input.maxRating ?? null,
+      minRating,
+      maxRating,
       allowUnrated: input.allowUnrated ?? true,
       matchDurationMin: Math.min(120, Math.max(15, input.matchDurationMin ?? 45)),
       ratedDuels: input.ratedDuels ?? false,
@@ -288,6 +300,9 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       regClosesAt: input.regClosesAt ?? null,
       startsAt: input.startsAt ?? null,
       roundIntervalMin: Math.min(1440, Math.max(20, input.roundIntervalMin ?? 60)),
+      deliveryMode,
+      venue: normalizeVenue(input.venue, deliveryMode),
+      problemSource: normalizeProblemSource(input.problemSource, "codeforces"),
       createdBy: creatorId,
     })
     .returning();

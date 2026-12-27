@@ -17,6 +17,7 @@ import {
 } from "@/lib/icpc-registration";
 import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { currentPolicy } from "@/lib/policy";
+import { contestMetaBadges } from "@/lib/contests-unified-rules";
 import { CreateContestForm } from "./CreateContestForm";
 import { DomjudgeTab } from "./DomjudgeTab";
 import { Pc2Tab } from "./Pc2Tab";
@@ -83,7 +84,14 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
       <PageHeader
         title="ICPC Contests"
         subtitle="Hosted PSUT contests powered by PXL Native Judging, PXL IDE, live balloon queues, and optional DOMjudge / PC² backups."
-        actions={canManage && tab === "contests" ? <CreateContestForm seatMapTemplates={seatMapTemplates} /> : undefined}
+        actions={
+          <>
+            <ButtonLink href="/contests?tab=club&kind=icpc" variant="ghost" size="sm">
+              ← All Contests
+            </ButtonLink>
+            {canManage && tab === "contests" && <CreateContestForm seatMapTemplates={seatMapTemplates} />}
+          </>
+        }
       />
 
       {showTabs && (
@@ -184,6 +192,7 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
               !reg && canRegisterNow && pMode === "team" && formIsOpen && linkedForm
                 ? `/forms/${encodeURIComponent(linkedForm.slug)}`
                 : contestHubHref;
+            const metaBadges = contestMetaBadges("icpc", c.deliveryMode, c.venue, c.problemSource);
 
             return (
               <Card key={c.id} padding="md" className="flex flex-col justify-between gap-4 transition-colors hover:border-control">
@@ -194,6 +203,11 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
                         {c.status === "running" ? "● LIVE" : c.status}
                       </Badge>
                       <Badge tone="neutral">{formatParticipantModeLabel(pMode)}</Badge>
+                      {metaBadges.map((b) => (
+                        <Badge key={b.label} tone={b.tone}>
+                          {b.label}
+                        </Badge>
+                      ))}
                       {pMode === "solo" && (
                         <ContestClassBadge contestClass={c.contestClass ?? "bo"} rated={c.arenaRated} />
                       )}
