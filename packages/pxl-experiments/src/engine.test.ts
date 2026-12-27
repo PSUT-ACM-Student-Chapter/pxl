@@ -8,8 +8,10 @@ import {
   effectiveTrafficSplit,
   evaluateAllExperiments,
   evaluateExperiment,
+  fromPostHogVariantKey,
   normalizeExperimentConfig,
   normalizeWeights,
+  toPostHogVariantKey,
   type ExperimentConfig,
   type ExperimentSubject,
 } from "./engine";
@@ -223,6 +225,58 @@ test("PostHog control source uses local flag when valid and falls back gracefull
   assert.equal(fallback.variant, "sidebar");
   assert.equal(fallback.source, "arena");
   assert.equal(fallback.reason, "posthog_fallback_arena");
+
+  // Non-"control" baseline ("off" on arena_nav_top_mru) translates cleanly to/from PostHog's required "control".
+  const mruConfigs: Record<string, ExperimentConfig> = {
+    arena_nav_layout: {
+      ...defaultExperimentConfig(NAV_DEF),
+      status: "running",
+      weights: { control: 0, rail: 100, sidebar: 0, drawer: 0, hybrid: 0 },
+    },
+    arena_nav_top_mru: {
+      ...defaultExperimentConfig(MRU_DEF),
+      status: "running",
+      controlSource: "posthog",
+      weights: { off: 100, mru_3: 0 },
+    },
+  };
+  const mruFromPhControl = evaluateAllExperiments(EXPERIMENT_CATALOG, mruConfigs, STUDENT_SUBJECT, {
+    posthogFlags: { arena_nav_top_mru: "control" },
+  });
+  assert.equal(mruFromPhControl.variants.arena_nav_top_mru, "off");
+  assert.equal(mruFromPhControl.decisions.arena_nav_top_mru.source, "posthog");
+  assert.equal(mruFromPhControl.posthogFlags.arena_nav_top_mru, "control");
+  assert.equal(mruFromPhControl.posthogSuperProperties["$feature/arena_nav_top_mru"], "control");
+  assert.equal(
+    mruFromPhControl.exposures.find((e) => e.flagKey === "arena_nav_top_mru")?.variant,
+    "control",
+  );
+
+  // Arena-driven assignment of non-"control" baseline ("off") also emits "control" to PostHog flags & exposures.
+  const mruArenaConfigs: Record<string, ExperimentConfig> = {
+    ...mruConfigs,
+    arena_nav_top_mru: {
+      ...mruConfigs.arena_nav_top_mru,
+      controlSource: "arena",
+    },
+  };
+  const mruFromArena = evaluateAllExperiments(EXPERIMENT_CATALOG, mruArenaConfigs, STUDENT_SUBJECT);
+  assert.equal(mruFromArena.variants.arena_nav_top_mru, "off");
+  assert.equal(mruFromArena.decisions.arena_nav_top_mru.source, "arena");
+  assert.equal(mruFromArena.posthogFlags.arena_nav_top_mru, "control");
+  assert.equal(mruFromArena.posthogSuperProperties["$feature/arena_nav_top_mru"], "control");
+  assert.equal(
+    mruFromArena.exposures.find((e) => e.flagKey === "arena_nav_top_mru")?.variant,
+    "control",
+  );
+
+  // Direct round-trip & legacy/unknown key checks.
+  assert.equal(toPostHogVariantKey(MRU_DEF, "off"), "control");
+  assert.equal(toPostHogVariantKey(MRU_DEF, "mru_3"), "mru_3");
+  assert.equal(fromPostHogVariantKey(MRU_DEF, "control"), "off");
+  assert.equal(fromPostHogVariantKey(MRU_DEF, "off"), "off");
+  assert.equal(fromPostHogVariantKey(MRU_DEF, "mru_3"), "mru_3");
+  assert.equal(fromPostHogVariantKey(MRU_DEF, "unknown_variant"), null);
 });
 
 test("cyclic prerequisites terminate safely without infinite recursion", () => {
