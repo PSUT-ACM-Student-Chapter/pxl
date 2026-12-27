@@ -475,6 +475,40 @@ const DASHBOARDS = [
           display: "ActionsBar",
         }),
       },
+      {
+        name: "Navigation Clicks by Surface (Topbar vs Rail vs Sidebar vs MRU)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "nav_clicked", name: "Nav Clicks", math: "total" }],
+          properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
+          breakdown: "surface",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Navigation Abandonment & Feedback Sentiment by Layout Variant",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "nav_abandoned", name: "Menu Abandoned", math: "total" },
+            {
+              kind: "EventsNode",
+              event: "nav_experiment_feedback",
+              name: "Feedback: Helpful",
+              math: "total",
+              properties: [{ key: "vote", value: ["like"], operator: "exact", type: "event" }],
+            },
+            {
+              kind: "EventsNode",
+              event: "nav_experiment_feedback",
+              name: "Feedback: Prefer Classic",
+              math: "total",
+              properties: [{ key: "vote", value: ["prefer_classic"], operator: "exact", type: "event" }],
+            },
+          ],
+          properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
+          breakdown: "layout_variant",
+          display: "ActionsBar",
+        }),
+      },
     ],
   },
 ];

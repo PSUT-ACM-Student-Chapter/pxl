@@ -2,6 +2,17 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
+import { usePopover } from "@/components/ui/usePopover";
+import { isStaffRoute } from "@/lib/nav";
+import {
+  trackNavAbandoned,
+  trackNavClicked,
+  trackNavOpened,
+  type NavLayoutVariant,
+  type NavMruVariant,
+} from "./nav-analytics";
+export { usePopover };
 
 export type NavItem = { href: string; label: string; hint?: string; icon?: string; dot?: boolean; badge?: number; external?: boolean; /** Fire this document event instead of navigating (e.g. "pxl:tour"). */ event?: string; /** "exact": current only on this very page; "never": a shortcut that doesn't mark its menu (e.g. a link into your profile). */ match?: "exact" | "never" };
 
@@ -62,7 +73,7 @@ export function MenuEntry({
     );
   if (i.external)
     return (
-      <a href={i.href} rel="noreferrer noopener" className={cls}>
+      <a href={i.href} rel="noreferrer noopener" className={cls} onClick={onPick}>
         {body}
       </a>
     );
@@ -73,10 +84,6 @@ export function MenuEntry({
     </Link>
   );
 }
-
-import { usePopover } from "@/components/ui/usePopover";
-import { isStaffRoute } from "@/lib/nav";
-export { usePopover };
 
 /**
  * A top-bar menu: a button that opens a list of links. Closes on Escape, on a
@@ -92,6 +99,8 @@ export function Dropdown({
   align = "left",
   staffMode,
   icpcIsStaff = false,
+  layoutVariant = "control",
+  mruVariant = "off",
 }: {
   label: string;
   /** Decorative leading glyph rendered inside an aria-hidden span. */
@@ -107,8 +116,35 @@ export function Dropdown({
   staffMode?: "exclude" | "only";
   /** Whether /icpc belongs to the staff menu for this viewer. */
   icpcIsStaff?: boolean;
+  layoutVariant?: NavLayoutVariant;
+  mruVariant?: NavMruVariant;
 }) {
   const { pathname, open, box, panel, id, toggle, close } = usePopover();
+  const openedAtRef = useRef<number | null>(null);
+  const pickedRef = useRef(false);
+  const prevOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open && !prevOpenRef.current) {
+      openedAtRef.current = performance.now();
+      pickedRef.current = false;
+      trackNavOpened({ layoutVariant, mruVariant, surface: "topbar", group: label });
+    } else if (!open && prevOpenRef.current) {
+      if (!pickedRef.current && openedAtRef.current !== null) {
+        trackNavAbandoned({
+          layoutVariant,
+          mruVariant,
+          surface: "topbar",
+          group: label,
+          timeOpenMs: performance.now() - openedAtRef.current,
+        });
+      }
+      openedAtRef.current = null;
+      pickedRef.current = false;
+    }
+    prevOpenRef.current = open;
+  }, [open, label, layoutVariant, mruVariant]);
+
   const onStaffRoute = isStaffRoute(pathname, icpcIsStaff);
   const baseMatch =
     items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
@@ -145,7 +181,23 @@ export function Dropdown({
         <ul>
           {items.map((i) => (
             <li key={`${i.href}-${i.label}`}>
-              <MenuEntry item={i} className="block px-3 py-2 hover:bg-sky/60" onPick={close} />
+              <MenuEntry
+                item={i}
+                className="block px-3 py-2 hover:bg-sky/60"
+                onPick={() => {
+                  pickedRef.current = true;
+                  const elapsed = openedAtRef.current !== null ? performance.now() - openedAtRef.current : undefined;
+                  trackNavClicked({
+                    layoutVariant,
+                    mruVariant,
+                    surface: "topbar",
+                    group: label,
+                    targetPath: i.href,
+                    timeOpenMs: elapsed,
+                  });
+                  close();
+                }}
+              />
             </li>
           ))}
         </ul>
