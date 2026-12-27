@@ -4,6 +4,7 @@ import { Pxl } from "@/components/Pxl";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { canDownloadVaultStatement, getTournamentMatchRoom } from "@/lib/problem-vault";
+import { normalizeTierConfig, tierLabelFor } from "@/lib/tournament-engine";
 import { canManageTournament } from "@/lib/tournaments";
 import { MatchRoomClient } from "./MatchRoomClient";
 
@@ -24,15 +25,17 @@ export default async function TournamentMatchPage({
   const room = await getTournamentMatchRoom(matchId, user ? { id: user.id, isManager } : null);
   if (!room || room.tournament.id !== id) notFound();
 
-  const isPlayer = Boolean(
-    user && (room.match.playerAId === user.id || room.match.playerBId === user.id),
-  );
+  const isPlayer = room.isViewerPlayer;
   const canDownloadStatement = Boolean(
     room.problem?.hasStatementPdf &&
       room.problem.vaultProblemId &&
       user &&
       (await canDownloadVaultStatement(room.problem.vaultProblemId, user)),
   );
+  const tierCfg = normalizeTierConfig(room.tournament.tierConfig);
+  const showDifficulty = tierCfg.publicVisible || isManager || tierCfg.problemRule !== "tier_matrix";
+  const difficulty = showDifficulty ? room.match.difficulty : null;
+  const difficultyLabel = difficulty ? tierLabelFor(difficulty, tierCfg) : null;
 
   return (
     <div className="space-y-6">
@@ -52,7 +55,8 @@ export default async function TournamentMatchPage({
         matchId={room.match.id}
         status={room.match.status}
         judgingMode={room.match.judgingMode}
-        difficulty={room.match.difficulty}
+        difficulty={difficulty}
+        difficultyLabel={difficultyLabel}
         endsAtIso={room.match.endsAt ? room.match.endsAt.toISOString() : null}
         playerA={
           room.playerA

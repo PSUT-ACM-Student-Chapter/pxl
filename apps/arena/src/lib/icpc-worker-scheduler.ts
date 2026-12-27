@@ -2468,12 +2468,14 @@ export async function completeJudgeJob(
       void ackCoordinatorJob({ jobId: job.id, workerId: worker.id, attemptEpoch: input.attemptEpoch }).catch(() => {});
     }
     if (verdict === "AC" && tMatchId && tUserId) {
+      const winnerEntryId =
+        typeof rawPayload.winnerUserId === "string" && rawPayload.winnerUserId ? rawPayload.winnerUserId : tUserId;
       const expectedTournamentProblemId =
         typeof rawPayload.tournamentProblemId === "string" && rawPayload.tournamentProblemId
           ? rawPayload.tournamentProblemId
           : null;
       const { recordMatchOutcome } = await import("./tournaments");
-      await recordMatchOutcome(tMatchId, tUserId, {
+      await recordMatchOutcome(tMatchId, winnerEntryId, {
         isDraw: false,
         requireLive: true,
         expectedTournamentProblemId,

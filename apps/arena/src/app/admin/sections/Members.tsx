@@ -8,7 +8,7 @@ import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, memberStatusC
 import { pct } from "@/lib/analytics-math";
 import { serverNow } from "@/lib/clock";
 import { bootstrapAdminEmails, getPolicySnapshot, rolesForUsers } from "@/lib/policy";
-import { setMemberBatch, setMemberKind, updateMember } from "../actions";
+import { setMemberBatch, setMemberKind, setMemberSkillProfile, updateMember } from "../actions";
 import { ConfirmButton, DeleteMemberForm } from "../forms";
 import { updateMemberRolesAction } from "../policy-actions";
 
@@ -182,6 +182,32 @@ export async function Members({
                       <span className="font-term text-base text-ink/80">
                         {m.cfRating != null ? `CF ${m.cfRating}` : "unrated"}
                       </span>
+                      {m.skillTier && (
+                        <span
+                          className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${
+                            m.skillTier === "easy"
+                              ? "bg-phosphor/30 text-ink"
+                              : m.skillTier === "hard"
+                                ? "bg-signal/25 text-ink"
+                                : "bg-amber/40 text-ink"
+                          }`}
+                        >
+                          {m.skillTier}
+                        </span>
+                      )}
+                      {m.cohortTags?.slice(0, 2).map((tag) => (
+                        <span key={tag} className="bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/80">
+                          {tag}
+                        </span>
+                      ))}
+                      {m.cohortTags && m.cohortTags.length > 2 && (
+                        <span
+                          title={m.cohortTags.slice(2).join(", ")}
+                          className="bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/70"
+                        >
+                          +{m.cohortTags.length - 2}
+                        </span>
+                      )}
                       {m.discordId && <span className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-acm-dark">DC ✓</span>}
                       <span className="font-term text-sm text-ink/65">
                         {m.lastSolvedAt ? `active ${fullDateFmt.format(m.lastSolvedAt)}` : `joined ${fullDateFmt.format(m.createdAt)}`}
@@ -232,6 +258,42 @@ export async function Members({
                             <input id={`batch-${m.id}`} name="batch" type="number" min={2000} max={maxYear} defaultValue={m.batch ?? ""} className="field mt-1 !py-1.5" />
                           </div>
                           <button className="chip">SET</button>
+                        </form>
+                        <form
+                          key={`${m.id}:${m.skillTier ?? "auto"}:${(m.cohortTags ?? []).join(",")}`}
+                          action={setMemberSkillProfile}
+                          className="space-y-2 border-t border-line-soft pt-2"
+                        >
+                          <input type="hidden" name="id" value={m.id} />
+                          <div>
+                            <label htmlFor={`tier-${m.id}`} className="label block">
+                              Skill tier
+                            </label>
+                            <select
+                              id={`tier-${m.id}`}
+                              name="skillTier"
+                              defaultValue={m.skillTier ?? ""}
+                              className="field mt-1 !py-1.5"
+                            >
+                              <option value="">Auto (by rating)</option>
+                              <option value="easy">Easy</option>
+                              <option value="medium">Medium</option>
+                              <option value="hard">Hard</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label htmlFor={`cohorts-${m.id}`} className="label block">
+                              Cohort tags <span className="font-normal text-ink/60">(comma-separated, up to 6)</span>
+                            </label>
+                            <input
+                              id={`cohorts-${m.id}`}
+                              name="cohortTags"
+                              defaultValue={(m.cohortTags ?? []).join(", ")}
+                              placeholder="Freshman, Track A, ICPC Squad"
+                              className="field mt-1 !py-1.5 text-xs"
+                            />
+                          </div>
+                          <button className="chip">SAVE SKILL PROFILE</button>
                         </form>
                         <p className="font-term text-sm text-ink/70">
                           joined {fullDateFmt.format(m.createdAt)}

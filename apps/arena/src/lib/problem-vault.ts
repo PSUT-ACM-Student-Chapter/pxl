@@ -6,8 +6,11 @@ import {
   problems,
   problemVault,
   problemVaultUsages,
+  teamMembers,
+  teams,
   tournamentMatches,
   tournamentMatchSubmissions,
+  tournamentPlayers,
   tournamentProblems,
   tournaments,
   users,
@@ -30,6 +33,7 @@ import {
   type VaultJudgingMode,
   type VaultSourceKind,
 } from "./problem-vault-rules";
+import { canSeeMatchCompileOutput, resolveMatchViewerAccess } from "./tournament-engine";
 import { canManageTournament } from "./tournaments";
 
 export type VaultResult<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -408,6 +412,52 @@ export async function attachVaultProblemToTournament(input: {
   });
 }
 
+/**
+ * Load frozen roster snapshots from tournament_players for a match's sides.
+ * Falls back to live team_members ONLY for legacy rows where roster_user_ids is empty.
+ */
+async function loadFrozenMatchRosters(
+  executor: Pick<typeof db, "select">,
+  tournamentId: string,
+  match: { playerAId: string | null; playerBId: string | null; teamAId: string | null; teamBId: string | null },
+): Promise<{ rosterA: string[]; rosterB: string[] }> {
+  const teamIds = [match.teamAId, match.teamBId].filter((x): x is string => Boolean(x));
+  if (!teamIds.length) return { rosterA: [], rosterB: [] };
+
+  const regRows = await executor
+    .select({ teamId: tournamentPlayers.teamId, rosterUserIds: tournamentPlayers.rosterUserIds })
+    .from(tournamentPlayers)
+    .where(and(eq(tournamentPlayers.tournamentId, tournamentId), inArray(tournamentPlayers.teamId, teamIds)));
+
+  const byTeam = new Map<string, string[]>();
+  const missingTeamIds: string[] = [];
+  for (const tid of teamIds) {
+    const row = regRows.find((r) => r.teamId === tid);
+    if (row && row.rosterUserIds.length > 0) {
+      byTeam.set(tid, row.rosterUserIds);
+    } else {
+      missingTeamIds.push(tid);
+    }
+  }
+
+  if (missingTeamIds.length) {
+    const fallbackRows = await executor
+      .select({ teamId: teamMembers.teamId, userId: teamMembers.userId })
+      .from(teamMembers)
+      .where(inArray(teamMembers.teamId, missingTeamIds));
+    for (const r of fallbackRows) {
+      const list = byTeam.get(r.teamId) ?? [];
+      list.push(r.userId);
+      byTeam.set(r.teamId, list);
+    }
+  }
+
+  return {
+    rosterA: match.teamAId ? (byTeam.get(match.teamAId) ?? []) : [],
+    rosterB: match.teamBId ? (byTeam.get(match.teamBId) ?? []) : [],
+  };
+}
+
 /** Submit a solution to a live native-judged Polygon tournament match and enqueue an official pxl-worker job. */
 export async function submitTournamentMatchCode(input: {
   tournamentId: string;
@@ -438,8 +488,23 @@ export async function submitTournamentMatchCode(input: {
     if (!match) return { ok: false as const, error: "Match not found." };
     if (match.status !== "live") return { ok: false as const, error: "This match is not currently live." };
     if (match.judgingMode !== "native") return { ok: false as const, error: "This match does not accept native code submissions." };
-    if (match.playerAId !== input.userId && match.playerBId !== input.userId) {
-      return { ok: false as const, error: "Only players in this match can submit solutions." };
+
+    const { rosterA, rosterB } = await loadFrozenMatchRosters(tx, match.tournamentId, match);
+    const access = resolveMatchViewerAccess({
+      playerAId: match.playerAId,
+      playerBId: match.playerBId,
+      teamAId: match.teamAId,
+      teamBId: match.teamBId,
+      rosterA,
+      rosterB,
+      viewerId: input.userId,
+    });
+    if (access.conflict) {
+      return { ok: false as const, error: "Roster conflict: your account is listed on both teams in this match." };
+    }
+    const winnerEntryUserId = access.entryUserId;
+    if (!winnerEntryUserId) {
+      return { ok: false as const, error: "Only registered players or frozen team roster members in this match can submit solutions." };
     }
     if (match.endsAt && now.getTime() > match.endsAt.getTime()) {
       return { ok: false as const, error: "Time is up for this match." };
@@ -493,6 +558,7 @@ export async function submitTournamentMatchCode(input: {
         matchId: match.id,
         tournamentId: match.tournamentId,
         userId: input.userId,
+        winnerUserId: winnerEntryUserId,
         manifestSha256: prob.manifestSha256,
         judgeSpecHash: prob.judgeSpecHash ?? prob.manifestSha256,
         sourceSha256,
@@ -528,7 +594,7 @@ export async function submitTournamentMatchCode(input: {
   return { ok: true, submissionId, jobId };
 }
 
-/** Load match room view (problem details, players, live submissions) for native/manual tournament matches. */
+/** Load match room view (problem details, players/teams, live submissions) for native/manual tournament matches. */
 export async function getTournamentMatchRoom(
   matchId: string,
   viewer?: { id: string; isManager: boolean } | null,
@@ -536,19 +602,13 @@ export async function getTournamentMatchRoom(
   const [match] = await db.select().from(tournamentMatches).where(eq(tournamentMatches.id, matchId)).limit(1);
   if (!match) return null;
 
-  const [[tournament], probRows, playerUsers, subs] = await Promise.all([
+  const teamIds = [match.teamAId, match.teamBId].filter((x): x is string => Boolean(x));
+
+  const [[tournament], probRows, subs, teamRows, rosters] = await Promise.all([
     db.select().from(tournaments).where(eq(tournaments.id, match.tournamentId)).limit(1),
     match.tournamentProblemId
       ? db.select().from(tournamentProblems).where(eq(tournamentProblems.id, match.tournamentProblemId)).limit(1)
       : Promise.resolve([]),
-    (() => {
-      const uids = [match.playerAId, match.playerBId, match.winnerId].filter((x): x is string => Boolean(x));
-      if (!uids.length) return Promise.resolve([]);
-      return db
-        .select({ id: users.id, cfHandle: users.cfHandle, name: users.name })
-        .from(users)
-        .where(inArray(users.id, uids));
-    })(),
     db
       .select({
         id: tournamentMatchSubmissions.id,
@@ -567,23 +627,78 @@ export async function getTournamentMatchRoom(
       .where(eq(tournamentMatchSubmissions.matchId, match.id))
       .orderBy(desc(tournamentMatchSubmissions.submittedAt))
       .limit(50),
+    teamIds.length
+      ? db.select({ id: teams.id, name: teams.name }).from(teams).where(inArray(teams.id, teamIds))
+      : Promise.resolve([]),
+    loadFrozenMatchRosters(db, match.tournamentId, match),
   ]);
 
   if (!tournament) return null;
-  const prob = probRows[0] ?? null;
-  const vaultRows = prob?.vaultProblemId
-    ? await db
-        .select({ id: problemVault.id, samples: problemVault.samples, statementPdfHash: problemVault.statementPdfHash })
-        .from(problemVault)
-        .where(eq(problemVault.id, prob.vaultProblemId))
-        .limit(1)
-    : [];
-  const vault = vaultRows[0] ?? null;
 
+  const uids = [
+    ...new Set(
+      [
+        match.playerAId,
+        match.playerBId,
+        match.winnerId,
+        ...subs.map((s) => s.userId),
+      ].filter((x): x is string => Boolean(x)),
+    ),
+  ];
+
+  const [playerUsers, vaultRows] = await Promise.all([
+    uids.length
+      ? db
+          .select({ id: users.id, cfHandle: users.cfHandle, name: users.name })
+          .from(users)
+          .where(inArray(users.id, uids))
+      : Promise.resolve([]),
+    probRows[0]?.vaultProblemId
+      ? db
+          .select({ id: problemVault.id, samples: problemVault.samples, statementPdfHash: problemVault.statementPdfHash })
+          .from(problemVault)
+          .where(eq(problemVault.id, probRows[0].vaultProblemId))
+          .limit(1)
+      : Promise.resolve([]),
+  ]);
+
+  const prob = probRows[0] ?? null;
+  const vault = vaultRows[0] ?? null;
   const userById = new Map(playerUsers.map((u) => [u.id, u]));
+  const teamById = new Map(teamRows.map((t) => [t.id, t]));
+
+  const access = resolveMatchViewerAccess({
+    playerAId: match.playerAId,
+    playerBId: match.playerBId,
+    teamAId: match.teamAId,
+    teamBId: match.teamBId,
+    rosterA: rosters.rosterA,
+    rosterB: rosters.rosterB,
+    viewerId: viewer?.id ?? null,
+  });
+  const isViewerPlayer = Boolean(access.side !== null && !access.conflict);
+
+  const labelForSide = (entryId: string | null, teamId: string | null) => {
+    if (!entryId) return null;
+    const team = teamId ? teamById.get(teamId) : null;
+    if (team) return { id: entryId, cfHandle: team.name, name: team.name, isTeam: true };
+    const u = userById.get(entryId);
+    return u ? { ...u, isTeam: false } : null;
+  };
+
+  const sideA = labelForSide(match.playerAId, match.teamAId);
+  const sideB = labelForSide(match.playerBId, match.teamBId);
+  const winnerSide =
+    match.winnerId === match.playerAId
+      ? sideA
+      : match.winnerId === match.playerBId
+        ? sideB
+        : labelForSide(match.winnerId, null);
+
   return {
     tournament,
     match,
+    isViewerPlayer,
     problem: prob
       ? {
           id: prob.id,
@@ -599,19 +714,26 @@ export async function getTournamentMatchRoom(
           samples: vault?.samples ?? [],
         }
       : null,
-    playerA: match.playerAId ? (userById.get(match.playerAId) ?? null) : null,
-    playerB: match.playerBId ? (userById.get(match.playerBId) ?? null) : null,
-    winner: match.winnerId ? (userById.get(match.winnerId) ?? null) : null,
+    playerA: sideA,
+    playerB: sideB,
+    winner: winnerSide,
     submissions: subs.map((s) => ({
       ...s,
-      // Only expose compiler output to the submitting player or a tournament manager.
-      compileOutput: viewer && (viewer.isManager || viewer.id === s.userId) ? s.compileOutput : null,
+      // Only expose compiler output to the submitting player, their frozen roster teammates, or a tournament manager.
+      compileOutput: canSeeMatchCompileOutput({
+        viewerId: viewer?.id ?? null,
+        isManager: Boolean(viewer?.isManager),
+        submissionUserId: s.userId,
+        access,
+      })
+        ? s.compileOutput
+        : null,
       handle: userById.get(s.userId)?.cfHandle ?? userById.get(s.userId)?.name ?? "Player",
     })),
   };
 }
 
-/** Lean 2-query polling snapshot for live match status & verdicts (redacts opponent compileOutput). */
+/** Lean polling snapshot for live match status & verdicts (redacts opponent compileOutput). */
 export async function getTournamentMatchPollState(
   tournamentId: string,
   matchId: string,
@@ -625,6 +747,8 @@ export async function getTournamentMatchPollState(
       winnerId: tournamentMatches.winnerId,
       playerAId: tournamentMatches.playerAId,
       playerBId: tournamentMatches.playerBId,
+      teamAId: tournamentMatches.teamAId,
+      teamBId: tournamentMatches.teamBId,
     })
     .from(tournamentMatches)
     .where(and(eq(tournamentMatches.id, matchId), eq(tournamentMatches.tournamentId, tournamentId)))
@@ -632,7 +756,14 @@ export async function getTournamentMatchPollState(
   if (!match) return null;
 
   const isManager = viewer ? await canManageTournament(tournamentId, viewer) : false;
-  const [subs, winnerRow] = await Promise.all([
+  const winnerTeamId =
+    match.winnerId && match.winnerId === match.playerAId
+      ? match.teamAId
+      : match.winnerId && match.winnerId === match.playerBId
+        ? match.teamBId
+        : null;
+
+  const [subs, winnerRow, winnerTeamRow, rosters] = await Promise.all([
     db
       .select({
         id: tournamentMatchSubmissions.id,
@@ -652,7 +783,7 @@ export async function getTournamentMatchPollState(
       .where(eq(tournamentMatchSubmissions.matchId, match.id))
       .orderBy(desc(tournamentMatchSubmissions.submittedAt))
       .limit(50),
-    match.winnerId
+    match.winnerId && !winnerTeamId
       ? db
           .select({ cfHandle: users.cfHandle, name: users.name })
           .from(users)
@@ -660,12 +791,33 @@ export async function getTournamentMatchPollState(
           .limit(1)
           .then((r) => r[0] ?? null)
       : Promise.resolve(null),
+    winnerTeamId
+      ? db
+          .select({ name: teams.name })
+          .from(teams)
+          .where(eq(teams.id, winnerTeamId))
+          .limit(1)
+          .then((r) => r[0] ?? null)
+      : Promise.resolve(null),
+    viewer
+      ? loadFrozenMatchRosters(db, match.tournamentId, match)
+      : Promise.resolve({ rosterA: [] as string[], rosterB: [] as string[] }),
   ]);
+
+  const access = resolveMatchViewerAccess({
+    playerAId: match.playerAId,
+    playerBId: match.playerBId,
+    teamAId: match.teamAId,
+    teamBId: match.teamBId,
+    rosterA: rosters.rosterA,
+    rosterB: rosters.rosterB,
+    viewerId: viewer?.id ?? null,
+  });
 
   return {
     status: match.status,
     winnerId: match.winnerId,
-    winnerHandle: winnerRow ? (winnerRow.cfHandle ?? winnerRow.name) : null,
+    winnerHandle: winnerTeamRow?.name ?? (winnerRow ? (winnerRow.cfHandle ?? winnerRow.name) : null),
     submissions: subs.map((s) => ({
       id: s.id,
       handle: s.cfHandle ?? s.name ?? "Player",
@@ -674,7 +826,14 @@ export async function getTournamentMatchPollState(
       maxRuntimeMs: s.maxRuntimeMs,
       passedTests: s.passedTests,
       totalTests: s.totalTests,
-      compileOutput: viewer && (isManager || viewer.id === s.userId) ? s.compileOutput : null,
+      compileOutput: canSeeMatchCompileOutput({
+        viewerId: viewer?.id ?? null,
+        isManager,
+        submissionUserId: s.userId,
+        access,
+      })
+        ? s.compileOutput
+        : null,
       submittedAt: s.submittedAt.toISOString(),
     })),
   };
@@ -682,7 +841,7 @@ export async function getTournamentMatchPollState(
 
 /**
  * Authorize statement PDF download for a vault problem:
- * allowed for Problem Vault staff OR a player currently in a live/finished match assigned this problem.
+ * allowed for Problem Vault staff OR a solo player / frozen team roster member in a live/finished match assigned this problem.
  */
 export async function canDownloadVaultStatement(
   vaultProblemId: string,
@@ -699,7 +858,28 @@ export async function canDownloadVaultStatement(
       and(
         eq(tournamentProblems.vaultProblemId, vaultProblemId),
         inArray(tournamentMatches.status, ["live", "finished"]),
-        sql`(${tournamentMatches.playerAId} = ${user.id}::uuid OR ${tournamentMatches.playerBId} = ${user.id}::uuid)`,
+        sql`(
+          (${tournamentMatches.teamAId} IS NULL AND ${tournamentMatches.playerAId} = ${user.id}::uuid)
+          OR (${tournamentMatches.teamBId} IS NULL AND ${tournamentMatches.playerBId} = ${user.id}::uuid)
+          OR EXISTS (
+            SELECT 1 FROM tournament_players tp
+            WHERE tp.tournament_id = ${tournamentMatches.tournamentId}
+              AND (
+                (${tournamentMatches.teamAId} IS NOT NULL AND tp.team_id = ${tournamentMatches.teamAId})
+                OR (${tournamentMatches.teamBId} IS NOT NULL AND tp.team_id = ${tournamentMatches.teamBId})
+              )
+              AND (
+                (cardinality(tp.roster_user_ids) > 0 AND ${user.id}::uuid = ANY(tp.roster_user_ids))
+                OR (
+                  cardinality(tp.roster_user_ids) = 0
+                  AND EXISTS (
+                    SELECT 1 FROM team_members tm
+                    WHERE tm.team_id = tp.team_id AND tm.user_id = ${user.id}::uuid
+                  )
+                )
+              )
+          )
+        )`,
       ),
     );
   return n > 0;

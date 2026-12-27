@@ -65,7 +65,7 @@ function ammanInputValue(offsetMinutes: number, baseMs: number): string {
 }
 
 const inputCls =
-  "w-full rounded-[2px] border-2 border-control bg-surface px-2.5 py-1.5 text-sm text-ink placeholder:text-ink/45 focus:outline-none focus:ring-2 focus:ring-acm/40";
+  "min-h-8 w-full rounded-[2px] border-2 border-control bg-surface px-2.5 py-1.5 text-sm text-ink placeholder:text-ink/45 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11";
 const labelCls = "block space-y-1 text-xs font-medium text-ink/85";
 const toggleFocusCls =
   "pointer-coarse:min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber";
@@ -95,6 +95,7 @@ export function UnifiedContestCreator({
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>(initialDelivery);
   const [problemSource, setProblemSource] = useState<ProblemSource>(() => defaultProblemSourceFor(initialKind));
   const [tournamentFormat, setTournamentFormat] = useState<"knockout" | "swiss">("knockout");
+  const [tournamentParticipantMode, setTournamentParticipantMode] = useState<"solo" | "team">("solo");
   const [minidivMode, setMinidivMode] = useState<"rating" | "letters">("rating");
   const [icpcParticipantMode, setIcpcParticipantMode] = useState<"team" | "solo" | "both">("team");
   const [icpcRegistrationMode, setIcpcRegistrationMode] = useState<"staff_managed" | "self_register">("staff_managed");
@@ -126,10 +127,18 @@ export function UnifiedContestCreator({
     setKind(next);
     applyDeliveryDefaults(defaultDeliveryModeFor(next));
     setProblemSource(defaultProblemSourceFor(next));
+    setTournamentParticipantMode("solo");
     setIdeContestMode(false);
     setIdeStrictMode(false);
     setDefaultStart(ammanInputValue(next === "minidiv" ? 15 : 60, nowMs));
     setError(null);
+  }
+
+  function handleSelectTournamentParticipants(next: "solo" | "team") {
+    setTournamentParticipantMode(next);
+    if (next === "team" && problemSource === "codeforces") {
+      setProblemSource("polygon");
+    }
   }
 
   function handleSelectIcpcParticipants(next: "team" | "solo" | "both") {
@@ -145,7 +154,12 @@ export function UnifiedContestCreator({
 
   const activeKindMeta = KIND_OPTIONS.find((k) => k.id === kind) ?? KIND_OPTIONS[0];
   const isOnsite = deliveryMode !== "online";
-  const effectiveSource: ProblemSource = kind === "minidiv" ? "codeforces" : problemSource;
+  const effectiveSource: ProblemSource =
+    kind === "minidiv"
+      ? "codeforces"
+      : kind === "tournament" && tournamentParticipantMode === "team" && problemSource === "codeforces"
+        ? "polygon"
+        : problemSource;
 
   return (
     <>
@@ -273,17 +287,23 @@ export function UnifiedContestCreator({
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {SOURCE_OPTIONS.map((opt) => {
+                    const disabled =
+                      kind === "tournament" && tournamentParticipantMode === "team" && opt.id === "codeforces";
                     const active = effectiveSource === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
+                        disabled={disabled}
+                        title={disabled ? "Team tournaments use Polygon, Links, or Mixed judging" : undefined}
                         onClick={() => setProblemSource(opt.id)}
                         aria-pressed={active}
                         className={`min-h-8 rounded-[2px] border-2 px-2.5 py-1 text-xs font-semibold transition-colors ${toggleFocusCls} ${
-                          active
-                            ? "border-control bg-acm text-white"
-                            : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
+                          disabled
+                            ? "cursor-not-allowed border-line-soft bg-subtle text-ink/40 opacity-60"
+                            : active
+                              ? "border-control bg-acm text-white"
+                              : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
                         }`}
                       >
                         {opt.label}
@@ -292,7 +312,11 @@ export function UnifiedContestCreator({
                   })}
                 </div>
               )}
-              <p className="text-xs text-ink/70">{problemSourceHint(effectiveSource, kind)}</p>
+              <p className="text-xs text-ink/70">
+                {kind === "tournament" && tournamentParticipantMode === "team"
+                  ? "Team tournaments use Polygon (native judge), Links, or Mixed — Codeforces 1v1 auto-polling is solo-only."
+                  : problemSourceHint(effectiveSource, kind)}
+              </p>
             </fieldset>
           </div>
 
@@ -366,36 +390,62 @@ export function UnifiedContestCreator({
           )}
 
           {kind === "tournament" && (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className={labelCls}>
-                <span>Bracket format</span>
-                <select
-                  name="format"
-                  value={tournamentFormat}
-                  onChange={(e) => setTournamentFormat(e.target.value === "swiss" ? "swiss" : "knockout")}
-                  className={inputCls}
-                >
-                  <option value="knockout">Knockout</option>
-                  <option value="swiss">Swiss</option>
-                </select>
-              </label>
-              <label className={labelCls}>
-                <span>Max players</span>
-                <select name="maxPlayers" defaultValue="16" className={inputCls}>
-                  <option value="8">8</option>
-                  <option value="16">16</option>
-                  <option value="32">32</option>
-                </select>
-              </label>
-              <label className={labelCls}>
-                <span>Match length</span>
-                <select name="matchDurationMin" defaultValue="45" className={inputCls}>
-                  <option value="30">30 min</option>
-                  <option value="45">45 min</option>
-                  <option value="60">60 min</option>
-                  <option value="90">90 min</option>
-                </select>
-              </label>
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className={labelCls}>
+                  <span>Bracket format</span>
+                  <select
+                    name="format"
+                    value={tournamentFormat}
+                    onChange={(e) => setTournamentFormat(e.target.value === "swiss" ? "swiss" : "knockout")}
+                    className={inputCls}
+                  >
+                    <option value="knockout">Knockout</option>
+                    <option value="swiss">Swiss</option>
+                  </select>
+                </label>
+                <label className={labelCls}>
+                  <span>Participants</span>
+                  <select
+                    name="participantMode"
+                    value={tournamentParticipantMode}
+                    onChange={(e) =>
+                      handleSelectTournamentParticipants(e.target.value === "team" ? "team" : "solo")
+                    }
+                    className={inputCls}
+                  >
+                    <option value="solo">Solo (1v1)</option>
+                    <option value="team">Teams (Team vs Team)</option>
+                  </select>
+                </label>
+                <label className={labelCls}>
+                  <span>Draw mode</span>
+                  <select name="seedingMode" defaultValue="seeded" className={inputCls}>
+                    <option value="seeded">Seeded (by rating)</option>
+                    <option value="random">Pure Random</option>
+                    <option value="pot_balanced">Pot-Balanced (by tier)</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className={labelCls}>
+                  <span>Max entries</span>
+                  <select name="maxPlayers" defaultValue="16" className={inputCls}>
+                    <option value="8">8</option>
+                    <option value="16">16</option>
+                    <option value="32">32</option>
+                  </select>
+                </label>
+                <label className={labelCls}>
+                  <span>Match length</span>
+                  <select name="matchDurationMin" defaultValue="45" className={inputCls}>
+                    <option value="30">30 min</option>
+                    <option value="45">45 min</option>
+                    <option value="60">60 min</option>
+                    <option value="90">90 min</option>
+                  </select>
+                </label>
+              </div>
             </div>
           )}
 

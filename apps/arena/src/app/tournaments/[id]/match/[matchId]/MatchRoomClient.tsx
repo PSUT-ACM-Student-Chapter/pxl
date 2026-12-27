@@ -26,6 +26,7 @@ export type MatchRoomProps = {
   status: string;
   judgingMode: VaultJudgingMode;
   difficulty: VaultDifficulty | null;
+  difficultyLabel?: string | null;
   endsAtIso: string | null;
   playerA: { id: string; label: string } | null;
   playerB: { id: string; label: string } | null;
@@ -136,7 +137,7 @@ export function MatchRoomClient(props: MatchRoomProps) {
                 {status === "live" ? "● LIVE" : status}
               </Badge>
               <Badge tone={judgeBadge.tone}>{judgeBadge.label}</Badge>
-              {diffBadge && <Badge tone={diffBadge.tone}>{diffBadge.label}</Badge>}
+              {diffBadge && <Badge tone={diffBadge.tone}>{props.difficultyLabel ?? diffBadge.label}</Badge>}
               {status === "live" && remainingSec !== null && (
                 <Badge
                   tone={remainingSec <= 120 ? "danger" : "neutral"}
