@@ -11,7 +11,7 @@ import { areCasHashesAuthorized, resolveCasPrincipal } from "@/lib/cas-auth";
 import { UUID_RE } from "@/lib/icpc";
 
 const FetchBatchSchema = z.object({
-  contestId: z.string().regex(UUID_RE).optional(),
+  contestId: z.preprocess((v) => (v === "" || v === null ? undefined : v), z.string().regex(UUID_RE).optional()),
   hashes: z.array(z.string().regex(SHA256_RE)).min(1).max(MAX_CAS_BATCH_HASHES),
   compression: z.enum(["zstd", "gzip", "none"]).optional(),
 });

@@ -189,8 +189,18 @@ function TreeMatchNode({
           )}
         </div>
         {match.duel ? (
-          <Link href={`/duels/${match.duel.id}`} className="font-pixel text-[8px] text-acm-dark hover:underline">
+          <Link
+            href={`/duels/${match.duel.id}`}
+            className="shrink-0 whitespace-nowrap font-pixel text-[8px] text-acm-dark hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+          >
             {isLive ? "⚔ WATCH ▶" : "DUEL ▶"}
+          </Link>
+        ) : isLive || (match.status === "finished" && match.difficulty) ? (
+          <Link
+            href={`/tournaments/${tournamentId}/match/${match.id}`}
+            className="shrink-0 whitespace-nowrap font-pixel text-[8px] text-acm-dark hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+          >
+            {isLive ? "⚔ ROOM ▶" : "MATCH ▶"}
           </Link>
         ) : match.scheduledAt && match.status !== "bye" ? (
           <span className="text-[10px] text-ink/70">{fmtSlot(match.scheduledAt)}</span>
@@ -246,7 +256,7 @@ function TreeMatchNode({
       {/* Inline Manager Overrides */}
       {isManager && match.playerA && match.playerB && match.status !== "finished" && match.status !== "bye" && (
         <div className="flex flex-wrap items-center justify-end gap-1 border-t border-ink/15 bg-panel/70 px-1.5 py-1 text-[10px]">
-          {!match.duel ? (
+          {!match.duel && !isLive ? (
             <form action={spawnMatchAction}>
               <input type="hidden" name="tournamentId" value={tournamentId} />
               <input type="hidden" name="matchId" value={match.id} />

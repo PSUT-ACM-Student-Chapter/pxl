@@ -180,6 +180,9 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   const canCreateAny = creatorPermissions.minidiv || creatorPermissions.tournament || creatorPermissions.icpc;
   const canManageTournaments = policy.can("tournaments.manage");
   const canAccessJudgeTools = policy.can("judge.access") || policy.can("policy.manage");
+  const canAccessVault = Boolean(
+    canManageIcpc || canManageTournaments || policy.can("icpc.problems.edit"),
+  );
 
   // Fetch cached club snapshot (20s TTL) plus tab-specific data lazily so switching tabs stays fast.
   const [clubData, seatMapTemplates, upcomingData, liveData, analysisData] = await Promise.all([
@@ -289,6 +292,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
           scope={scopeFilter}
           canManageIcpc={canManageIcpc}
           canAccessJudgeTools={canAccessJudgeTools}
+          canAccessVault={canAccessVault}
         />
       )}
 
@@ -328,6 +332,7 @@ function ClubContestsView({
   scope,
   canManageIcpc,
   canAccessJudgeTools,
+  canAccessVault,
 }: {
   now: number;
   items: UnifiedClubContest[];
@@ -336,6 +341,7 @@ function ClubContestsView({
   scope: ClubScopeFilter;
   canManageIcpc: boolean;
   canAccessJudgeTools: boolean;
+  canAccessVault: boolean;
 }) {
   const activeCount = items.filter((i) => i.isActive).length;
   const pastCount = items.length - activeCount;
@@ -484,9 +490,14 @@ function ClubContestsView({
           </ul>
         )}
 
-        {(canManageIcpc || canAccessJudgeTools) && (
+        {(canManageIcpc || canAccessJudgeTools || canAccessVault) && (
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3 text-xs text-ink/75">
-            <span className="font-medium">Staff tools:</span>
+            <span className="font-medium">Organizer tools:</span>
+            {canAccessVault && (
+              <ButtonLink href="/contests/vault" variant="ghost" size="sm">
+                Problem Vault
+              </ButtonLink>
+            )}
             {canManageIcpc && (
               <ButtonLink href="/icpc?tab=seat-maps" variant="ghost" size="sm">
                 Seat Maps

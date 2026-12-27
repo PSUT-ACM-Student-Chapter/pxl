@@ -25,6 +25,7 @@ import {
   registerInlineAction,
   withdrawInlineAction,
 } from "../actions";
+import { listVaultProblems } from "@/lib/problem-vault";
 import { BracketProblemBank } from "./BracketProblemBank";
 import { LiveBracket } from "./LiveBracket";
 
@@ -60,14 +61,27 @@ export default async function TournamentDetailPage({
 
   const t = view.tournament;
   const isManager = Boolean(me && (policy.can("tournaments.manage") || t.createdBy === me.id));
+  const canAccessVault = Boolean(
+    me && (policy.can("icpc.manage") || policy.can("icpc.problems.edit") || policy.can("tournaments.manage")),
+  );
   const canManageRatings = policy.can("ratings.manage");
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
   const ratingsVisible = arenaRatingsGate.visible;
 
-  const [arenaRatingConfig, publishedRatings] =
-    t.arenaRated && ratingsVisible
-      ? await Promise.all([getArenaRatingConfig(), getPublishedSourceRatingChanges("tournament", t.id)])
-      : [null, null];
+  const [arenaRatingConfig, publishedRatings, vaultRows] = await Promise.all([
+    t.arenaRated && ratingsVisible ? getArenaRatingConfig() : Promise.resolve(null),
+    t.arenaRated && ratingsVisible ? getPublishedSourceRatingChanges("tournament", t.id) : Promise.resolve(null),
+    tab === "bank" && isManager && canAccessVault ? listVaultProblems({ limit: 80 }) : Promise.resolve([]),
+  ]);
+  const vaultPickerItems = vaultRows.map((v) => ({
+    id: v.id,
+    title: v.title,
+    sourceKind: v.sourceKind,
+    judgingMode: v.judgingMode,
+    difficulty: v.difficulty,
+    topics: v.topics,
+    usageCount: v.usages.length,
+  }));
 
   const gateLabel =
     t.minRating != null && t.maxRating != null
@@ -237,7 +251,9 @@ export default async function TournamentDetailPage({
         </div>
       )}
 
-      {tab === "bank" && isManager && <BracketProblemBank view={view} />}
+      {tab === "bank" && isManager && (
+        <BracketProblemBank view={view} vaultProblems={vaultPickerItems} canAccessVault={canAccessVault} />
+      )}
 
       {tab === "manage" && isManager && (
         <div className="space-y-6">

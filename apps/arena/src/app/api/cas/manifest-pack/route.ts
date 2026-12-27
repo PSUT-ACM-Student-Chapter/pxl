@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcProblemRevisions, judgeWorkers } from "@/db";
+import { db, icpcProblemRevisions, judgeWorkers, problemVault } from "@/db";
 import {
   bufferToBodyView,
   CasClientError,
@@ -22,7 +22,7 @@ import type { MerkleTestcaseGroupNode, ProblemRevisionManifest } from "@/lib/icp
 export const dynamic = "force-dynamic";
 
 const ManifestPackSchema = z.object({
-  contestId: z.string().regex(UUID_RE).optional(),
+  contestId: z.preprocess((v) => (v === "" || v === null ? undefined : v), z.string().regex(UUID_RE).optional()),
   manifestSha256: z.string().regex(SHA256_RE),
   haveBitsetBase64: z.string().max(8192).optional(),
   compression: z.enum(["zstd", "gzip", "none"]).optional(),
@@ -109,7 +109,7 @@ export async function POST(request: Request) {
     }
   }
 
-  // Strictly authorize and load manifest metadata from Postgres `icpc_problem_revisions`
+  // Strictly authorize and load manifest metadata from Postgres (`icpc_problem_revisions` or global `problem_vault`)
   // so a contestant-uploaded submission JSON can NEVER be parsed as a manifest to exfiltrate foreign blobs.
   const whereClause = principal.isGlobal
     ? eq(icpcProblemRevisions.manifestSha256, parsed.data.manifestSha256)
@@ -117,7 +117,8 @@ export async function POST(request: Request) {
         eq(icpcProblemRevisions.manifestSha256, parsed.data.manifestSha256),
         eq(icpcProblemRevisions.contestId, principal.scopedContestId!),
       );
-  const [rev] = await db
+  type ManifestJsonType = (typeof icpcProblemRevisions.$inferSelect)["manifestJson"];
+  let [rev]: Array<{ manifestSha256: string; manifestJson: ManifestJsonType }> = await db
     .select({
       manifestSha256: icpcProblemRevisions.manifestSha256,
       manifestJson: icpcProblemRevisions.manifestJson,
@@ -125,6 +126,23 @@ export async function POST(request: Request) {
     .from(icpcProblemRevisions)
     .where(whereClause)
     .limit(1);
+
+  if (!rev && principal.isGlobal) {
+    const [vaultRev] = await db
+      .select({
+        manifestSha256: problemVault.manifestSha256,
+        manifestJson: problemVault.manifestJson,
+      })
+      .from(problemVault)
+      .where(eq(problemVault.manifestSha256, parsed.data.manifestSha256))
+      .limit(1);
+    if (vaultRev?.manifestSha256 && vaultRev.manifestJson) {
+      rev = {
+        manifestSha256: vaultRev.manifestSha256,
+        manifestJson: vaultRev.manifestJson as unknown as ManifestJsonType,
+      };
+    }
+  }
 
   if (!rev) {
     return Response.json(
