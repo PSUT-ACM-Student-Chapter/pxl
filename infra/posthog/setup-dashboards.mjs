@@ -13,7 +13,26 @@
  *   POSTHOG_HOST=https://eu.posthog.com (default)
  */
 
-const HOST = (process.env.POSTHOG_HOST || "https://eu.posthog.com").replace(/\/+$/, "");
+function normalizePostHogApiHost(rawHost) {
+  const trimmed = (rawHost || "https://eu.posthog.com").trim();
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid POSTHOG_HOST "${trimmed}" — expected a valid http(s) URL.`);
+  }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+    throw new Error(`Invalid POSTHOG_HOST "${trimmed}" — expected a clean http(s) origin without credentials.`);
+  }
+  const origin = parsed.origin.replace(/\/+$/, "");
+  const cloudIngest = origin.match(/^(https?:\/\/)(us|eu)\.i\.posthog\.com$/i);
+  if (cloudIngest) {
+    return `${cloudIngest[1]}${cloudIngest[2].toLowerCase()}.posthog.com`;
+  }
+  return origin;
+}
+
+const HOST = normalizePostHogApiHost(process.env.POSTHOG_HOST);
 const API_KEY = process.env.POSTHOG_PERSONAL_API_KEY?.trim() || "";
 const PROJECT_ID = process.env.POSTHOG_PROJECT_ID?.trim() || "";
 const DRY_RUN = process.argv.includes("--dry-run");
@@ -566,6 +585,76 @@ const DASHBOARDS = [
   },
 ];
 
+const EXPERIMENTS = [
+  {
+    name: "PXL · Arena Navigation Layout",
+    description:
+      "Compare the current top dropdown bar against ICPC-inspired sidebar, activity rail, slide-over drawer, and hybrid navigation shells.",
+    feature_flag_key: "arena_nav_layout",
+    variants: [
+      { key: "control", name: "Top Dropdowns (Default)", rollout_percentage: 50 },
+      { key: "rail", name: "ICPC Activity Rail", rollout_percentage: 50 },
+      { key: "sidebar", name: "Collapsible Sidebar", rollout_percentage: 0 },
+      { key: "drawer", name: "Top-Left ☰ Drawer", rollout_percentage: 0 },
+      { key: "hybrid", name: "Pinned Strip + ☰ Drawer", rollout_percentage: 0 },
+    ],
+    metrics: [
+      {
+        kind: "ExperimentMetric",
+        metric_type: "mean",
+        name: "Navigation Clicks",
+        source: { kind: "EventsNode", event: "nav_clicked", math: "total" },
+      },
+    ],
+    metrics_secondary: [
+      {
+        kind: "ExperimentMetric",
+        metric_type: "mean",
+        name: "Arena Pageviews",
+        source: { kind: "EventsNode", event: "$pageview", math: "total" },
+      },
+      {
+        kind: "ExperimentMetric",
+        metric_type: "mean",
+        name: "Dead Clicks",
+        source: { kind: "EventsNode", event: "$dead_click", math: "total" },
+      },
+    ],
+  },
+  {
+    name: "PXL · Header Top-3 Recent Strip (MRU)",
+    description:
+      "Show 3 quick-return chips for the viewer's most recently visited Arena pages right in the top bar alongside sidebar/drawer navigation.",
+    feature_flag_key: "arena_nav_top_mru",
+    variants: [
+      { key: "control", name: "Off (Default)", rollout_percentage: 50 },
+      { key: "mru_3", name: "Top 3 Recent Chips", rollout_percentage: 50 },
+    ],
+    metrics: [
+      {
+        kind: "ExperimentMetric",
+        metric_type: "mean",
+        name: "Navigation Clicks",
+        source: { kind: "EventsNode", event: "nav_clicked", math: "total" },
+      },
+    ],
+    metrics_secondary: [
+      {
+        kind: "ExperimentMetric",
+        metric_type: "mean",
+        name: "Arena Pageviews",
+        source: { kind: "EventsNode", event: "$pageview", math: "total" },
+      },
+      {
+        kind: "ExperimentMetric",
+        metric_type: "mean",
+        name: "Dead Clicks",
+        source: { kind: "EventsNode", event: "$dead_click", math: "total" },
+      },
+    ],
+  },
+];
+
 async function posthogRequest(method, path, body) {
   const res = await fetch(`${HOST}/api/projects/${PROJECT_ID}${path}`, {
     method,
@@ -574,20 +663,76 @@ async function posthogRequest(method, path, body) {
       "Content-Type": "application/json",
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(10_000),
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`PostHog API ${res.status} on ${method} ${path}: ${text.slice(0, 300)}`);
+    const err = new Error(`PostHog API ${res.status} on ${method} ${path}: ${text.slice(0, 300)}`);
+    err.status = res.status;
+    throw err;
   }
   return JSON.parse(text);
 }
 
+async function provisionExperiments() {
+  const existingExpList = await posthogRequest("GET", "/experiments/?limit=100");
+  const existingByFlag = new Map(
+    (existingExpList.results ?? [])
+      .filter((e) => !e.deleted && !e.archived && typeof e.feature_flag_key === "string")
+      .map((e) => [e.feature_flag_key, e]),
+  );
+
+  const experimentSummary = [];
+  for (const spec of EXPERIMENTS) {
+    let exp = existingByFlag.get(spec.feature_flag_key);
+    let reused = Boolean(exp);
+
+    if (!exp) {
+      const basePayload = {
+        name: spec.name,
+        description: spec.description,
+        feature_flag_key: spec.feature_flag_key,
+        type: "product",
+        parameters: {
+          rollout_percentage: 100,
+          feature_flag_variants: spec.variants,
+        },
+      };
+      try {
+        exp = await posthogRequest("POST", "/experiments/", {
+          ...basePayload,
+          allow_unknown_events: true,
+          metrics: spec.metrics,
+          metrics_secondary: spec.metrics_secondary,
+        });
+      } catch (err) {
+        if (err && err.status === 400) {
+          exp = await posthogRequest("POST", "/experiments/", basePayload);
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const url = `${HOST}/project/${PROJECT_ID}/experiments/${exp.id}`;
+    experimentSummary.push({ key: spec.feature_flag_key, name: spec.name, url });
+    console.log(
+      `✓ ${reused ? "Reused" : "Created"} experiment "${spec.name}" (flag: ${spec.feature_flag_key}) -> ${url}`,
+    );
+  }
+  return experimentSummary;
+}
+
 async function main() {
   if (DRY_RUN) {
-    console.log(`[dry-run] Would provision ${DASHBOARDS.length} dashboards on ${HOST}:`);
+    console.log(`[dry-run] Would provision ${DASHBOARDS.length} dashboards and ${EXPERIMENTS.length} experiments on ${HOST}:`);
     for (const d of DASHBOARDS) {
-      console.log(`- ${d.name} (${d.insights.length} insights)`);
+      console.log(`- [Dashboard] ${d.name} (${d.insights.length} insights)`);
       for (const ins of d.insights) console.log(`    • ${ins.name}`);
+    }
+    for (const e of EXPERIMENTS) {
+      const split = e.variants.map((v) => `${v.key}:${v.rollout_percentage}%`).join(", ");
+      console.log(`- [Experiment] ${e.name} (flag: ${e.feature_flag_key}; variants: ${split})`);
     }
     return;
   }
@@ -644,9 +789,27 @@ async function main() {
     );
   }
 
-  console.log("\nPaste these URLs into Arena /admin?section=overview&tab=links:");
+  console.log("\nPaste these Dashboard URLs into Arena /admin?section=overview&tab=links:");
   for (const c of summary) {
     console.log(`  ${c.name}: ${c.url}`);
+  }
+
+  try {
+    const experimentSummary = await provisionExperiments();
+    console.log(
+      "\nPostHog Experiment URLs (also auto-linked via Sync to PostHog in Arena /admin?section=policy&tab=experiments):",
+    );
+    for (const e of experimentSummary) {
+      console.log(`  ${e.key}: ${e.url}`);
+    }
+  } catch (err) {
+    if (err && (err.status === 401 || err.status === 403)) {
+      console.warn(
+        "\n! Skipped PostHog Experiments provisioning (API key lacks experiment:write / feature_flag:write scopes).",
+      );
+      return;
+    }
+    throw err;
   }
 }
 

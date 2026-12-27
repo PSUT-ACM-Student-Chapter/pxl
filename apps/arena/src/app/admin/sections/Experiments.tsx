@@ -15,6 +15,7 @@ import { memberKindsWithUsage } from "@/lib/admin";
 import { getExperimentsStore, getNavMenuUsageSummary, readStaffExperimentOverrides } from "@/lib/experiments";
 import { getPolicySnapshot } from "@/lib/policy";
 import { readPostHogConfig } from "@/lib/posthog";
+import { getPostHogExperimentSyncConfig } from "@/lib/posthog-experiments";
 import { isPostHogLocalEvalConfigured } from "@/lib/posthog-server";
 import { ConfirmButton } from "../forms";
 import {
@@ -25,6 +26,7 @@ import {
   setExperimentPreviewAction,
 } from "../experiment-actions";
 import { ExperimentWeightEditor } from "./ExperimentWeightEditor";
+import { PostHogSyncButton } from "./PostHogSyncButton";
 
 const APP_BADGE: Record<ExperimentApp, { label: string; tone: "neutral" | "info" | "accent" | "success" }> = {
   arena: { label: "ARENA", tone: "neutral" },
@@ -60,7 +62,8 @@ export async function ExperimentsSection({ appParam = "" }: { appParam?: string 
 
   const posthog = readPostHogConfig();
   const posthogLocalEvalReady = isPostHogLocalEvalConfigured();
-  const posthogBaseUi = posthog?.hosts.uiHost ?? null;
+  const posthogSyncConfig = getPostHogExperimentSyncConfig();
+  const posthogBaseUi = posthog?.hosts.uiHost ?? posthogSyncConfig.uiHost ?? null;
 
   const visibleDefs =
     activeApp === "all"
@@ -118,8 +121,8 @@ export async function ExperimentsSection({ appParam = "" }: { appParam?: string 
         <span className="shrink-0 font-mono text-xs text-ink/70">Experiments v{version}</span>
       </div>
 
-      <Inset className="flex flex-wrap items-center justify-between gap-3 text-xs text-ink/80">
-        <div className="min-w-0 flex-1 space-y-0.5">
+      <Inset className="flex flex-wrap items-start justify-between gap-3 text-xs text-ink/80">
+        <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-semibold text-title">Dual Control Plane (Arena + PostHog)</p>
             <Badge tone={posthog ? "success" : "neutral"}>
@@ -128,23 +131,54 @@ export async function ExperimentsSection({ appParam = "" }: { appParam?: string 
             <Badge tone={posthogLocalEvalReady ? "success" : "neutral"}>
               {posthogLocalEvalReady ? "Local Flag Eval Ready" : "Arena-Driven Mode"}
             </Badge>
+            <Badge tone={posthogSyncConfig.configured ? "success" : "neutral"}>
+              {posthogSyncConfig.configured ? "Experiment Sync Ready" : "Sync Env Unset"}
+            </Badge>
           </div>
           <p className="text-ink/75">
             Arena-driven experiments apply instantly and report <code className="font-mono">$feature/&lt;flag&gt;</code> +{" "}
-            <code className="font-mono">$feature_flag_called</code> to PostHog with zero flicker. Set{" "}
-            <code className="font-mono">POSTHOG_PERSONAL_API_KEY</code> to also delegate live splits to PostHog Flags.
+            <code className="font-mono">$feature_flag_called</code> to PostHog with zero flicker.
+            {posthogSyncConfig.configured ? (
+              <> Click <strong>Sync All to PostHog</strong> to create or update these experiments in PostHog and link their Results pages automatically.</>
+            ) : (
+              <>
+                {" "}
+                To create experiments in PostHog in 1 click, set{" "}
+                {posthogSyncConfig.missing.map((name, i) => (
+                  <span key={name}>
+                    {i > 0 && " + "}
+                    <code className="font-mono">{name}</code>
+                  </span>
+                ))}{" "}
+                in env (or run <code className="font-mono">node infra/posthog/setup-dashboards.mjs</code>).
+              </>
+            )}
           </p>
         </div>
-        {posthogBaseUi && (
-          <a
-            href={`${posthogBaseUi}/experiments`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={buttonClasses({ variant: "secondary", size: "sm" })}
-          >
-            PostHog Experiments ↗
-          </a>
-        )}
+        <div className="flex shrink-0 flex-wrap items-start gap-2">
+          {posthogSyncConfig.configured && visibleDefs.length > 0 && (
+            <PostHogSyncButton
+              appFilter={activeApp}
+              label="Sync All to PostHog"
+              pendingText="Syncing all…"
+              variant="secondary"
+            />
+          )}
+          {posthogBaseUi && (
+            <a
+              href={
+                posthogSyncConfig.configured
+                  ? `${posthogBaseUi}/project/${posthogSyncConfig.projectId}/experiments`
+                  : `${posthogBaseUi}/experiments`
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className={buttonClasses({ variant: posthogSyncConfig.configured ? "ghost" : "secondary", size: "sm" })}
+            >
+              PostHog Experiments ↗
+            </a>
+          )}
+        </div>
       </Inset>
 
       <div className="grid grid-cols-3 gap-2.5">
@@ -232,7 +266,7 @@ export async function ExperimentsSection({ appParam = "" }: { appParam?: string 
                     </div>
 
                     {/* Quick 1-click lifecycle control (max 1 primary CTA per card; concluded requires confirm) */}
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-start gap-2">
                       {cfg.status === "running" ? (
                         <form action={quickSetExperimentStatusAction}>
                           <input type="hidden" name="key" value={def.key} />
@@ -266,6 +300,14 @@ export async function ExperimentsSection({ appParam = "" }: { appParam?: string 
                             {cfg.status === "paused" ? "Resume" : "Start Rollout"}
                           </SubmitButton>
                         </form>
+                      )}
+                      {posthogSyncConfig.configured && (
+                        <PostHogSyncButton
+                          experimentKey={def.key}
+                          label={cfg.posthogDashboardUrl ? "Sync PostHog" : "Create in PostHog"}
+                          pendingText="Syncing…"
+                          variant="ghost"
+                        />
                       )}
                       {cfg.posthogDashboardUrl && (
                         <a

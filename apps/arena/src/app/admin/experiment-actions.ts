@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import {
   EXPERIMENT_CATALOG,
   getExperimentDefinition,
+  isExperimentApp,
   isExperimentControlSource,
   isExperimentStatus,
   isVariantOfExperiment,
@@ -17,11 +18,13 @@ import { EXP_OVERRIDE_COOKIE, parseOverrideMap, serializeOverrideMap } from "@px
 import { logAdmin } from "@/lib/admin";
 import { isTestUser } from "@/lib/auth";
 import {
+  getExperimentsStore,
   nextExperimentSalt,
   resetExperimentConfig,
   saveExperimentConfig,
 } from "@/lib/experiments";
 import { requireCapability } from "@/lib/policy";
+import { listPostHogExperiments, syncExperimentToPostHog } from "@/lib/posthog-experiments";
 
 function str(form: FormData, key: string): string {
   const v = form.get(key);
@@ -240,4 +243,116 @@ export async function setExperimentPreviewAction(form: FormData) {
   }
 
   revalidatePath("/", "layout");
+}
+
+export type PostHogSyncActionState = {
+  ok?: string;
+  error?: string;
+};
+
+async function persistSyncedPostHogResult(
+  admin: Parameters<typeof logAdmin>[0],
+  def: NonNullable<ReturnType<typeof getExperimentDefinition>>,
+  currentUrl: string | null | undefined,
+  result: { action: "created" | "updated"; experimentId: number; url: string },
+) {
+  const cleanUrl = sanitizePostHogUrl(result.url);
+  if (cleanUrl && currentUrl !== cleanUrl) {
+    await saveExperimentConfig(def.key, (current) => ({
+      ...current,
+      posthogDashboardUrl: cleanUrl,
+    }));
+  }
+  await logAdmin(admin, "experiment.posthog_sync", def.key, `${result.action} (#${result.experimentId})`);
+}
+
+/**
+ * Create or update one experiment (or all experiments for an app) directly in PostHog
+ * via the Experiments REST API and store its direct Results link back on the experiment config.
+ */
+export async function syncExperimentToPostHogAction(
+  _prev: PostHogSyncActionState | undefined,
+  form: FormData,
+): Promise<PostHogSyncActionState> {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) {
+    return { error: "Disabled for test accounts." };
+  }
+
+  const mode = str(form, "mode");
+  const appRaw = str(form, "app");
+  const { configs } = await getExperimentsStore();
+
+  if (mode === "all") {
+    const targets = isExperimentApp(appRaw)
+      ? EXPERIMENT_CATALOG.filter((d) => d.app === appRaw)
+      : EXPERIMENT_CATALOG;
+    if (targets.length === 0) {
+      return { error: "No experiments to sync." };
+    }
+
+    const listed = await listPostHogExperiments();
+    if (!listed.ok) {
+      return { error: listed.error };
+    }
+
+    const knownExperiments = [...listed.experiments];
+    let created = 0;
+    let updated = 0;
+    const errors: string[] = [];
+
+    for (const def of targets) {
+      const cfg = configs[def.key];
+      if (!cfg) continue;
+      const result = await syncExperimentToPostHog(def, cfg, {
+        existingExperiments: knownExperiments,
+      });
+      if (!result.ok) {
+        errors.push(`${def.key}: ${result.error}`);
+        continue;
+      }
+      if (result.action === "created") {
+        created++;
+        knownExperiments.push({
+          id: result.experimentId,
+          feature_flag_key: (cfg.posthogFlagKey || def.posthogFlagKey || def.key).trim(),
+        });
+      } else {
+        updated++;
+      }
+      await persistSyncedPostHogResult(admin, def, cfg.posthogDashboardUrl, result);
+    }
+
+    if (created + updated > 0) {
+      revalidatePath("/admin");
+    }
+    if (errors.length > 0) {
+      const partial = created + updated > 0 ? `Synced ${created + updated}; ` : "";
+      const more = errors.length > 1 ? ` (+${errors.length - 1} more)` : "";
+      return { error: `${partial}${errors[0]}${more}` };
+    }
+    return { ok: `Synced ${created + updated} to PostHog (${created} created, ${updated} updated).` };
+  }
+
+  const key = str(form, "key");
+  const def = getExperimentDefinition(key);
+  const cfg = def ? configs[def.key] : undefined;
+  if (!def || !cfg) {
+    return { error: "Unknown experiment." };
+  }
+
+  const result = await syncExperimentToPostHog(def, cfg);
+  if (!result.ok) {
+    return { error: result.error };
+  }
+
+  await persistSyncedPostHogResult(admin, def, cfg.posthogDashboardUrl, result);
+  revalidatePath("/admin");
+
+  return {
+    ok:
+      result.action === "created"
+        ? `Created in PostHog (#${result.experimentId}) — Results link saved.`
+        : `Updated in PostHog (#${result.experimentId}).`,
+  };
 }
