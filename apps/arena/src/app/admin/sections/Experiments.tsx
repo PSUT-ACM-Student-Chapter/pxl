@@ -12,7 +12,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { Badge, buttonClasses, Card, Inset, LinkTabs } from "@/components/ui";
 import { memberKindsWithUsage } from "@/lib/admin";
-import { getExperimentsStore, readStaffExperimentOverrides } from "@/lib/experiments";
+import { getExperimentsStore, getNavMenuUsageSummary, readStaffExperimentOverrides } from "@/lib/experiments";
 import { getPolicySnapshot } from "@/lib/policy";
 import { readPostHogConfig } from "@/lib/posthog";
 import { isPostHogLocalEvalConfigured } from "@/lib/posthog-server";
@@ -49,11 +49,13 @@ const STATUS_SHORT: Record<ExperimentStatus, string> = {
 
 export async function ExperimentsSection({ appParam = "" }: { appParam?: string }) {
   const activeApp: ExperimentApp | "all" = isExperimentApp(appParam) ? appParam : "all";
-  const [{ configs, version }, policySnapshot, kinds, overrides] = await Promise.all([
+  const showArenaMenuInsights = activeApp === "all" || activeApp === "arena";
+  const [{ configs, version }, policySnapshot, kinds, overrides, navMenuSummary] = await Promise.all([
     getExperimentsStore(),
     getPolicySnapshot(),
     memberKindsWithUsage(),
     readStaffExperimentOverrides(true),
+    showArenaMenuInsights ? getNavMenuUsageSummary() : Promise.resolve(null),
   ]);
 
   const posthog = readPostHogConfig();
@@ -560,6 +562,105 @@ export async function ExperimentsSection({ appParam = "" }: { appParam?: string 
                 </Card>
               );
             })}
+          </div>
+        </Window>
+      )}
+
+      {navMenuSummary && (
+        <Window title="MENU TABS USUALLY OPEN">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink/75">
+              <span>
+                Persisted menu state across{" "}
+                <strong className="font-mono text-title">{navMenuSummary.totalMembersWithPrefs}</strong>{" "}
+                {navMenuSummary.totalMembersWithPrefs === 1 ? "member" : "members"}
+                {navMenuSummary.totalMembersWithPrefs > 0 && (
+                  <>
+                    {" "}
+                    · Sidebar collapsed:{" "}
+                    <strong className="font-mono text-title">
+                      {Math.round((navMenuSummary.collapsedCount / navMenuSummary.totalMembersWithPrefs) * 100)}%
+                    </strong>
+                  </>
+                )}
+              </span>
+              {posthogBaseUi && (
+                <a
+                  href={`${posthogBaseUi}/dashboard`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-8 items-center px-1 font-mono font-semibold text-acm-dark hover:underline pointer-coarse:min-h-11 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                >
+                  Session trends in PostHog ↗
+                </a>
+              )}
+            </div>
+
+            {navMenuSummary.totalMembersWithPrefs === 0 ? (
+              <p className="text-sm text-ink/75">
+                No saved member menu states yet. As members open or close menu sections in any new navigation layout,
+                the tabs they keep open across sessions will show up here.
+              </p>
+            ) : (
+              <div className="grid gap-4 md:grid-cols-2">
+                <Card className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-title">
+                      Open rate by menu tab
+                    </h3>
+                    <span className="font-mono text-xs text-ink/65">
+                      {navMenuSummary.totalMembersWithOpenGroups} tracked
+                    </span>
+                  </div>
+                  {navMenuSummary.totalMembersWithOpenGroups === 0 ? (
+                    <p className="text-xs text-ink/75">No saved open-tab states yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {navMenuSummary.groups.map((g) => (
+                        <div key={g.key} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-semibold capitalize text-title">{g.key}</span>
+                            <span className="font-mono text-ink/75">
+                              <strong className="text-ink">{g.openPct}%</strong> ({g.openCount})
+                            </span>
+                          </div>
+                          <div className="h-2 w-full overflow-hidden border border-line-soft bg-panel">
+                            <div
+                              className="h-full bg-acm transition-all"
+                              style={{ width: `${g.openPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+
+                <Card className="space-y-2.5">
+                  <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-title">
+                    Most pinned favorites (top 5)
+                  </h3>
+                  {navMenuSummary.topFavorites.length === 0 ? (
+                    <p className="text-xs text-ink/75">No members have pinned favorites yet.</p>
+                  ) : (
+                    <ul className="space-y-1.5 text-xs">
+                      {navMenuSummary.topFavorites.map((fav) => (
+                        <li
+                          key={fav.href}
+                          className="flex items-center justify-between gap-2 border border-line-soft bg-panel/60 px-2.5 py-1.5"
+                        >
+                          <span className="min-w-0 truncate">
+                            <strong className="text-title">{fav.label}</strong>{" "}
+                            <code className="font-mono text-[11px] text-ink/65">{fav.href}</code>
+                          </span>
+                          <Badge tone="neutral">{fav.count}</Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </Card>
+              </div>
+            )}
           </div>
         </Window>
       )}

@@ -3,19 +3,28 @@ import test from "node:test";
 import type { NavGroup } from "./nav";
 import {
   buildAllowedNavMap,
-  computeHybridTopItems,
-  computeTopMruItems,
+  computeUnifiedQuickItems,
+  createNavPrefsRateLimiter,
+  isAllowedNavPrefHref,
   isDoubleSidebarRoute,
   isNavLayoutVariant,
   isNavMruVariant,
+  isPublicStaticNavHref,
   isSafeRelativeHref,
+  MAX_PINNED_FAVORITES,
   matchVisitedNavHref,
-  parseStoredHrefList,
+  navPrefsEqual,
+  parseNavPrefsRequestJson,
+  PUBLIC_STATIC_NAV_HREFS,
   readScopedNavPrefs,
+  recordGroupActivity,
   recordNavVisit,
+  resolveEffectiveOpenGroups,
+  sanitizeNavPrefs,
   sanitizeNavTarget,
   serializeScopedNavPrefs,
   shortNavLabel,
+  toggleOpenGroup,
   togglePinnedHref,
 } from "./nav-quick-access";
 
@@ -139,66 +148,47 @@ test("matchVisitedNavHref compares base lengths and recordNavVisit evicts/prunes
   assert.deepEqual(recordNavVisit(["/admin", "/daily"], "/", studentMap, 6), ["/daily"]);
 });
 
-test("computeTopMruItems backfills cold-start defaults and strips revoked pages", () => {
-  const studentMap = buildAllowedNavMap(SAMPLE_GROUPS, null);
-  const cold = computeTopMruItems({ recentHrefs: [], allowedMap: studentMap, hasLiveContest: true, maxItems: 3 });
-  assert.deepEqual(
-    cold.map((i) => i.href),
-    ["/contests", "/daily", "/training"],
-  );
-  assert.equal(cold.every((i) => !i.isRecent), true);
-
-  const mixed = computeTopMruItems({
-    recentHrefs: ["/admin", "/duels"],
-    allowedMap: studentMap,
-    hasLiveContest: false,
-    maxItems: 3,
-  });
-  assert.deepEqual(
-    mixed.map((i) => i.href),
-    ["/duels", "/daily", "/contests"],
-  );
-  assert.equal(mixed[0].isRecent, true);
-  assert.equal(mixed[1].isRecent, false);
-});
-
-test("togglePinnedHref enforces maxPins cap and computeHybridTopItems prioritizes pins", () => {
+test("togglePinnedHref enforces maxPins cap and toggles cleanly", () => {
   const map = buildAllowedNavMap(SAMPLE_GROUPS, SAMPLE_STAFF);
   let pins = togglePinnedHref([], "/duels", map, 2);
   pins = togglePinnedHref(pins, "/gitgud", map, 2);
   pins = togglePinnedHref(pins, "/daily", map, 2);
   assert.deepEqual(pins, ["/duels", "/gitgud"]);
 
-  const top = computeHybridTopItems({ pinnedHrefs: pins, allowedMap: map, maxItems: 3 });
-  assert.deepEqual(
-    top.map((i) => i.href),
-    ["/duels", "/gitgud", "/daily"],
-  );
-  assert.equal(top[0].isPinned, true);
-  assert.equal(top[2].isPinned, false);
-
   pins = togglePinnedHref(pins, "/duels", map, 2);
   assert.deepEqual(pins, ["/gitgud"]);
 });
 
-test("parseStoredHrefList and isSafeRelativeHref reject protocol-relative, backslash, and control-char redirects", () => {
+test("isSafeRelativeHref and isAllowedNavPrefHref block unsafe, dot-segment, query-token, and arbitrary paths", () => {
   assert.equal(isSafeRelativeHref("/daily"), true);
   assert.equal(isSafeRelativeHref("//evil.com"), false);
   assert.equal(isSafeRelativeHref("/\\evil.com"), false);
   assert.equal(isSafeRelativeHref("/daily\r\nSet-Cookie: a=1"), false);
 
-  assert.deepEqual(
-    parseStoredHrefList('["/daily","//evil.com","/\\\\evil.com","https://evil.com","javascript:alert(1)","/duels"]'),
-    ["/daily", "/duels"],
-  );
-  assert.deepEqual(parseStoredHrefList("{broken"), []);
-  assert.deepEqual(parseStoredHrefList(null), []);
+  assert.equal(isAllowedNavPrefHref("/daily"), true);
+  assert.equal(isAllowedNavPrefHref("/coach?tab=coach"), true);
+  assert.equal(isAllowedNavPrefHref("/training/level-2"), true);
+  assert.equal(isAllowedNavPrefHref("/training/level-2/manage"), true);
+  assert.equal(isAllowedNavPrefHref("/coach/tourist"), true);
+  assert.equal(isAllowedNavPrefHref("/coach/."), false);
+  assert.equal(isAllowedNavPrefHref("/coach/.."), false);
+  assert.equal(isAllowedNavPrefHref("/daily?token=secret"), false);
+  assert.equal(isAllowedNavPrefHref("/daily#frag"), false);
+  assert.equal(isAllowedNavPrefHref("/u/tourist"), false);
+  assert.equal(isAllowedNavPrefHref("/arbitrary/path"), false);
+
+  assert.equal(isPublicStaticNavHref("/daily"), true);
+  assert.equal(isPublicStaticNavHref("/coach/tourist"), false);
+  assert.equal(PUBLIC_STATIC_NAV_HREFS.includes("/daily"), true);
+  assert.equal(PUBLIC_STATIC_NAV_HREFS.includes("/coach/tourist"), false);
 });
 
 test("readScopedNavPrefs flags scope mismatch on logout/account switch for shared lab PC hygiene", () => {
   const blob = serializeScopedNavPrefs("user-a", {
     recent: ["/admin", "/daily"],
     pins: ["/gitgud"],
+    openGroups: ["learn", "practice"],
+    hasCustomOpenGroups: true,
     collapsed: true,
     feedbackDone: true,
   });
@@ -206,6 +196,8 @@ test("readScopedNavPrefs flags scope mismatch on logout/account switch for share
   const sameUser = readScopedNavPrefs(blob, "user-a");
   assert.equal(sameUser.mismatch, false);
   assert.deepEqual(sameUser.prefs.recent, ["/admin", "/daily"]);
+  assert.deepEqual(sameUser.prefs.openGroups, ["practice", "learn"]);
+  assert.equal(sameUser.prefs.hasCustomOpenGroups, true);
   assert.equal(sameUser.prefs.collapsed, true);
 
   // Switching to another student or logging out (`anon`) flags mismatch and returns clean empty prefs.
@@ -213,5 +205,153 @@ test("readScopedNavPrefs flags scope mismatch on logout/account switch for share
   assert.equal(loggedOut.mismatch, true);
   assert.deepEqual(loggedOut.prefs.recent, []);
   assert.deepEqual(loggedOut.prefs.pins, []);
+  assert.deepEqual(loggedOut.prefs.openGroups, []);
+  assert.equal(loggedOut.prefs.hasCustomOpenGroups, false);
   assert.equal(loggedOut.prefs.collapsed, false);
+});
+
+test("computeUnifiedQuickItems prioritizes up to 3 favorites and fills remaining slots with recent then defaults", () => {
+  const map = buildAllowedNavMap(SAMPLE_GROUPS, SAMPLE_STAFF);
+  const unified = computeUnifiedQuickItems({
+    pinnedHrefs: ["/duels", "/gitgud"],
+    recentHrefs: ["/gitgud", "/training", "/daily"],
+    allowedMap: map,
+    maxItems: 3,
+  });
+  assert.deepEqual(
+    unified.map((i) => ({ href: i.href, isPinned: i.isPinned, isRecent: i.isRecent })),
+    [
+      { href: "/duels", isPinned: true, isRecent: false },
+      { href: "/gitgud", isPinned: true, isRecent: true },
+      { href: "/training", isPinned: false, isRecent: true },
+    ],
+  );
+
+  // With 0 pins and 1 recent, backfills defaults cleanly and strips revoked routes.
+  const studentMap = buildAllowedNavMap(SAMPLE_GROUPS, null);
+  const coldMixed = computeUnifiedQuickItems({
+    pinnedHrefs: ["/admin"],
+    recentHrefs: ["/admin", "/duels"],
+    allowedMap: studentMap,
+    hasLiveContest: true,
+    maxItems: 3,
+  });
+  assert.deepEqual(
+    coldMixed.map((i) => i.href),
+    ["/duels", "/contests", "/daily"],
+  );
+  assert.equal(coldMixed[0].isRecent, true);
+  assert.equal(coldMixed[1].isRecent, false);
+});
+
+test("resolveEffectiveOpenGroups, toggleOpenGroup, and recordGroupActivity keep open tabs persistent across activity", () => {
+  const available = ["practice", "learn", "compete", "manage"] as const;
+
+  // First-time user starts calmly with only their active group open (never expands manage unless visited).
+  assert.deepEqual(
+    resolveEffectiveOpenGroups({
+      prefs: { openGroups: [], hasCustomOpenGroups: false },
+      activeGroup: "learn",
+      availableGroups: available,
+    }),
+    ["learn"],
+  );
+  assert.deepEqual(
+    resolveEffectiveOpenGroups({
+      prefs: { openGroups: [], hasCustomOpenGroups: false },
+      activeGroup: null,
+      availableGroups: available,
+    }),
+    ["practice"],
+  );
+
+  // Explicit toggle opens a group without closing others, and closing persists empty list when custom.
+  const opened = toggleOpenGroup(["practice"], "compete", available);
+  assert.equal(opened.open, true);
+  assert.deepEqual(opened.openGroups, ["practice", "compete"]);
+
+  const closed = toggleOpenGroup(["practice"], "practice", available);
+  assert.equal(closed.open, false);
+  assert.deepEqual(closed.openGroups, []);
+  assert.deepEqual(
+    resolveEffectiveOpenGroups({
+      prefs: { openGroups: [], hasCustomOpenGroups: true },
+      activeGroup: "learn",
+      availableGroups: available,
+    }),
+    [],
+  );
+
+  // Activity-driven expansion adds visited group while preserving existing open groups.
+  const afterVisit = recordGroupActivity(["practice"], "manage", available);
+  assert.equal(afterVisit.changed, true);
+  assert.deepEqual(afterVisit.openGroups, ["practice", "manage"]);
+
+  const repeatVisit = recordGroupActivity(afterVisit.openGroups, "manage", available);
+  assert.equal(repeatVisit.changed, false);
+});
+
+test("sanitizeNavPrefs and parseNavPrefsRequestJson reject malformed payloads and enforce allowlists", () => {
+  assert.equal(parseNavPrefsRequestJson("{broken").ok, false);
+  assert.equal(parseNavPrefsRequestJson("[]").ok, false);
+  assert.equal(parseNavPrefsRequestJson("null").ok, false);
+
+  const parsed = parseNavPrefsRequestJson(
+    JSON.stringify({
+      recent: [
+        "/daily",
+        "//evil.com",
+        "/daily?token=secret",
+        "/u/tourist",
+        "/coach/..",
+        "/coach?tab=coach",
+        "/training/level-2",
+        "/daily",
+        "/duels",
+        "/gitgud",
+        "/training",
+        "/contests",
+        "/coach",
+        "/admin",
+      ],
+      pins: ["/daily", "/duels", "/u/victim", "/gitgud", "/training", "/daily"],
+      openGroups: ["manage", "unknown", "practice", "practice"],
+      hasCustomOpenGroups: true,
+      collapsed: true,
+      feedbackDone: false,
+    }),
+  );
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const clean = parsed.prefs;
+
+  assert.equal(MAX_PINNED_FAVORITES, 3);
+  assert.deepEqual(clean.pins, ["/daily", "/duels", "/gitgud"]);
+  assert.equal(clean.recent.length, 6);
+  assert.equal(clean.recent.includes("//evil.com"), false);
+  assert.equal(clean.recent.includes("/daily?token=secret"), false);
+  assert.equal(clean.recent.includes("/u/tourist"), false);
+  assert.equal(clean.recent.includes("/coach/.."), false);
+  assert.equal(clean.recent.includes("/coach?tab=coach"), true);
+  assert.equal(clean.recent.includes("/training/level-2"), true);
+  assert.deepEqual(clean.openGroups, ["practice", "manage"]);
+  assert.equal(clean.hasCustomOpenGroups, true);
+  assert.equal(navPrefsEqual(clean, sanitizeNavPrefs(clean)), true);
+  assert.equal(navPrefsEqual(clean, { ...clean, collapsed: false }), false);
+});
+
+test("createNavPrefsRateLimiter enforces per-user window caps, resets cleanly, and bounds tracked users", () => {
+  const allow = createNavPrefsRateLimiter({ windowMs: 1000, maxWrites: 2, maxTrackedUsers: 2 });
+  assert.equal(allow("u1", 100), true);
+  assert.equal(allow("u1", 200), true);
+  assert.equal(allow("u1", 300), false);
+
+  // Other user still allowed; after window expires, u1 resets cleanly.
+  assert.equal(allow("u2", 300), true);
+  assert.equal(allow("u1", 1200), true);
+
+  // Adding u3 when maxTrackedUsers=2 evicts oldest active key cleanly without throwing.
+  assert.equal(allow("u3", 1250), true);
+  assert.equal(allow("u1", 1260), true);
 });

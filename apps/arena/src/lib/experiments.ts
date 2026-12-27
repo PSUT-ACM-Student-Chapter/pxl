@@ -1,5 +1,5 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import {
   EXPERIMENT_CATALOG,
@@ -22,7 +22,7 @@ import {
   signExperimentsSnapshot,
   type ExperimentsSnapshotPayload,
 } from "@pxl/experiments/server";
-import { db, kv } from "@/db";
+import { db, kv, users } from "@/db";
 import {
   buildExperimentSubject,
   canUseExperimentOverrides,
@@ -30,6 +30,13 @@ import {
   type ArenaExperimentViewer,
   type ArenaPolicyLike,
 } from "./experiments-helpers";
+import {
+  isPublicStaticNavHref,
+  NAV_GROUP_KEYS,
+  PUBLIC_STATIC_NAV_HREFS,
+  shortNavLabel,
+  type NavGroupKey,
+} from "./nav-quick-access";
 import { evaluatePostHogFlagsLocally } from "./posthog-server";
 import { reviewsPolicySecret } from "./policy-sync";
 
@@ -355,4 +362,132 @@ export async function buildPublicExperimentsSnapshot(app: ExperimentApp): Promis
   const token = signExperimentsSnapshot(payload, reviewsPolicySecret());
   globalForExperiments.pxlExperimentsSnapshotCache.set(app, { version, payload, etag, token });
   return { payload, etag, token };
+}
+
+export type NavMenuUsageSummary = {
+  totalMembersWithPrefs: number;
+  totalMembersWithOpenGroups: number;
+  collapsedCount: number;
+  groups: Array<{ key: NavGroupKey; openCount: number; openPct: number }>;
+  topFavorites: Array<{ href: string; label: string; count: number }>;
+};
+
+/**
+ * Aggregate persisted `users.nav_prefs` in a single Postgres scan so admins can see
+ * which menu tabs members usually keep open and which static Arena pages they pin most.
+ */
+export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
+  const rows = await db.execute<{
+    total_prefs_users: number;
+    total_open_group_users: number;
+    collapsed_users: number;
+    open_practice: number;
+    open_learn: number;
+    open_compete: number;
+    open_community: number;
+    open_manage: number;
+    top_pins: Array<{ href: string; cnt: number }> | null;
+  }>(sql`
+    with active_users as (
+      select ${users.id} as id, ${users.navPrefs} as nav_prefs
+      from ${users}
+      where ${users.navPrefs} is not null
+        and ${users.banned} = false
+        and ${users.testExpiresAt} is null
+    ),
+    summary as (
+      select
+        count(*)::int as total_prefs_users,
+        count(*) filter (where (nav_prefs->>'hasCustomOpenGroups') = 'true')::int as total_open_group_users,
+        count(*) filter (where (nav_prefs->>'collapsed') = 'true')::int as collapsed_users,
+        count(*) filter (
+          where (nav_prefs->>'hasCustomOpenGroups') = 'true'
+            and jsonb_typeof(nav_prefs->'openGroups') = 'array'
+            and (nav_prefs->'openGroups') @> '["practice"]'::jsonb
+        )::int as open_practice,
+        count(*) filter (
+          where (nav_prefs->>'hasCustomOpenGroups') = 'true'
+            and jsonb_typeof(nav_prefs->'openGroups') = 'array'
+            and (nav_prefs->'openGroups') @> '["learn"]'::jsonb
+        )::int as open_learn,
+        count(*) filter (
+          where (nav_prefs->>'hasCustomOpenGroups') = 'true'
+            and jsonb_typeof(nav_prefs->'openGroups') = 'array'
+            and (nav_prefs->'openGroups') @> '["compete"]'::jsonb
+        )::int as open_compete,
+        count(*) filter (
+          where (nav_prefs->>'hasCustomOpenGroups') = 'true'
+            and jsonb_typeof(nav_prefs->'openGroups') = 'array'
+            and (nav_prefs->'openGroups') @> '["community"]'::jsonb
+        )::int as open_community,
+        count(*) filter (
+          where (nav_prefs->>'hasCustomOpenGroups') = 'true'
+            and jsonb_typeof(nav_prefs->'openGroups') = 'array'
+            and (nav_prefs->'openGroups') @> '["manage"]'::jsonb
+        )::int as open_manage
+      from active_users
+    ),
+    pin_counts as (
+      select pin.href as href, count(distinct active_users.id)::int as cnt
+      from active_users
+      cross join lateral jsonb_array_elements_text(
+        case
+          when jsonb_typeof(active_users.nav_prefs->'pins') = 'array' then active_users.nav_prefs->'pins'
+          else '[]'::jsonb
+        end
+      ) as pin(href)
+      where pin.href in (${sql.join(
+        PUBLIC_STATIC_NAV_HREFS.map((href) => sql`${href}`),
+        sql`, `,
+      )})
+      group by pin.href
+      order by cnt desc, pin.href asc
+      limit 5
+    )
+    select
+      summary.*,
+      coalesce(
+        (select jsonb_agg(jsonb_build_object('href', pin_counts.href, 'cnt', pin_counts.cnt)) from pin_counts),
+        '[]'::jsonb
+      ) as top_pins
+    from summary
+  `);
+
+  const row = rows[0];
+  const totalPrefs = row?.total_prefs_users ?? 0;
+  const totalOpen = row?.total_open_group_users ?? 0;
+  const countMap: Record<NavGroupKey, number> = {
+    practice: row?.open_practice ?? 0,
+    learn: row?.open_learn ?? 0,
+    compete: row?.open_compete ?? 0,
+    community: row?.open_community ?? 0,
+    manage: row?.open_manage ?? 0,
+  };
+
+  const groups = NAV_GROUP_KEYS.map((key) => {
+    const openCount = countMap[key];
+    return {
+      key,
+      openCount,
+      openPct: totalOpen > 0 ? Math.round((openCount / totalOpen) * 100) : 0,
+    };
+  }).sort((a, b) => b.openCount - a.openCount);
+
+  const rawPins = Array.isArray(row?.top_pins) ? row.top_pins : [];
+  const topFavorites = rawPins
+    .filter((r): r is { href: string; cnt: number } => typeof r?.href === "string" && isPublicStaticNavHref(r.href))
+    .slice(0, 5)
+    .map((r) => ({
+      href: r.href,
+      label: shortNavLabel({ href: r.href, label: r.href }),
+      count: Number(r.cnt) || 0,
+    }));
+
+  return {
+    totalMembersWithPrefs: totalPrefs,
+    totalMembersWithOpenGroups: totalOpen,
+    collapsedCount: row?.collapsed_users ?? 0,
+    groups,
+    topFavorites,
+  };
 }
