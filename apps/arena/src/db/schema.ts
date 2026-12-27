@@ -3792,5 +3792,31 @@ export const tournamentMatchSubmissions = pgTable(
   ],
 );
 
+export type StageDeckCustomSlideRow = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  body: string;
+  imageUrl?: string;
+  placement: "after_welcome" | "after_rules" | "after_draw";
+};
+
+/** Per-contest Stage / Projector deck state: server-locked draw seed, reveal progress, and custom organizer slides. */
+export const contestStageDecks = pgTable(
+  "contest_stage_decks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    contestKind: text("contest_kind", { enum: ["tournament", "icpc", "minidiv"] }).notNull(),
+    contestId: uuid("contest_id").notNull(),
+    drawSeed: text("draw_seed").notNull(),
+    drawRevealCount: integer("draw_reveal_count").notNull().default(0),
+    customSlides: jsonb("custom_slides").$type<StageDeckCustomSlideRow[]>().notNull().default([]),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("contest_stage_decks_target_uniq").on(t.contestKind, t.contestId)],
+);
+
 
 

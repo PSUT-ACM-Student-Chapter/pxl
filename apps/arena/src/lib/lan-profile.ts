@@ -173,6 +173,11 @@ export function isPathAllowedInLanProfile(
     return true;
   }
 
+  // Auditorium Stage Mode route & live polling API (`/contests/<uuid>/stage`, `/api/contests/<uuid>/stage`)
+  if (/^\/(?:api\/)?contests\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/stage$/i.test(cleanPath)) {
+    return true;
+  }
+
   // Contest index `/icpc` is allowed only when not locked to a single contest slug.
   if (cleanPath === "/icpc") {
     return !lockedSlug;

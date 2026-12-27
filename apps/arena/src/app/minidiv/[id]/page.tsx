@@ -33,6 +33,9 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
           )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <Link href={`/contests/${id}/stage`} className="chip">
+            🎬 Stage Mode
+          </Link>
           {user && (
             <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
               Open PXL IDE (Verified) ↗

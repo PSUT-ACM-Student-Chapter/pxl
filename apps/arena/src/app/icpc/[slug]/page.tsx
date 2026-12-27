@@ -276,6 +276,9 @@ export default async function IcpcContestHubPage({
                 Open PXL IDE ↗
               </ButtonLink>
             )}
+            <ButtonLink href={`/contests/${contest.id}/stage`} variant="ghost" size="sm">
+              🎬 Stage
+            </ButtonLink>
             {canBalloons && (
               <ButtonLink href={`/icpc/${encodedSlug}/balloons`} variant="ghost" size="sm">
                 Balloons
