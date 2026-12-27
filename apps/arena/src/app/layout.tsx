@@ -50,6 +50,10 @@ import { isDevSite } from "@/lib/env";
 import { accountSections, navGroups, searchEntries, staffGroup, type Viewer } from "@/lib/nav";
 import type { TourContext } from "@/lib/tours";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
+import { SubmitButton } from "@/components/SubmitButton";
+import { ExperimentProvider } from "@pxl/experiments/react";
+import { resolveArenaExperiments } from "@/lib/experiments";
+import { setExperimentPreviewAction } from "@/app/admin/experiment-actions";
 import { activeContestCount, findActiveContestForUser } from "@/lib/ide-contest";
 import { ratingTier, readPostHogConfig } from "@/lib/posthog";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
@@ -277,7 +281,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         renderNowMs,
       ).catch(() => null)
     : Promise.resolve(null);
-  const [counts, live, announcement, tournamentBanner, icpcBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, returnCookie, reactions, activeContestModes, studentContest] = await Promise.all([
+  const [counts, live, announcement, tournamentBanner, icpcBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, returnCookie, reactions, activeContestModes, studentContest, experiments] = await Promise.all([
     user && !isContestLockedForUser ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : emptyCounts,
     !skipGlobalBanners ? cachedLiveContests() : [],
     !skipGlobalBanners ? getAnnouncement() : null,
@@ -299,6 +303,25 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     isTest && user ? recentTestReactions(user.testGroupId ?? user.id, 30) : [],
     user && !isContestLockedForUser ? activeContestCount().catch(() => 0) : 0,
     user ? findActiveContestForUser(user.id).catch(() => null) : null,
+    !isContestLockedForUser
+      ? resolveArenaExperiments(user, policy).catch(() => ({
+          decisions: {},
+          variants: {},
+          posthogFlags: {},
+          posthogSuperProperties: {},
+          exposures: [],
+          hasOverrides: false,
+          overrides: {},
+        }))
+      : Promise.resolve({
+          decisions: {},
+          variants: {},
+          posthogFlags: {},
+          posthogSuperProperties: {},
+          exposures: [],
+          hasOverrides: false,
+          overrides: {},
+        }),
   ]);
   const nowMs = isTest ? renderNowMs : 0;
   const { incoming, replies, dailyDone, unreadNotifications, teamInvites: pendingTeamInvites } = counts;
@@ -451,6 +474,11 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
           Skip to content
         </a>
+        <ExperimentProvider
+          decisions={experiments.decisions}
+          variants={experiments.variants}
+          hasOverrides={experiments.hasOverrides}
+        >
         <ArenaRouteChrome initialPathname={reqPathname}>
           <header
             className={`site-header print:hidden sticky top-0 z-30 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${dev ? " border-t-4 border-t-amber" : ""}`}
@@ -588,6 +616,39 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               }))}
             />
           )}
+          {experiments.hasOverrides && (
+            <aside
+              aria-label="Experiment preview active"
+              className="border-b-2 border-line bg-amber px-3 py-1 text-xs font-medium text-console print:hidden"
+            >
+              <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-mono font-bold">⚗ EXPERIMENT PREVIEW</span>
+                <span className="font-mono">
+                  {Object.entries(experiments.overrides)
+                    .map(([k, v]) => `${k}=${v}`)
+                    .join(" · ")}
+                </span>
+                <span className="text-console/80">(analytics paused)</span>
+                <div className="ml-auto flex items-center gap-2">
+                  <Link
+                    href="/admin?section=policy&tab=experiments"
+                    className="inline-flex min-h-7 items-center px-1 font-mono underline hover:no-underline pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-console"
+                  >
+                    Manage
+                  </Link>
+                  <form action={setExperimentPreviewAction}>
+                    <input type="hidden" name="mode" value="clear_all" />
+                    <SubmitButton
+                      pendingText="Exiting…"
+                      className="inline-flex min-h-7 cursor-pointer items-center border border-console bg-panel px-2.5 py-0.5 font-mono text-xs font-semibold text-ink hover:bg-surface pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-console"
+                    >
+                      Exit preview
+                    </SubmitButton>
+                  </form>
+                </div>
+              </div>
+            </aside>
+          )}
           {studentContest ? (
             <aside aria-label="Active IDE Contest Mode" className="announcement border-b-2 border-line bg-signal text-white">
               <p className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-sm font-medium">
@@ -719,6 +780,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             {!contestLockdown && !isContestLockedForUser && <PxlTour context={tourContext} />}
           </div>
         </ArenaRouteChrome>
+        </ExperimentProvider>
         <UndoToastHost />
         {posthog && (
           <PostHogAnalytics
@@ -747,8 +809,12 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                   }
                 : null
             }
+            bootstrappedFlags={experiments.posthogFlags}
+            experimentSuperProperties={experiments.posthogSuperProperties}
+            experimentExposures={experiments.exposures}
             disabled={
               isTest ||
+              experiments.hasOverrides ||
               contestLockdown ||
               isContestLockedForUser ||
               ((process.env.NODE_ENV !== "production" || dev) && process.env.POSTHOG_ALLOW_DEV !== "1")

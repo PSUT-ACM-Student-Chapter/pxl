@@ -436,6 +436,47 @@ const DASHBOARDS = [
       },
     ],
   },
+  {
+    name: "PXL · Experiments & A/B Tests",
+    description: "Experiment exposures, variant traffic split, and UX friction guardrails across @pxl/experiments rollouts.",
+    tags: ["pxl", "experiments", "ab-testing"],
+    insights: [
+      {
+        name: "Nav Layout Exposures by Variant (arena_nav_layout)",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "$feature_flag_called", name: "Unique Exposed Users", math: "dau" },
+          ],
+          properties: [
+            { key: "app", value: ["arena"], operator: "exact", type: "event" },
+            { key: "$feature_flag", value: ["arena_nav_layout"], operator: "exact", type: "event" },
+          ],
+          breakdown: "$feature_flag_response",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Arena Pageviews by Navigation Layout Variant",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "$pageview", name: "Pageviews", math: "total" }],
+          properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
+          breakdown: "$feature/arena_nav_layout",
+        }),
+      },
+      {
+        name: "UX Friction (Dead & Rage Clicks) by Nav Variant",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "$dead_click", name: "Dead Clicks", math: "total" },
+            { kind: "EventsNode", event: "$rageclick", name: "Rage Clicks", math: "total" },
+          ],
+          properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
+          breakdown: "$feature/arena_nav_layout",
+          display: "ActionsBar",
+        }),
+      },
+    ],
+  },
 ];
 
 async function posthogRequest(method, path, body) {

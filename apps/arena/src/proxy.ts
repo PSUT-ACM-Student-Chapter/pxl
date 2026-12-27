@@ -39,9 +39,10 @@ export function proxy(request: NextRequest) {
     return new NextResponse("Not Found", { status: 404 });
   }
 
-  // Always strip client-supplied `x-pxl-portal` before setting our authoritative value.
+  // Always strip client-supplied internal headers before setting our authoritative values.
   const baseHeaders = new Headers(request.headers);
   baseHeaders.delete("x-pxl-portal");
+  baseHeaders.delete("x-pxl-exp-id");
   if (judgePortal) {
     baseHeaders.set("x-pxl-portal", "judge");
   }
@@ -49,6 +50,14 @@ export function proxy(request: NextRequest) {
   // API and analytics ingest routes do not render HTML pages and skip per-request CSP nonces.
   if (pathname.startsWith("/api/") || pathname === "/api" || pathname.startsWith("/ingest/")) {
     return NextResponse.next({ request: { headers: baseHeaders } });
+  }
+
+  const trackExperimentsCookie = !judgePortal && !isLanContestProfile();
+  const existingVisitorId = trackExperimentsCookie ? request.cookies.get("pxl_exp_id")?.value?.trim() : undefined;
+  const hasValidVisitorId = Boolean(existingVisitorId && /^[a-f0-9-]{16,64}$/i.test(existingVisitorId));
+  const visitorId = trackExperimentsCookie ? (hasValidVisitorId ? existingVisitorId! : crypto.randomUUID()) : null;
+  if (visitorId) {
+    baseHeaders.set("x-pxl-exp-id", visitorId);
   }
 
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
@@ -78,6 +87,15 @@ export function proxy(request: NextRequest) {
       ? NextResponse.rewrite(new URL("/portal", request.url), { request: { headers: baseHeaders } })
       : NextResponse.next({ request: { headers: baseHeaders } });
   response.headers.set("Content-Security-Policy", csp);
+  if (visitorId && !hasValidVisitorId) {
+    response.cookies.set("pxl_exp_id", visitorId, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: !dev,
+      path: "/",
+      maxAge: 180 * 86_400,
+    });
+  }
   return response;
 }
 
