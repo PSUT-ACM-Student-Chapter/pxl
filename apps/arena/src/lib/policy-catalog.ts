@@ -59,6 +59,7 @@ export const ADMIN_TAB_CAPABILITY: Record<string, Record<string, ArenaCapability
   },
   policy: {
     features: "policy.manage",
+    experiments: "policy.manage",
     roles: "policy.manage",
     inspector: "policy.manage",
   },

@@ -1,0 +1,243 @@
+"use server";
+
+import { cookies } from "next/headers";
+import { revalidatePath } from "next/cache";
+import {
+  EXPERIMENT_CATALOG,
+  getExperimentDefinition,
+  isExperimentControlSource,
+  isExperimentStatus,
+  isVariantOfExperiment,
+  normalizeAudienceRule,
+  normalizeWeights,
+  sanitizePostHogUrl,
+  type ExperimentAudienceRule,
+} from "@pxl/experiments";
+import { EXP_OVERRIDE_COOKIE, parseOverrideMap, serializeOverrideMap } from "@pxl/experiments/server";
+import { logAdmin } from "@/lib/admin";
+import { isTestUser } from "@/lib/auth";
+import {
+  nextExperimentSalt,
+  resetExperimentConfig,
+  saveExperimentConfig,
+} from "@/lib/experiments";
+import { requireCapability } from "@/lib/policy";
+
+function str(form: FormData, key: string): string {
+  const v = form.get(key);
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function int(form: FormData, key: string, fallback: number): number {
+  const raw = str(form, key);
+  if (!raw) return fallback;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/** Save full rollout, weights, status, targeting, and PostHog settings for an experiment. */
+export async function saveExperimentAction(form: FormData) {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+
+  const key = str(form, "key");
+  const def = getExperimentDefinition(key);
+  if (!def) return;
+
+  const statusRaw = str(form, "status");
+  if (!isExperimentStatus(statusRaw)) return;
+
+  const sourceRaw = str(form, "controlSource");
+  const controlSource = isExperimentControlSource(sourceRaw) ? sourceRaw : "arena";
+
+  const rolloutPercent = Math.max(0, Math.min(100, int(form, "rolloutPercent", def.defaultRolloutPercent)));
+
+  const rawWeights: Record<string, number> = {};
+  for (const v of def.variants) {
+    rawWeights[v.key] = Math.max(0, Math.min(100, int(form, `weight_${v.key}`, 0)));
+  }
+  const weights = normalizeWeights(def, rawWeights);
+
+  const winnerRaw = str(form, "winnerVariant");
+  const winnerVariant =
+    statusRaw === "concluded"
+      ? winnerRaw && isVariantOfExperiment(def, winnerRaw)
+        ? winnerRaw
+        : def.defaultVariant
+      : winnerRaw && isVariantOfExperiment(def, winnerRaw)
+        ? winnerRaw
+        : null;
+
+  const rolesList = form
+    .getAll("roles")
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  const kindsList = form
+    .getAll("memberKinds")
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  const batchesRaw = str(form, "batches");
+  const batches = batchesRaw
+    .split(/[,\s]+/)
+    .map((s) => Number.parseInt(s, 10))
+    .filter((n) => Number.isInteger(n) && n >= 2000 && n <= 2100);
+
+  const audience: ExperimentAudienceRule = normalizeAudienceRule({
+    ...(form.get("signedInOnly") === "on" ? { signedInOnly: true } : {}),
+    ...(form.get("verifiedOnly") === "on" ? { verifiedOnly: true } : {}),
+    ...(form.get("staffOnly") === "on" ? { staffOnly: true } : {}),
+    ...(rolesList.length ? { roles: rolesList } : {}),
+    ...(kindsList.length ? { memberKinds: kindsList } : {}),
+    ...(batches.length ? { batches } : {}),
+  });
+
+  const enforcePrerequisite = form.get("enforcePrerequisite") === "on";
+  const prerequisite = enforcePrerequisite && def.defaultPrerequisite ? def.defaultPrerequisite : null;
+
+  const posthogFlagKey = str(form, "posthogFlagKey") || def.posthogFlagKey || def.key;
+  const posthogDashboardUrl = sanitizePostHogUrl(str(form, "posthogDashboardUrl"));
+
+  const saved = await saveExperimentConfig(key, (current) => ({
+    ...current,
+    status: statusRaw,
+    controlSource,
+    rolloutPercent,
+    weights,
+    winnerVariant,
+    audience,
+    prerequisite,
+    posthogFlagKey,
+    posthogDashboardUrl,
+  }));
+
+  if (saved) {
+    const splitSummary = def.variants
+      .filter((v) => (saved.config.weights[v.key] ?? 0) > 0)
+      .map((v) => `${v.key}:${saved.config.weights[v.key]}%`)
+      .join("/");
+    await logAdmin(
+      admin,
+      "experiment.save",
+      key,
+      `${saved.config.status} · ${saved.config.controlSource} · rollout ${saved.config.rolloutPercent}% (${splitSummary})`,
+    );
+    revalidatePath("/", "layout");
+  }
+}
+
+/** 1-click lifecycle switch (Start / Pause kill-switch / Conclude). */
+export async function quickSetExperimentStatusAction(form: FormData) {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+
+  const key = str(form, "key");
+  const statusRaw = str(form, "status");
+  const winnerRaw = str(form, "winnerVariant");
+  const def = getExperimentDefinition(key);
+  if (!def || !isExperimentStatus(statusRaw)) return;
+
+  const saved = await saveExperimentConfig(key, (current) => ({
+    ...current,
+    status: statusRaw,
+    ...(statusRaw === "concluded"
+      ? {
+          winnerVariant:
+            winnerRaw && isVariantOfExperiment(def, winnerRaw)
+              ? winnerRaw
+              : current.winnerVariant ?? def.defaultVariant,
+        }
+      : {}),
+  }));
+
+  if (saved) {
+    await logAdmin(
+      admin,
+      "experiment.status",
+      key,
+      statusRaw === "concluded" ? `concluded → ${saved.config.winnerVariant}` : statusRaw,
+    );
+    revalidatePath("/", "layout");
+  }
+}
+
+/** Bump bucketing salt to re-randomize users for a fresh test round. */
+export async function bumpExperimentSaltAction(form: FormData) {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+
+  const key = str(form, "key");
+  const def = getExperimentDefinition(key);
+  if (!def) return;
+
+  const saved = await saveExperimentConfig(key, (current) => ({
+    ...current,
+    salt: nextExperimentSalt(current.salt),
+  }));
+
+  if (saved) {
+    await logAdmin(admin, "experiment.salt", key, `salt → ${saved.config.salt}`);
+    revalidatePath("/", "layout");
+  }
+}
+
+/** Reset an experiment back to catalog defaults (`draft`, default weights). */
+export async function resetExperimentAction(form: FormData) {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return;
+
+  const key = str(form, "key");
+  if (!getExperimentDefinition(key)) return;
+
+  const saved = await resetExperimentConfig(key);
+  if (saved) {
+    await logAdmin(admin, "experiment.reset", key);
+    revalidatePath("/", "layout");
+  }
+}
+
+/**
+ * Set or clear a staff-only preview override cookie (`pxl_exp_ovr`) so committee members
+ * can inspect any variant live without polluting PostHog analytics.
+ */
+export async function setExperimentPreviewAction(form: FormData) {
+  const mode = str(form, "mode");
+  const cookieStore = await cookies();
+  const dev = process.env.NODE_ENV === "development";
+
+  if (mode === "clear_all") {
+    const { requireUser } = await import("@/lib/auth");
+    await requireUser();
+    cookieStore.delete(EXP_OVERRIDE_COOKIE);
+    revalidatePath("/", "layout");
+    return;
+  }
+
+  await requireCapability("policy.manage");
+
+  const key = str(form, "key");
+  const variant = str(form, "variant");
+  const def = getExperimentDefinition(key);
+  if (!def) return;
+
+  const existing = parseOverrideMap(cookieStore.get(EXP_OVERRIDE_COOKIE)?.value, EXPERIMENT_CATALOG);
+  if (!variant || mode === "clear") {
+    delete existing[key];
+  } else if (isVariantOfExperiment(def, variant)) {
+    existing[key] = variant;
+  } else {
+    return;
+  }
+
+  const serialized = serializeOverrideMap(existing, EXPERIMENT_CATALOG);
+  if (!serialized) {
+    cookieStore.delete(EXP_OVERRIDE_COOKIE);
+  } else {
+    cookieStore.set(EXP_OVERRIDE_COOKIE, serialized, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: !dev,
+      path: "/",
+      maxAge: 24 * 60 * 60,
+    });
+  }
+
+  revalidatePath("/", "layout");
+}
