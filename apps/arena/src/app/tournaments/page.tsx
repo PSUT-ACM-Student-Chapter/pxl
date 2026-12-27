@@ -20,6 +20,7 @@ import {
   listTournaments,
   processDueTournamentSlots,
 } from "@/lib/tournaments";
+import { contestMetaBadges } from "@/lib/contests-unified-rules";
 import { saveCreatorRolesAction } from "./actions";
 import { CreateTournamentForm } from "./CreateTournamentForm";
 
@@ -44,6 +45,7 @@ function ratingGateLabel(t: TournamentRow) {
 
 function TournamentCard({ t, canManage }: { t: TournamentRow; canManage: boolean }) {
   const totalBank = t.pool.easy + t.pool.medium + t.pool.hard;
+  const metaBadges = contestMetaBadges("tournament", t.deliveryMode, t.venue, t.problemSource);
   return (
     <div className="flex flex-col justify-between gap-4 rounded-[2px] border-2 border-line-soft bg-surface p-4 shadow-[var(--shadow-pixel-sm)] transition-colors hover:border-control">
       <div className="space-y-3">
@@ -56,6 +58,11 @@ function TournamentCard({ t, canManage }: { t: TournamentRow; canManage: boolean
               <Badge tone="neutral" className="uppercase">
                 {t.format} · {t.maxPlayers}P
               </Badge>
+              {metaBadges.map((b) => (
+                <Badge key={b.label} tone={b.tone}>
+                  {b.label}
+                </Badge>
+              ))}
               {t.arenaRated && <Badge tone="info">ARENA RATED</Badge>}
             </div>
             <Link href={`/tournaments/${t.id}`} className="block font-pixel text-sm leading-snug text-title hover:underline">
@@ -145,11 +152,16 @@ export default async function TournamentsPage({
         title="Tournaments"
         subtitle="Knockout & Swiss brackets, Kahoot-style PXL lobbies, live trees, and Arena duels."
         actions={
-          canCreate && gate.writable && tab === "brackets" ? (
-            <ButtonLink href="/tournaments?tab=create" variant="primary" size="sm">
-              + Create bracket
+          <>
+            <ButtonLink href="/contests?tab=club&kind=tournament" variant="ghost" size="sm">
+              ← All Contests
             </ButtonLink>
-          ) : undefined
+            {canCreate && gate.writable && tab === "brackets" && (
+              <ButtonLink href="/tournaments?tab=create" variant="primary" size="sm">
+                + Create bracket
+              </ButtonLink>
+            )}
+          </>
         }
       />
 

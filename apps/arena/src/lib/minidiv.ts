@@ -6,6 +6,7 @@ import { hasCapabilityByUserId } from "./policy";
 import { isFreeVerdict, PENALTY_SEC, UNRATED_BASE } from "./scoring";
 import { NEWEST_POOL, normalProblem, pickRandom, shuffle } from "./filters";
 import { DIVISIONS } from "./gitgud";
+import { normalizeDeliveryMode, normalizeProblemSource, normalizeVenue } from "./contests-unified-rules";
 
 // Mini Div: the TLE bot's ;mashup turned into a real timed contest. A host
 // schedules it, members join in the lobby, and at the start PXL picks problems
@@ -49,14 +50,39 @@ export type Minidiv = typeof minidivs.$inferSelect;
 /** Schedule a Mini Div; the host joins automatically. At most 2 open rounds per host. */
 export async function createMinidiv(
   hostId: string,
-  input: { title: string; problemCount: number; durationMin: number; ratingOffset: number; tag: string | null; startsAt: Date },
+  input: {
+    title: string;
+    problemCount: number;
+    durationMin: number;
+    ratingOffset: number;
+    tag: string | null;
+    startsAt: Date;
+    deliveryMode?: "online" | "onsite" | "hybrid";
+    venue?: string | null;
+    problemSource?: "polygon" | "codeforces" | "links" | "mixed";
+  },
 ): Promise<Result<{ id: string }>> {
   const open = await db
     .select({ id: minidivs.id })
     .from(minidivs)
     .where(and(eq(minidivs.hostId, hostId), inArray(minidivs.status, ["lobby", "running"])));
   if (open.length >= 2) return { ok: false, error: "You're already hosting 2 Mini Divs. Let one finish first." };
-  const [md] = await db.insert(minidivs).values({ hostId, ...input }).returning({ id: minidivs.id });
+  const deliveryMode = normalizeDeliveryMode(input.deliveryMode, "online");
+  const [md] = await db
+    .insert(minidivs)
+    .values({
+      hostId,
+      title: input.title,
+      problemCount: input.problemCount,
+      durationMin: input.durationMin,
+      ratingOffset: input.ratingOffset,
+      tag: input.tag,
+      startsAt: input.startsAt,
+      deliveryMode,
+      venue: normalizeVenue(input.venue, deliveryMode),
+      problemSource: normalizeProblemSource(input.problemSource, "codeforces"),
+    })
+    .returning({ id: minidivs.id });
   await db.insert(minidivPlayers).values({ minidivId: md.id, userId: hostId });
   return { ok: true, id: md.id };
 }

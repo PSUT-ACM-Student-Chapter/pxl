@@ -139,8 +139,12 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
     "staff tools are not duplicated in AccountMenu",
   );
   const compete = navGroups(staffViewer).find((g) => g.label === "compete")!;
+  assert.deepEqual(compete.items.map((i) => i.href), ["/contests", "/duels", "/teams"]);
   assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
   assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
+  assert.ok(hrefs(member).has("/contests?tab=club"), "PSUT Contests tab is searchable");
+  assert.ok(hrefs(member).has("/tournaments"), "Tournaments stays searchable via command palette");
+  assert.ok(hrefs(member).has("/minidiv"), "Mini Div stays searchable via command palette");
   assert.ok(hrefs(staffViewer).has("/icpc?tab=domjudge"), "DOMjudge tab is searchable for judge staff");
   assert.ok(!hrefs(member).has("/icpc?tab=domjudge"), "regular member does not see DOMjudge tab in search");
   assert.ok(hrefs(staffViewer).has("/icpc?tab=pc2"), "PC² tab is searchable for judge staff");

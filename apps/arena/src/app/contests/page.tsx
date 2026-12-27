@@ -14,18 +14,41 @@ import { atcoderUpcoming } from "@/lib/atcoder";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";
+import { listUnifiedClubContests } from "@/lib/contests-unified";
+import {
+  contestKindBadge,
+  deliveryBadge,
+  filterUnifiedClubContests,
+  normalizeClubDeliveryFilter,
+  normalizeClubKindFilter,
+  normalizeClubScopeFilter,
+  normalizeDeliveryMode,
+  problemSourceBadge,
+  shouldShowProblemSourceBadge,
+  sortUnifiedClubContests,
+  type ClubDeliveryFilter,
+  type ClubKindFilter,
+  type ClubScopeFilter,
+  type ContestKind,
+  type UnifiedClubContest,
+} from "@/lib/contests-unified-rules";
+import { hasIcpcPermission } from "@/lib/icpc";
 import { formatParticipantModeLabel } from "@/lib/icpc-registration";
+import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { listUpcomingIcpcContestsForUser, type UpcomingIcpcContestForUser } from "@/lib/icpc-upcoming";
+import { canManageIdeContest } from "@/lib/ide-contest";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
-import { currentPolicy } from "@/lib/policy";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { roundAnalysis } from "@/lib/rated-rounds";
 import type { AnalysisWindow } from "@/lib/round-analysis";
+import { canCreateTournament } from "@/lib/tournaments";
 import { setLiveRoundHidden } from "../admin/actions";
 import { ConfirmButton } from "../admin/forms";
 import { LiveTerminal } from "../live/LiveTerminal";
 import { RoundResultsView } from "./RoundResultsView";
+import { UnifiedContestCreator } from "./UnifiedContestCreator";
 
-export const metadata: Metadata = { title: "Rounds · PXL Arena" };
+export const metadata: Metadata = { title: "Contests · PXL Arena" };
 
 const VALID_WINDOWS = new Set<AnalysisWindow>(["10", "30", "semester", "all"]);
 
@@ -46,7 +69,8 @@ const ATCODER_TONE: Record<string, BadgeTone> = {
 };
 
 const TAB_SUBTITLE: Record<Tab, string> = {
-  upcoming: "Upcoming PSUT ICPC contests, Codeforces rounds, AtCoder contests, and Mini Divs — never miss a start.",
+  club: "All PSUT ICPC contests, tournaments, and Mini Divs in one place — online or onsite.",
+  upcoming: "Upcoming PSUT contests, Codeforces rounds, AtCoder contests, and calendar reminders.",
   live: "Follow every PSUT submission, live standings, and round awards in real time.",
   results: "After every rated round: who climbed, who slipped, and who ranked up.",
   analysis: "Club-wide round trends, division splits, upsolve follow-through, and problem walls.",
@@ -97,7 +121,15 @@ type TimelineItem = {
 
 export default async function ContestsPage({ searchParams }: PageProps<"/contests">) {
   const sp = await searchParams;
-  const [state, now] = await Promise.all([contestsState({ backgroundRefresh: true }), serverNow()]);
+  const [state, now, user, policy, icpcGate, tourneyGate, minidivGate] = await Promise.all([
+    contestsState({ backgroundRefresh: true }),
+    serverNow(),
+    currentUser(),
+    currentPolicy(),
+    checkFeature("icpc"),
+    checkFeature("tournaments"),
+    checkFeature("minidiv"),
+  ]);
   const cfRounds = [...state.live, ...state.upcoming].filter((c) => c.start + c.durationSec * 1000 > now);
   const liveRounds = cfRounds.filter((c) => c.start <= now);
   const isLive = liveRounds.length > 0;
@@ -107,50 +139,84 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   const rawWindow = typeof sp.window === "string" ? sp.window : undefined;
   const analysisWindow: AnalysisWindow = rawWindow && VALID_WINDOWS.has(rawWindow as AnalysisWindow) ? (rawWindow as AnalysisWindow) : "30";
 
+  const kindFilter = normalizeClubKindFilter(sp.kind);
+  const deliveryFilter = normalizeClubDeliveryFilter(sp.delivery);
+  const scopeFilter = normalizeClubScopeFilter(sp.scope);
+  const rawCreate = typeof sp.create === "string" ? sp.create.trim().toLowerCase() : "";
+  const defaultOpenCreate = rawCreate === "1" || rawCreate === "icpc" || rawCreate === "tournament" || rawCreate === "minidiv";
+  const defaultCreateKind: ContestKind | undefined =
+    rawCreate === "icpc" || rawCreate === "tournament" || rawCreate === "minidiv" ? rawCreate : undefined;
+
   let tab: Tab;
   let site: SiteFilter = "all";
 
   if (rawTab && Object.hasOwn(TABS, rawTab)) {
     tab = rawTab as Tab;
   } else if (rawTab && LEGACY_SITE_TABS.has(rawTab as SiteFilter)) {
-    // Legacy links (/contests?tab=codeforces|atcoder|minidivs) land cleanly on Upcoming filtered to that site.
+    // Legacy links (/contests?tab=codeforces|atcoder|minidivs|psut) land cleanly on Schedule filtered to that site.
     tab = "upcoming";
     site = rawTab as SiteFilter;
   } else if (roundParam) {
     tab = "results";
   } else {
-    tab = isLive ? "live" : "upcoming";
+    tab = isLive ? "live" : "club";
   }
 
   if (rawSite && (rawSite === "all" || LEGACY_SITE_TABS.has(rawSite as SiteFilter))) {
     site = rawSite as SiteFilter;
   }
 
-  // Fetch tab-specific data lazily so switching tabs stays fast.
-  const [upcomingData, liveData, analysisData] = await Promise.all([
+  const [canManageIcpc, canMakeTourney, canProctorIde] = await Promise.all([
+    user ? hasIcpcPermission(user, "icpc.manage") : Promise.resolve(false),
+    user && tourneyGate.writable ? canCreateTournament(user) : Promise.resolve(false),
+    user ? canManageIdeContest(user) : Promise.resolve(false),
+  ]);
+  const creatorPermissions = {
+    minidiv: Boolean(user?.cfHandle && minidivGate.writable),
+    tournament: Boolean(canMakeTourney),
+    icpc: Boolean(canManageIcpc && icpcGate.writable),
+    canProctorIde,
+  };
+  const canCreateAny = creatorPermissions.minidiv || creatorPermissions.tournament || creatorPermissions.icpc;
+  const canManageTournaments = policy.can("tournaments.manage");
+  const canAccessJudgeTools = policy.can("judge.access") || policy.can("policy.manage");
+
+  // Fetch cached club snapshot (20s TTL) plus tab-specific data lazily so switching tabs stays fast.
+  const [clubData, seatMapTemplates, upcomingData, liveData, analysisData] = await Promise.all([
+    listUnifiedClubContests({
+      includeIcpc: icpcGate.visible || canManageIcpc,
+      includeTournaments: tourneyGate.visible,
+      includeMinidivs: minidivGate.visible,
+      canManageIcpc,
+      canManageTournaments,
+      nowMs: now,
+    }),
+    canManageIcpc && icpcGate.writable ? listSeatMapTemplates().catch(() => []) : Promise.resolve([]),
     tab === "upcoming"
       ? Promise.all([
           baseUrl(),
           atcoderUpcoming({ backgroundRefresh: true }),
-          db
-            .select({
-              id: minidivs.id,
-              title: minidivs.title,
-              status: minidivs.status,
-              startsAt: minidivs.startsAt,
-              problemCount: minidivs.problemCount,
-              durationMin: minidivs.durationMin,
-            })
-            .from(minidivs)
-            .where(inArray(minidivs.status, ["lobby", "running"]))
-            .orderBy(asc(minidivs.startsAt))
-            .limit(50),
-          currentUser().then((u) =>
-            listUpcomingIcpcContestsForUser(
-              u ? { id: u.id, email: u.email, studentId: u.studentId } : null,
-              now,
-            ).catch(() => [] as UpcomingIcpcContestForUser[]),
-          ),
+          minidivGate.visible
+            ? db
+                .select({
+                  id: minidivs.id,
+                  title: minidivs.title,
+                  status: minidivs.status,
+                  startsAt: minidivs.startsAt,
+                  problemCount: minidivs.problemCount,
+                  durationMin: minidivs.durationMin,
+                  deliveryMode: minidivs.deliveryMode,
+                  venue: minidivs.venue,
+                })
+                .from(minidivs)
+                .where(inArray(minidivs.status, ["lobby", "running"]))
+                .orderBy(asc(minidivs.startsAt))
+                .limit(50)
+            : Promise.resolve([]),
+          listUpcomingIcpcContestsForUser(
+            user ? { id: user.id, email: user.email, studentId: user.studentId } : null,
+            now,
+          ).catch(() => [] as UpcomingIcpcContestForUser[]),
         ])
       : null,
     tab === "live"
@@ -162,11 +228,13 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
     tab === "analysis" ? roundAnalysis(analysisWindow) : null,
   ]);
 
+  const clubLiveCount = clubData.filter((c) => c.isLive).length;
+
   return (
     <div className="space-y-6">
       <PageHeader
-        icon={<Pxl mood={isLive ? "wow" : "happy"} size={56} />}
-        title="Rounds"
+        icon={<Pxl mood={isLive || clubLiveCount > 0 ? "wow" : "happy"} size={56} />}
+        title="Contests"
         badge={
           isLive ? (
             <Link href="/contests?tab=live" className="hover:brightness-110">
@@ -174,6 +242,10 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
                 <span className="blink">●</span> {liveRounds.length} live now
               </Badge>
             </Link>
+          ) : clubLiveCount > 0 ? (
+            <Badge tone="live">
+              <span className="blink">●</span> {clubLiveCount} PSUT live
+            </Badge>
           ) : undefined
         }
         subtitle={TAB_SUBTITLE[tab]}
@@ -184,25 +256,41 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
                 ● Watch PSUT live
               </ButtonLink>
             )}
-            {tab === "upcoming" && (
-              <ButtonLink href="/minidiv?tab=host" variant="secondary" size="sm">
-                + Host Mini Div
-              </ButtonLink>
+            {canCreateAny && (
+              <UnifiedContestCreator
+                permissions={creatorPermissions}
+                nowMs={now}
+                seatMapTemplates={seatMapTemplates}
+                defaultOpen={defaultOpenCreate}
+                defaultKind={defaultCreateKind}
+              />
             )}
           </>
         }
       />
 
       <Tabs
-        label="Rounds sections"
+        label="Contests sections"
         tour="contests-tabs"
         tabs={(Object.keys(TABS) as Tab[]).map((t) => ({
           ...TABS[t],
-          href: t === "upcoming" && !isLive ? "/contests" : `/contests?tab=${t}`,
+          href: t === "club" && !isLive ? "/contests" : `/contests?tab=${t}`,
           current: t === tab,
-          live: t === "live" && isLive,
+          live: (t === "live" && isLive) || (t === "club" && clubLiveCount > 0),
         }))}
       />
+
+      {tab === "club" && clubData && (
+        <ClubContestsView
+          now={now}
+          items={clubData}
+          kind={kindFilter}
+          delivery={deliveryFilter}
+          scope={scopeFilter}
+          canManageIcpc={canManageIcpc}
+          canAccessJudgeTools={canAccessJudgeTools}
+        />
+      )}
 
       {tab === "upcoming" && upcomingData && (
         <UpcomingView
@@ -228,6 +316,195 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
       {tab === "analysis" && analysisData && (
         <RoundAnalysisView data={analysisData.data} window={analysisWindow} semesterName={analysisData.semesterName} />
       )}
+    </div>
+  );
+}
+
+function ClubContestsView({
+  now,
+  items,
+  kind,
+  delivery,
+  scope,
+  canManageIcpc,
+  canAccessJudgeTools,
+}: {
+  now: number;
+  items: UnifiedClubContest[];
+  kind: ClubKindFilter;
+  delivery: ClubDeliveryFilter;
+  scope: ClubScopeFilter;
+  canManageIcpc: boolean;
+  canAccessJudgeTools: boolean;
+}) {
+  const activeCount = items.filter((i) => i.isActive).length;
+  const pastCount = items.length - activeCount;
+  const deliveryScoped = filterUnifiedClubContests(items, { kind: "all", delivery, scope });
+  const visible = sortUnifiedClubContests(
+    filterUnifiedClubContests(items, { kind, delivery, scope }),
+    scope,
+  );
+
+  function buildHref(next: { kind?: ClubKindFilter; delivery?: ClubDeliveryFilter; scope?: ClubScopeFilter }) {
+    const k = next.kind ?? kind;
+    const d = next.delivery ?? delivery;
+    const s = next.scope ?? scope;
+    const p = new URLSearchParams();
+    p.set("tab", "club");
+    if (k !== "all") p.set("kind", k);
+    if (d !== "all") p.set("delivery", d);
+    if (s !== "active") p.set("scope", s);
+    return `/contests?${p.toString()}`;
+  }
+
+  const kindFilters: { id: ClubKindFilter; label: string; count: number }[] = [
+    { id: "all", label: "All", count: deliveryScoped.length },
+    { id: "icpc", label: "ICPC", count: deliveryScoped.filter((i) => i.kind === "icpc").length },
+    { id: "tournament", label: "Tournaments", count: deliveryScoped.filter((i) => i.kind === "tournament").length },
+    { id: "minidiv", label: "Mini Divs", count: deliveryScoped.filter((i) => i.kind === "minidiv").length },
+  ];
+
+  const deliveryFilters: { id: ClubDeliveryFilter; label: string }[] = [
+    { id: "all", label: "All modes" },
+    { id: "onsite", label: "Onsite" },
+    { id: "online", label: "Online" },
+  ];
+
+  const pillCls = (active: boolean) =>
+    `inline-flex min-h-8 items-center gap-1.5 rounded-[2px] border-2 px-2.5 py-1 font-mono text-xs font-semibold transition-colors pointer-coarse:min-h-11 ${
+      active
+        ? "border-control bg-acm text-white"
+        : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
+    }`;
+
+  return (
+    <div className="space-y-6">
+      <Window title={scope === "active" ? "Active & Upcoming" : "Past Contests"}>
+        <FilterBar className="mb-4 items-center justify-between gap-3">
+          <div role="group" aria-label="Filter by contest type" className="flex flex-wrap items-center gap-1.5">
+            {kindFilters.map((f) => (
+              <Link key={f.id} href={buildHref({ kind: f.id })} aria-current={f.id === kind ? "page" : undefined} className={pillCls(f.id === kind)}>
+                <span>{f.label}</span>
+                <span className={`tabular-nums ${f.id === kind ? "text-white/85" : "text-ink/65"}`}>({f.count})</span>
+              </Link>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Filter by delivery mode" className="flex flex-wrap items-center gap-1">
+              {deliveryFilters.map((d) => (
+                <Link key={d.id} href={buildHref({ delivery: d.id })} aria-current={d.id === delivery ? "page" : undefined} className={pillCls(d.id === delivery)}>
+                  {d.label}
+                </Link>
+              ))}
+            </div>
+            <div role="group" aria-label="Active or past contests" className="flex flex-wrap items-center gap-1">
+              <Link href={buildHref({ scope: "active" })} aria-current={scope === "active" ? "page" : undefined} className={pillCls(scope === "active")}>
+                Active ({activeCount})
+              </Link>
+              <Link href={buildHref({ scope: "past" })} aria-current={scope === "past" ? "page" : undefined} className={pillCls(scope === "past")}>
+                Past ({pastCount})
+              </Link>
+            </div>
+          </div>
+        </FilterBar>
+
+        {visible.length === 0 ? (
+          <div className="py-6 text-center text-sm text-ink/75">
+            <p>
+              {scope === "active"
+                ? "No active contests match these filters right now."
+                : "No past contests match these filters yet."}
+            </p>
+            {(kind !== "all" || delivery !== "all") && (
+              <div className="mt-2">
+                <ButtonLink href={buildHref({ kind: "all", delivery: "all" })} variant="ghost" size="sm">
+                  Clear filters
+                </ButtonLink>
+              </div>
+            )}
+          </div>
+        ) : (
+          <ul className="divide-y divide-line-soft">
+            {visible.map((item) => {
+              const kindBadge = contestKindBadge(item.kind);
+              const delivBadge = deliveryBadge(item.deliveryMode, item.venue);
+              const showSrc = shouldShowProblemSourceBadge(item.kind, item.problemSource);
+              const srcBadge = showSrc ? problemSourceBadge(item.problemSource) : null;
+              return (
+                <li key={item.key} className="flex flex-wrap items-center gap-3 py-3">
+                  {item.startsAtMs != null ? (
+                    <When at={item.startsAtMs} live={item.isLive} />
+                  ) : (
+                    <div className="w-20 shrink-0 rounded-[2px] border-2 border-dashed border-line-soft px-1 py-2 text-center text-xs text-ink/70">
+                      {item.isActive ? "Open" : "Ended"}
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link href={item.href} className="font-semibold text-title hover:underline">
+                        {item.title}
+                      </Link>
+                      <Badge tone={kindBadge.tone}>{kindBadge.label}</Badge>
+                      <Badge tone={delivBadge.tone}>{delivBadge.label}</Badge>
+                      {srcBadge && <Badge tone={srcBadge.tone}>{srcBadge.label}</Badge>}
+                      {item.extraBadges?.map((b) => (
+                        <Badge key={b.label} tone={b.tone}>
+                          {b.label}
+                        </Badge>
+                      ))}
+                    </div>
+                    <div className="text-sm text-ink/75">
+                      {item.meta}
+                      {item.isLive ? (
+                        <>
+                          {" · "}
+                          <span className="font-semibold text-signal">running now</span>
+                        </>
+                      ) : item.isActive && item.startsAtMs != null && item.startsAtMs > now ? (
+                        <> · {until(item.startsAtMs - now)}</>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {item.secondaryHref && item.secondaryLabel && (
+                      <ButtonLink href={item.secondaryHref} variant="ghost" size="sm">
+                        {item.secondaryLabel}
+                      </ButtonLink>
+                    )}
+                    <ButtonLink href={item.href} variant={item.primaryVariant} size="sm">
+                      {item.primaryCta}
+                    </ButtonLink>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {(canManageIcpc || canAccessJudgeTools) && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3 text-xs text-ink/75">
+            <span className="font-medium">Staff tools:</span>
+            {canManageIcpc && (
+              <ButtonLink href="/icpc?tab=seat-maps" variant="ghost" size="sm">
+                Seat Maps
+              </ButtonLink>
+            )}
+            {canAccessJudgeTools && (
+              <>
+                <ButtonLink href="/icpc?tab=domjudge" variant="ghost" size="sm">
+                  DOMjudge
+                </ButtonLink>
+                <ButtonLink href="/icpc?tab=pc2" variant="ghost" size="sm">
+                  PC²
+                </ButtonLink>
+              </>
+            )}
+          </div>
+        )}
+      </Window>
     </div>
   );
 }
@@ -288,7 +565,10 @@ function UpcomingView({
   base: string;
   cfRounds: Awaited<ReturnType<typeof contestsState>>["upcoming"];
   atcoder: Awaited<ReturnType<typeof atcoderUpcoming>>;
-  divs: Pick<typeof minidivs.$inferSelect, "id" | "title" | "status" | "startsAt" | "problemCount" | "durationMin">[];
+  divs: Pick<
+    typeof minidivs.$inferSelect,
+    "id" | "title" | "status" | "startsAt" | "problemCount" | "durationMin" | "deliveryMode" | "venue"
+  >[];
   psutContests: UpcomingIcpcContestForUser[];
 }) {
   const feed = `${base}/api/contests.ics`;
@@ -412,6 +692,7 @@ function UpcomingView({
 
   const divItems: TimelineItem[] = divs.map((d) => {
     const running = d.status === "running";
+    const deliv = deliveryBadge(normalizeDeliveryMode(d.deliveryMode, "online"), d.venue);
     return {
       key: `div-${d.id}`,
       site: "minidivs",
@@ -419,6 +700,7 @@ function UpcomingView({
       live: running,
       badge: "Mini Div",
       badgeTone: "accent",
+      extraBadges: [deliv],
       title: d.title,
       href: `/minidiv/${d.id}`,
       external: false,

@@ -694,6 +694,13 @@
       "when": 1799692800000,
       "tag": "0098_icpc_promote_in_banner",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1799779200000,
+      "tag": "0099_unified_contest_metadata",
+      "breakpoints": true
     }
   ]
 }
