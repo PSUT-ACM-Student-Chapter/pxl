@@ -62,11 +62,12 @@ export function proxy(request: NextRequest) {
 
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const dev = process.env.NODE_ENV === "development";
+  const isStageRoute = /^\/contests\/[^/]+\/stage$/.test(pathname);
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    isStageRoute ? "img-src 'self' https: data: blob:" : "img-src 'self' data: blob:",
     "font-src 'self'",
     "connect-src 'self' https://cloudflareinsights.com",
     "worker-src 'self' blob:",

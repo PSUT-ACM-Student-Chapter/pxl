@@ -126,6 +126,9 @@ export default async function TournamentDetailPage({
               ● IDE MODE{t.ideStrictMode ? " · STRICT" : ""}
             </Badge>
           )}
+          <Link href={`/contests/${t.id}/stage`} className="chip">
+            🎬 Stage Mode
+          </Link>
           {me && (
             <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
               Open PXL IDE (Verified) ↗

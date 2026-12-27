@@ -715,6 +715,13 @@
       "when": 1799952000000,
       "tag": "0101_tournament_tiers_teams_randomization",
       "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1799955600000,
+      "tag": "0102_contest_stage_decks",
+      "breakpoints": true
     }
   ]
 }
