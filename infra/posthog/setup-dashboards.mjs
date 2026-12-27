@@ -509,6 +509,59 @@ const DASHBOARDS = [
           display: "ActionsBar",
         }),
       },
+      {
+        name: "Usually Open Menu Tabs (Session Snapshot)",
+        query: trendQuery({
+          series: [
+            {
+              kind: "EventsNode",
+              event: "nav_state_snapshot",
+              name: "Practice Open",
+              math: "dau",
+              properties: [{ key: "open_practice", value: ["true"], operator: "exact", type: "event" }],
+            },
+            {
+              kind: "EventsNode",
+              event: "nav_state_snapshot",
+              name: "Learn Open",
+              math: "dau",
+              properties: [{ key: "open_learn", value: ["true"], operator: "exact", type: "event" }],
+            },
+            {
+              kind: "EventsNode",
+              event: "nav_state_snapshot",
+              name: "Compete Open",
+              math: "dau",
+              properties: [{ key: "open_compete", value: ["true"], operator: "exact", type: "event" }],
+            },
+            {
+              kind: "EventsNode",
+              event: "nav_state_snapshot",
+              name: "Community Open",
+              math: "dau",
+              properties: [{ key: "open_community", value: ["true"], operator: "exact", type: "event" }],
+            },
+            {
+              kind: "EventsNode",
+              event: "nav_state_snapshot",
+              name: "Manage Open",
+              math: "dau",
+              properties: [{ key: "open_manage", value: ["true"], operator: "exact", type: "event" }],
+            },
+          ],
+          properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Menu Tab Expand / Collapse Activity by Group",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "nav_group_toggled", name: "Tab Toggles", math: "total" }],
+          properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
+          breakdown: "group",
+          display: "ActionsBar",
+        }),
+      },
     ],
   },
 ];

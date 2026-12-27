@@ -722,6 +722,13 @@
       "when": 1799955600000,
       "tag": "0102_contest_stage_decks",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1800042000000,
+      "tag": "0103_user_nav_prefs",
+      "breakpoints": true
     }
   ]
 }

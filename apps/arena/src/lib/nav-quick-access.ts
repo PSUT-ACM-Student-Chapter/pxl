@@ -51,16 +51,33 @@ export type NavQuickItem = {
   match?: NavItem["match"];
 };
 
+export const NAV_GROUP_KEYS = ["practice", "learn", "compete", "community", "manage"] as const;
+export type NavGroupKey = (typeof NAV_GROUP_KEYS)[number];
+
+export const MAX_PINNED_FAVORITES = 3;
+export const MAX_RECENT_NAV_ITEMS = 6;
+
+const NAV_GROUP_KEY_SET: ReadonlySet<string> = new Set(NAV_GROUP_KEYS);
+
+export function isNavGroupKey(v: unknown): v is NavGroupKey {
+  return typeof v === "string" && NAV_GROUP_KEY_SET.has(v);
+}
+
 export type StoredNavPrefs = {
   recent: string[];
   pins: string[];
+  openGroups: NavGroupKey[];
+  /** True once user toggles or route activity has established an explicit open-groups state. */
+  hasCustomOpenGroups: boolean;
   collapsed: boolean;
   feedbackDone: boolean;
 };
 
-const EMPTY_PREFS: StoredNavPrefs = {
+export const EMPTY_NAV_PREFS: StoredNavPrefs = {
   recent: [],
   pins: [],
+  openGroups: [],
+  hasCustomOpenGroups: false,
   collapsed: false,
   feedbackDone: false,
 };
@@ -91,10 +108,14 @@ const SHORT_LABELS: Readonly<Record<string, string>> = {
   "/contest-mode": "Contest Mode",
 };
 
+export const PUBLIC_STATIC_NAV_HREFS: readonly string[] = Object.keys(SHORT_LABELS);
+
 const COLD_START_HREFS = ["/daily", "/contests", "/training", "/gitgud", "/leaderboard", "/duels"] as const;
 
 const COACH_SUB_RE = /^\/coach\/[^/]+(?:\/|$)/;
 const ICPC_ADMIN_RE = /^\/icpc\/[^/]+\/admin(?:\/|$)/;
+const TRAINING_NAV_HREF_RE = /^\/training\/[a-z0-9_-]{1,64}(?:\/manage)?$/i;
+const COACH_NAV_HREF_RE = /^\/coach\/[a-z0-9_.-]{1,64}$/i;
 
 /** Strictly validate an internal relative Arena path (blocks protocol-relative `//`, backslashes, and control chars). */
 export function isSafeRelativeHref(raw: string): boolean {
@@ -105,6 +126,24 @@ export function isSafeRelativeHref(raw: string): boolean {
     !/[\r\n\0]/.test(raw) &&
     raw.length <= 120
   );
+}
+
+/** True only for known top-level static Arena nav paths (safe to aggregate in admin Top Favorites without PII/injection). */
+export function isPublicStaticNavHref(raw: string): boolean {
+  return Object.hasOwn(SHORT_LABELS, raw);
+}
+
+/** True for valid Arena navigation menu destinations stored in `users.nav_prefs` (pins/recent). */
+export function isAllowedNavPrefHref(raw: string): boolean {
+  if (!isSafeRelativeHref(raw) || raw.includes("#")) return false;
+  if (isPublicStaticNavHref(raw) || raw === "/coach?tab=coach") return true;
+  if (raw.includes("?")) return false;
+  if (TRAINING_NAV_HREF_RE.test(raw)) return true;
+  if (COACH_NAV_HREF_RE.test(raw)) {
+    const slug = raw.slice("/coach/".length);
+    return slug !== "." && slug !== "..";
+  }
+  return false;
 }
 
 /**
@@ -198,12 +237,12 @@ export function recordNavVisit(
   return next.slice(0, maxStored);
 }
 
-/** Toggle a pinned href (capped at `maxPins`). */
+/** Toggle a pinned href (capped at `maxPins`, default 3 favorites). */
 export function togglePinnedHref(
   currentPins: readonly string[],
   href: string,
   allowedMap: ReadonlyMap<string, NavQuickItem>,
-  maxPins = 4,
+  maxPins = MAX_PINNED_FAVORITES,
 ): string[] {
   const valid = currentPins.filter((h) => allowedMap.has(h));
   if (valid.includes(href)) {
@@ -213,79 +252,231 @@ export function togglePinnedHref(
   return [...valid, href].slice(0, maxPins);
 }
 
-function buildQuickStrip(
-  primaryHrefs: readonly string[],
-  allowedMap: ReadonlyMap<string, NavQuickItem>,
-  hasLiveContest: boolean,
-  maxItems: number,
-): Array<NavQuickItem & { fromPrimary: boolean }> {
-  const result: Array<NavQuickItem & { fromPrimary: boolean }> = [];
-  const seen = new Set<string>();
-
-  const tryPush = (href: string, fromPrimary: boolean) => {
-    if (result.length >= maxItems || seen.has(href)) return;
-    const item = allowedMap.get(href);
-    if (!item) return;
-    seen.add(href);
-    result.push({ ...item, fromPrimary });
-  };
-
-  for (const href of primaryHrefs) tryPush(href, true);
-  const defaults = hasLiveContest
-    ? ["/contests", ...COLD_START_HREFS.filter((h) => h !== "/contests")]
-    : [...COLD_START_HREFS];
-  for (const href of defaults) tryPush(href, false);
-  return result;
-}
-
-/** Compute up to `maxItems` (default 3) Most Recently Used header shortcuts with cold-start defaults. */
-export function computeTopMruItems({
+/**
+ * Compute up to `maxItems` (default 3) unified top-bar quick shortcuts:
+ * Favorites (`★`, pinned) come first, then Recent (`↺`) automatically fills remaining slots,
+ * with cold-start defaults only when fewer than `maxItems` exist.
+ */
+export function computeUnifiedQuickItems({
+  pinnedHrefs,
   recentHrefs,
   allowedMap,
   hasLiveContest = false,
   maxItems = 3,
 }: {
+  pinnedHrefs: readonly string[];
   recentHrefs: readonly string[];
   allowedMap: ReadonlyMap<string, NavQuickItem>;
   hasLiveContest?: boolean;
   maxItems?: number;
-}): Array<NavQuickItem & { isRecent: boolean }> {
-  return buildQuickStrip(recentHrefs, allowedMap, hasLiveContest, maxItems).map(({ fromPrimary, ...item }) => ({
-    ...item,
-    isRecent: fromPrimary,
-  }));
-}
+}): Array<NavQuickItem & { isPinned: boolean; isRecent: boolean }> {
+  const result: Array<NavQuickItem & { isPinned: boolean; isRecent: boolean }> = [];
+  const seen = new Set<string>();
+  const recentSet = new Set(recentHrefs);
 
-/** Compute top-bar quick chips for the `hybrid` layout (pinned items first, backfilled with core defaults). */
-export function computeHybridTopItems({
-  pinnedHrefs,
-  allowedMap,
-  hasLiveContest = false,
-  maxItems = 3,
-}: {
-  pinnedHrefs: readonly string[];
-  allowedMap: ReadonlyMap<string, NavQuickItem>;
-  hasLiveContest?: boolean;
-  maxItems?: number;
-}): Array<NavQuickItem & { isPinned: boolean }> {
-  return buildQuickStrip(pinnedHrefs, allowedMap, hasLiveContest, maxItems).map(({ fromPrimary, ...item }) => ({
-    ...item,
-    isPinned: fromPrimary,
-  }));
-}
+  const tryPush = (href: string, isPinned: boolean, isRecent: boolean) => {
+    if (result.length >= maxItems || seen.has(href)) return;
+    const item = allowedMap.get(href);
+    if (!item) return;
+    seen.add(href);
+    result.push({ ...item, isPinned, isRecent });
+  };
 
-/** Safely parse a JSON string array of relative Arena paths from browser `localStorage`. */
-export function parseStoredHrefList(raw: string | null, maxItems = 8): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((v): v is string => typeof v === "string" && isSafeRelativeHref(v))
-      .slice(0, maxItems);
-  } catch {
-    return [];
+  for (const href of pinnedHrefs.slice(0, MAX_PINNED_FAVORITES)) {
+    tryPush(href, true, recentSet.has(href));
   }
+  for (const href of recentHrefs) {
+    tryPush(href, false, true);
+  }
+  const defaults = hasLiveContest
+    ? ["/contests", ...COLD_START_HREFS.filter((h) => h !== "/contests")]
+    : [...COLD_START_HREFS];
+  for (const href of defaults) {
+    tryPush(href, false, false);
+  }
+  return result;
+}
+
+/** Keep open group keys deduplicated, allowlisted, and in canonical menu order. */
+export function canonicalizeOpenGroups(
+  groups: readonly unknown[],
+  allowedGroups?: readonly NavGroupKey[],
+): NavGroupKey[] {
+  const allowedSet = allowedGroups ? new Set<string>(allowedGroups) : null;
+  const picked = new Set<NavGroupKey>();
+  for (const g of groups) {
+    if (isNavGroupKey(g) && (!allowedSet || allowedSet.has(g))) {
+      picked.add(g);
+    }
+  }
+  return NAV_GROUP_KEYS.filter((k) => picked.has(k));
+}
+
+/**
+ * Resolve which menu groups should render expanded right now:
+ * - Once the user (or their route activity) has established saved `openGroups`, honor that exact list.
+ * - For brand-new users with no saved state, calmly expand only the active route's group (or `practice` on Home),
+ *   keeping `manage` and other groups collapsed by default.
+ */
+export function resolveEffectiveOpenGroups({
+  prefs,
+  activeGroup,
+  availableGroups,
+}: {
+  prefs: Pick<StoredNavPrefs, "openGroups" | "hasCustomOpenGroups">;
+  activeGroup: NavGroupKey | null;
+  availableGroups: readonly NavGroupKey[];
+}): NavGroupKey[] {
+  if (prefs.hasCustomOpenGroups) {
+    return canonicalizeOpenGroups(prefs.openGroups, availableGroups);
+  }
+  if (activeGroup && availableGroups.includes(activeGroup)) {
+    return [activeGroup];
+  }
+  if (availableGroups.includes("practice")) {
+    return ["practice"];
+  }
+  return availableGroups.slice(0, 1);
+}
+
+/** Toggle a single group open or closed while keeping all other open groups intact. */
+export function toggleOpenGroup(
+  currentOpenGroups: readonly NavGroupKey[],
+  group: NavGroupKey,
+  availableGroups: readonly NavGroupKey[],
+): { openGroups: NavGroupKey[]; open: boolean } {
+  const valid = canonicalizeOpenGroups(currentOpenGroups, availableGroups);
+  if (valid.includes(group)) {
+    return { openGroups: valid.filter((g) => g !== group), open: false };
+  }
+  if (!availableGroups.includes(group)) {
+    return { openGroups: valid, open: false };
+  }
+  return { openGroups: canonicalizeOpenGroups([...valid, group], availableGroups), open: true };
+}
+
+/**
+ * Activity-driven persistence: visiting a page inside `activeGroup` opens that group
+ * without closing any groups the user already had open.
+ */
+export function recordGroupActivity(
+  currentOpenGroups: readonly NavGroupKey[],
+  activeGroup: NavGroupKey | null,
+  availableGroups: readonly NavGroupKey[],
+): { openGroups: NavGroupKey[]; changed: boolean } {
+  const valid = canonicalizeOpenGroups(currentOpenGroups, availableGroups);
+  if (!activeGroup || !availableGroups.includes(activeGroup) || valid.includes(activeGroup)) {
+    return { openGroups: valid, changed: false };
+  }
+  return {
+    openGroups: canonicalizeOpenGroups([...valid, activeGroup], availableGroups),
+    changed: true,
+  };
+}
+
+/** Strictly sanitize untrusted nav preferences JSON (used by DB reads, PUT /api/nav-prefs, and localStorage). */
+export function sanitizeNavPrefs(raw: unknown): StoredNavPrefs {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...EMPTY_NAV_PREFS };
+  }
+  const obj = raw as Record<string, unknown>;
+  const dedupeHrefs = (arr: unknown, max: number): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const v of arr) {
+      if (typeof v !== "string" || !isAllowedNavPrefHref(v) || seen.has(v)) continue;
+      seen.add(v);
+      out.push(v);
+      if (out.length >= max) break;
+    }
+    return out;
+  };
+
+  const openGroups = Array.isArray(obj.openGroups) ? canonicalizeOpenGroups(obj.openGroups) : [];
+  const hasCustomOpenGroups =
+    obj.hasCustomOpenGroups === true ||
+    (obj.hasCustomOpenGroups !== false && Array.isArray(obj.openGroups) && openGroups.length > 0);
+
+  return {
+    recent: dedupeHrefs(obj.recent, MAX_RECENT_NAV_ITEMS),
+    pins: dedupeHrefs(obj.pins, MAX_PINNED_FAVORITES),
+    openGroups,
+    hasCustomOpenGroups,
+    collapsed: obj.collapsed === true,
+    feedbackDone: obj.feedbackDone === true,
+  };
+}
+
+/** Parse and validate a `PUT /api/nav-prefs` JSON payload. */
+export function parseNavPrefsRequestJson(
+  rawText: string,
+): { ok: true; prefs: StoredNavPrefs } | { ok: false; error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "Invalid JSON" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Invalid nav preferences payload" };
+  }
+  return { ok: true, prefs: sanitizeNavPrefs(parsed) };
+}
+
+/** Lightweight bounded per-user fixed-window rate limiter for preference writes. */
+export function createNavPrefsRateLimiter({
+  windowMs = 60_000,
+  maxWrites = 20,
+  maxTrackedUsers = 1000,
+}: {
+  windowMs?: number;
+  maxWrites?: number;
+  maxTrackedUsers?: number;
+} = {}) {
+  const windows = new Map<string, { count: number; resetAt: number }>();
+
+  return function allowWrite(userId: string, now = Date.now()): boolean {
+    const existing = windows.get(userId);
+    if (!existing || existing.resetAt <= now) {
+      if (existing) windows.delete(userId);
+      if (windows.size >= maxTrackedUsers) {
+        for (const [key, entry] of windows) {
+          if (entry.resetAt <= now) windows.delete(key);
+        }
+        if (windows.size >= maxTrackedUsers) {
+          const oldestKey = windows.keys().next().value;
+          if (oldestKey) windows.delete(oldestKey);
+        }
+      }
+      windows.set(userId, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (existing.count >= maxWrites) {
+      return false;
+    }
+    existing.count += 1;
+    return true;
+  };
+}
+
+/** Compare two sanitized StoredNavPrefs objects for deep equality (used to avoid redundant DB sync writes). */
+export function navPrefsEqual(a: StoredNavPrefs, b: StoredNavPrefs): boolean {
+  if (
+    a.collapsed !== b.collapsed ||
+    a.feedbackDone !== b.feedbackDone ||
+    a.hasCustomOpenGroups !== b.hasCustomOpenGroups ||
+    a.recent.length !== b.recent.length ||
+    a.pins.length !== b.pins.length ||
+    a.openGroups.length !== b.openGroups.length
+  ) {
+    return false;
+  }
+  return (
+    a.recent.every((v, i) => v === b.recent[i]) &&
+    a.pins.every((v, i) => v === b.pins[i]) &&
+    a.openGroups.every((v, i) => v === b.openGroups[i])
+  );
 }
 
 /**
@@ -297,41 +488,28 @@ export function readScopedNavPrefs(
   raw: string | null,
   viewerScope: string,
 ): { prefs: StoredNavPrefs; mismatch: boolean } {
-  if (!raw) return { prefs: { ...EMPTY_PREFS }, mismatch: false };
+  if (!raw) return { prefs: { ...EMPTY_NAV_PREFS }, mismatch: false };
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { prefs: { ...EMPTY_PREFS }, mismatch: true };
+      return { prefs: { ...EMPTY_NAV_PREFS }, mismatch: true };
     }
     if (parsed.scope !== viewerScope) {
-      return { prefs: { ...EMPTY_PREFS }, mismatch: true };
+      return { prefs: { ...EMPTY_NAV_PREFS }, mismatch: true };
     }
-    const recent = Array.isArray(parsed.recent)
-      ? parsed.recent.filter((v): v is string => typeof v === "string" && isSafeRelativeHref(v)).slice(0, 6)
-      : [];
-    const pins = Array.isArray(parsed.pins)
-      ? parsed.pins.filter((v): v is string => typeof v === "string" && isSafeRelativeHref(v)).slice(0, 4)
-      : [];
     return {
-      prefs: {
-        recent,
-        pins,
-        collapsed: parsed.collapsed === true,
-        feedbackDone: parsed.feedbackDone === true,
-      },
+      prefs: sanitizeNavPrefs(parsed),
       mismatch: false,
     };
   } catch {
-    return { prefs: { ...EMPTY_PREFS }, mismatch: true };
+    return { prefs: { ...EMPTY_NAV_PREFS }, mismatch: true };
   }
 }
 
 export function serializeScopedNavPrefs(viewerScope: string, prefs: StoredNavPrefs): string {
+  const clean = sanitizeNavPrefs(prefs);
   return JSON.stringify({
     scope: viewerScope,
-    recent: prefs.recent.filter(isSafeRelativeHref).slice(0, 6),
-    pins: prefs.pins.filter(isSafeRelativeHref).slice(0, 4),
-    collapsed: Boolean(prefs.collapsed),
-    feedbackDone: Boolean(prefs.feedbackDone),
+    ...clean,
   });
 }

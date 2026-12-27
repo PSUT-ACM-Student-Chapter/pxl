@@ -14,7 +14,7 @@ import { AccountMenu } from "@/components/nav/AccountMenu";
 import { ArenaNavShell } from "@/components/nav/ArenaNavShell";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { LoadingBar } from "@/components/nav/LoadingBar";
-import { isNavLayoutVariant, isNavMruVariant } from "@/lib/nav-quick-access";
+import { isNavLayoutVariant, isNavMruVariant, sanitizeNavPrefs } from "@/lib/nav-quick-access";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
 import { NotificationBell } from "@/components/nav/NotificationBell";
@@ -725,6 +725,8 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           <ArenaNavShell
             initialPathname={reqPathname}
             viewerScope={user?.id ?? "anon"}
+            isSignedIn={Boolean(user)}
+            initialPrefs={user?.navPrefs ? sanitizeNavPrefs(user.navPrefs) : null}
             layoutVariant={navLayoutVariant}
             mruVariant={navMruVariant}
             showFeedbackPrompt={showNavFeedback}

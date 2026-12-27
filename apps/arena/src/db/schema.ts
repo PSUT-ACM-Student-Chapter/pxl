@@ -32,6 +32,7 @@ import {
   type ParticipantAuditSummary,
 } from "../lib/ide-contest-rules";
 import type { IdeCloudFile, IdeCloudTemplate, IdeCloudTrashItem } from "../lib/ide-workspace";
+import type { StoredNavPrefs } from "../lib/nav-quick-access";
 import type { DiscordBotAndPetsDetails } from "../lib/wrapped-bot-parse";
 import type { CfYearSummary, ClubWrappedPayload, DiscordReplyPartner, PersonalWrappedPayload, WrappedEditionStatus } from "../lib/wrapped-types";
 
@@ -97,6 +98,8 @@ export const users = pgTable(
     catWardrobe: jsonb("cat_wardrobe").$type<Record<string, string>>().notNull().default({}),
     // Custom home-page block order and hidden blocks (null = follow the committee's global layout in kv).
     homeLayout: jsonb("home_layout").$type<{ order: string[]; hidden: string[] }>(),
+    // Per-user navigation preferences (favorites, recent pages, persisted open menu tabs, sidebar collapse).
+    navPrefs: jsonb("nav_prefs").$type<StoredNavPrefs>(),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
     badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
 

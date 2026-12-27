@@ -5,15 +5,23 @@ import { usePathname } from "next/navigation";
 import { Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { isStaffRoute, type NavGroup } from "@/lib/nav";
 import {
+  EMPTY_NAV_PREFS,
+  MAX_PINNED_FAVORITES,
   NAV_PREFS_STORAGE_KEY,
   buildAllowedNavMap,
-  computeHybridTopItems,
-  computeTopMruItems,
+  computeUnifiedQuickItems,
   isDoubleSidebarRoute,
+  isNavGroupKey,
+  navPrefsEqual,
   readScopedNavPrefs,
+  recordGroupActivity,
   recordNavVisit,
+  resolveEffectiveOpenGroups,
+  sanitizeNavPrefs,
   serializeScopedNavPrefs,
+  toggleOpenGroup,
   togglePinnedHref,
+  type NavGroupKey,
   type NavLayoutVariant,
   type NavMruVariant,
   type StoredNavPrefs,
@@ -25,15 +33,21 @@ import {
   trackNavAbandoned,
   trackNavClicked,
   trackNavFeedback,
+  trackNavGroupToggled,
   trackNavOpened,
+  trackNavStateSnapshot,
   type NavSurface,
 } from "./nav-analytics";
 
+const NAV_SNAPSHOT_SESSION_KEY = "pxl:nav:snap:v1";
+const NAV_SYNC_DEBOUNCE_MS = 800;
+const NAV_PASSIVE_SYNC_DEBOUNCE_MS = 6000;
+
 const RAIL_SHORT_LABEL: Record<string, string> = {
-  practice: "Prac",
+  practice: "Practice",
   learn: "Learn",
-  compete: "Comp",
-  community: "Comm",
+  compete: "Compete",
+  community: "Social",
   manage: "Staff",
 };
 
@@ -43,6 +57,9 @@ type ArenaNavShellProps = {
   initialPathname: string;
   /** Opaque viewer ID (`user.id` or `"anon"`) used to clear/isolate prefs on shared lab PCs. */
   viewerScope: string;
+  isSignedIn: boolean;
+  /** Server-loaded per-user nav prefs (`users.nav_prefs`) for zero-flicker cross-session persistence. */
+  initialPrefs?: StoredNavPrefs | null;
   layoutVariant: NavLayoutVariant;
   mruVariant: NavMruVariant;
   /** True when user is actively enrolled in a non-control nav experiment (shows quiet optional feedback strip). */
@@ -78,7 +95,7 @@ function SidebarNavEntry({
   pathname,
   pinned,
   canPin,
-  compact = false,
+  pinsFull,
   onSelect,
   onTogglePin,
 }: {
@@ -86,45 +103,39 @@ function SidebarNavEntry({
   pathname: string;
   pinned: boolean;
   canPin: boolean;
-  compact?: boolean;
+  pinsFull: boolean;
   onSelect: () => void;
   onTogglePin?: () => void;
 }) {
   const here = !item.external && !item.event && isCurrent(pathname, item.href, item.match);
-  const baseCls = `flex min-w-0 flex-1 items-start gap-2 rounded-[2px] border-l-[3px] px-2.5 ${
-    compact ? "py-1.5" : "py-2"
-  } text-left transition-colors ${FOCUS_RING} ${
+  const baseCls = `flex min-w-0 flex-1 items-center gap-2.5 rounded-[2px] border-l-[3px] px-2.5 py-2 text-left transition-colors pointer-coarse:min-h-10 ${FOCUS_RING} ${
     here
       ? "border-acm bg-navy font-semibold text-paper dark:bg-sky/50 dark:text-title"
-      : "border-transparent text-ink hover:border-line/35 hover:bg-surface"
+      : "border-transparent text-ink hover:border-line/30 hover:bg-surface"
   }`;
 
   const content = (
     <>
       {item.icon && (
-        <span aria-hidden="true" className="mt-0.5 w-4 shrink-0 text-center text-xs leading-none">
+        <span
+          aria-hidden="true"
+          className={`w-4 shrink-0 text-center text-xs leading-none ${here ? "opacity-100" : "opacity-75"}`}
+        >
           {item.icon}
         </span>
       )}
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5 font-sans text-xs font-semibold leading-snug">
-          <span className="truncate">{item.label}</span>
-          {item.badge ? (
-            <span className="shrink-0 border border-line bg-signal px-1 font-mono text-[10px] leading-tight text-white">
-              {item.badge}
-            </span>
-          ) : item.dot ? (
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 shrink-0 ${here ? "bg-phosphor" : "bg-signal"}`}
-            />
-          ) : null}
-        </span>
-        {!compact && item.hint && (
-          <span className={`mt-0.5 block line-clamp-1 font-sans text-[11px] ${here ? "text-paper/80 dark:text-title/80" : "text-ink/70"}`}>
-            {item.hint}
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 font-sans text-[13px] leading-snug">
+        <span className="truncate">{item.label}</span>
+        {item.badge ? (
+          <span className="shrink-0 border border-line bg-signal px-1.5 font-mono text-[10px] font-bold leading-tight text-white">
+            {item.badge}
           </span>
-        )}
+        ) : item.dot ? (
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${here ? "bg-phosphor" : "bg-signal"}`}
+          />
+        ) : null}
       </span>
     </>
   );
@@ -132,6 +143,7 @@ function SidebarNavEntry({
   const linkEl = item.event ? (
     <button
       type="button"
+      title={item.hint || undefined}
       onClick={() => {
         onSelect();
         document.dispatchEvent(new Event(item.event!));
@@ -141,14 +153,27 @@ function SidebarNavEntry({
       {content}
     </button>
   ) : item.external ? (
-    <a href={item.href} rel="noreferrer noopener" onClick={onSelect} className={baseCls}>
+    <a href={item.href} title={item.hint || undefined} rel="noreferrer noopener" onClick={onSelect} className={baseCls}>
       {content}
     </a>
   ) : (
-    <Link href={item.href} aria-current={here ? "page" : undefined} onClick={onSelect} className={baseCls}>
+    <Link
+      href={item.href}
+      title={item.hint || undefined}
+      aria-current={here ? "page" : undefined}
+      onClick={onSelect}
+      className={baseCls}
+    >
       {content}
     </Link>
   );
+
+  const pinDisabled = !pinned && pinsFull;
+  const pinLabel = pinned
+    ? `Remove ${item.label} from Favorites`
+    : pinDisabled
+      ? `Favorites full (${MAX_PINNED_FAVORITES}/${MAX_PINNED_FAVORITES}) — unpin one first`
+      : `Add ${item.label} to Favorites`;
 
   return (
     <div className="group/item flex items-center gap-0.5">
@@ -156,14 +181,17 @@ function SidebarNavEntry({
       {canPin && onTogglePin && (
         <button
           type="button"
-          onClick={onTogglePin}
+          onClick={pinDisabled ? undefined : onTogglePin}
+          aria-disabled={pinDisabled || undefined}
           aria-pressed={pinned}
-          aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
-          title={pinned ? "Unpin shortcut" : "Pin shortcut"}
-          className={`grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-[2px] text-xs transition-opacity pointer-coarse:min-h-10 pointer-coarse:min-w-10 ${FOCUS_RING} ${
+          aria-label={pinLabel}
+          title={pinLabel}
+          className={`grid h-7 w-7 shrink-0 place-items-center rounded-[2px] text-xs transition-opacity pointer-coarse:min-h-10 pointer-coarse:min-w-10 ${FOCUS_RING} ${
             pinned
-              ? "text-acm-dark opacity-100 dark:text-amber"
-              : "text-ink/55 opacity-45 hover:text-ink hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-75 group-hover/item:opacity-100"
+              ? "cursor-pointer text-acm-dark opacity-100 dark:text-amber"
+              : pinDisabled
+                ? "cursor-not-allowed text-ink/50 opacity-0 group-hover/item:opacity-65 focus-visible:opacity-75 pointer-coarse:opacity-55"
+                : "cursor-pointer text-ink/75 opacity-0 hover:text-ink group-hover/item:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
           }`}
         >
           {pinned ? "★" : "☆"}
@@ -176,7 +204,6 @@ function SidebarNavEntry({
 function NavGroupItemList({
   group,
   surface,
-  compact,
   pathname,
   allowedMap,
   pinnedHrefs,
@@ -186,7 +213,6 @@ function NavGroupItemList({
 }: {
   group: NavGroup;
   surface: NavSurface;
-  compact: boolean;
   pathname: string;
   allowedMap: ReadonlyMap<string, { href: string }>;
   pinnedHrefs: readonly string[];
@@ -194,8 +220,9 @@ function NavGroupItemList({
   onNavClick: (surface: NavSurface, targetPath: string, meta?: { group?: string; isPinned?: boolean; isRecent?: boolean }) => void;
   onTogglePin: (href: string) => void;
 }) {
+  const pinsFull = pinnedHrefs.length >= MAX_PINNED_FAVORITES;
   return (
-    <>
+    <div className="space-y-0.5">
       {group.items.map((item) => {
         const canPin = !item.external && !item.event && allowedMap.has(item.href);
         const isPinned = canPin && pinnedHrefs.includes(item.href);
@@ -206,7 +233,7 @@ function NavGroupItemList({
             pathname={pathname}
             pinned={isPinned}
             canPin={canPin}
-            compact={compact}
+            pinsFull={pinsFull}
             onSelect={() =>
               onNavClick(surface, item.href, {
                 group: group.label,
@@ -218,15 +245,19 @@ function NavGroupItemList({
           />
         );
       })}
-    </>
+    </div>
   );
 }
+
+type RecentVisibility = "always" | "below-lg" | "none";
 
 function NavQuickBlock({
   surface,
   pathname,
   pinnedItems,
   recentOnlyItems,
+  recentVisibility,
+  showEmptyHint = false,
   onNavClick,
   onTogglePin,
 }: {
@@ -234,50 +265,70 @@ function NavQuickBlock({
   pathname: string;
   pinnedItems: readonly { href: string; label: string; shortLabel: string; icon?: string; dot?: boolean; badge?: number; match?: NavItem["match"] }[];
   recentOnlyItems: readonly { href: string; shortLabel: string }[];
+  recentVisibility: RecentVisibility;
+  showEmptyHint?: boolean;
   onNavClick: (surface: NavSurface, targetPath: string, meta?: { group?: string; isPinned?: boolean; isRecent?: boolean }) => void;
   onTogglePin: (href: string) => void;
 }) {
-  if (pinnedItems.length === 0 && recentOnlyItems.length === 0) return null;
+  const showFavorites = pinnedItems.length > 0 || showEmptyHint;
+  const showRecentList = recentVisibility !== "none" && recentOnlyItems.length > 0;
+  if (!showFavorites && !showRecentList) return null;
+  const pinsFull = pinnedItems.length >= MAX_PINNED_FAVORITES;
+  const onlyRecentBelowLg = !showFavorites && recentVisibility === "below-lg";
+
   return (
-    <div className="space-y-2 border-b border-line-soft pb-3">
-      {pinnedItems.length > 0 && (
-        <div className="space-y-0.5">
-          <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/65">
-            ★ Pinned ({pinnedItems.length}/4)
-          </p>
-          {pinnedItems.map((it) => (
-            <SidebarNavEntry
-              key={`pin-${it.href}`}
-              item={{
-                href: it.href,
-                label: it.label,
-                icon: it.icon,
-                dot: it.dot,
-                badge: it.badge,
-                match: it.match,
-              }}
-              pathname={pathname}
-              pinned
-              canPin
-              compact
-              onSelect={() => onNavClick(surface, it.href, { group: "pinned", isPinned: true })}
-              onTogglePin={() => onTogglePin(it.href)}
-            />
-          ))}
+    <div className={`space-y-3 border-b border-line-soft pb-3.5 ${onlyRecentBelowLg ? "lg:hidden" : ""}`}>
+      {showFavorites && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between px-2.5">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-ink/70">
+              Favorites
+            </span>
+            <span className="font-mono text-[11px] text-ink/70">
+              {pinnedItems.length}/{MAX_PINNED_FAVORITES}
+            </span>
+          </div>
+          {pinnedItems.length > 0 ? (
+            <div className="space-y-0.5">
+              {pinnedItems.map((it) => (
+                <SidebarNavEntry
+                  key={`pin-${it.href}`}
+                  item={{
+                    href: it.href,
+                    label: it.label,
+                    icon: it.icon,
+                    dot: it.dot,
+                    badge: it.badge,
+                    match: it.match,
+                  }}
+                  pathname={pathname}
+                  pinned
+                  canPin
+                  pinsFull={pinsFull}
+                  onSelect={() => onNavClick(surface, it.href, { group: "pinned", isPinned: true })}
+                  onTogglePin={() => onTogglePin(it.href)}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="px-2.5 text-xs text-ink/75">
+              Select <strong>☆</strong> next to any page to pin up to {MAX_PINNED_FAVORITES} favorites.
+            </p>
+          )}
         </div>
       )}
-      {recentOnlyItems.length > 0 && (
-        <div className="space-y-1">
-          <p className="px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/65">↺ Recent</p>
-          <div className="flex flex-wrap gap-1 px-1.5">
+      {showRecentList && (
+        <div className={`space-y-1.5 ${recentVisibility === "below-lg" ? "lg:hidden" : ""}`}>
+          <p className="px-2.5 font-mono text-[11px] font-bold uppercase tracking-wider text-ink/70">Recent</p>
+          <div className="flex flex-wrap gap-1.5 px-2">
             {recentOnlyItems.map((it) => (
               <Link
                 key={`rec-${it.href}`}
                 href={it.href}
                 onClick={() => onNavClick(surface, it.href, { group: "recent", isRecent: true })}
-                className={`inline-flex min-h-8 items-center gap-1 rounded-[2px] border border-line-soft bg-surface px-2 py-0.5 font-mono text-xs text-ink hover:border-control pointer-coarse:min-h-10 ${FOCUS_RING}`}
+                className={`inline-flex min-h-8 items-center rounded-[2px] border border-line-soft bg-surface px-2.5 py-0.5 font-mono text-xs text-ink hover:border-control pointer-coarse:min-h-10 ${FOCUS_RING}`}
               >
-                <span>{it.shortLabel}</span>
+                {it.shortLabel}
               </Link>
             ))}
           </div>
@@ -289,74 +340,109 @@ function NavQuickBlock({
 
 function NavGroupedMenu({
   surface,
-  compact,
   pathname,
   allSections,
+  openGroups,
   allowedMap,
   pinnedHrefs,
   recentHrefs,
   pinnedItems,
   recentOnlyItems,
-  showTour,
+  recentVisibility,
+  icpcIsStaff,
   feedbackFooter,
   onNavClick,
   onTogglePin,
+  onToggleGroup,
 }: {
   surface: NavSurface;
-  compact: boolean;
   pathname: string;
   allSections: readonly { group: NavGroup; staffMode: "exclude" | "only" }[];
+  openGroups: readonly NavGroupKey[];
   allowedMap: ReadonlyMap<string, { href: string }>;
   pinnedHrefs: readonly string[];
   recentHrefs: readonly string[];
   pinnedItems: readonly { href: string; label: string; shortLabel: string; icon?: string; dot?: boolean; badge?: number; match?: NavItem["match"] }[];
   recentOnlyItems: readonly { href: string; shortLabel: string }[];
-  showTour: boolean;
+  recentVisibility: RecentVisibility;
+  icpcIsStaff: boolean;
   feedbackFooter: ReactNode;
   onNavClick: (surface: NavSurface, targetPath: string, meta?: { group?: string; isPinned?: boolean; isRecent?: boolean }) => void;
   onTogglePin: (href: string) => void;
+  onToggleGroup: (group: NavGroupKey, surface: NavSurface) => void;
 }) {
+  const openSet = useMemo(() => new Set<string>(openGroups), [openGroups]);
+  const panelPrefix = useId();
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <NavQuickBlock
         surface={surface}
         pathname={pathname}
         pinnedItems={pinnedItems}
         recentOnlyItems={recentOnlyItems}
+        recentVisibility={recentVisibility}
         onNavClick={onNavClick}
         onTogglePin={onTogglePin}
       />
-      {allSections.map(({ group }) => (
-        <div key={group.label} data-tour={`nav-${group.label}`} className="space-y-0.5">
-          <p className="flex items-center gap-1.5 px-2 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/65">
-            <span aria-hidden="true">{group.icon}</span>
-            <span>{group.label}</span>
-          </p>
-          <NavGroupItemList
-            group={group}
-            surface={surface}
-            compact={compact}
-            pathname={pathname}
-            allowedMap={allowedMap}
-            pinnedHrefs={pinnedHrefs}
-            recentHrefs={recentHrefs}
-            onNavClick={onNavClick}
-            onTogglePin={onTogglePin}
-          />
-        </div>
-      ))}
-      {showTour && (
-        <div className="border-t border-line-soft pt-2">
-          <SidebarNavEntry
-            item={{ href: "#tour", label: "Tour with PXL", icon: "🗺", event: "pxl:tour" }}
-            pathname={pathname}
-            pinned={false}
-            canPin={false}
-            compact
-            onSelect={() => onNavClick(surface, "#tour", { group: "utility" })}
-          />
-        </div>
-      )}
+      <div className="space-y-2.5">
+        {allSections.map(({ group, staffMode }) => {
+          const groupKey = isNavGroupKey(group.label) ? group.label : null;
+          const isOpen = groupKey ? openSet.has(groupKey) : true;
+          const isActiveGroup = groupIsCurrent(group, pathname, staffMode, icpcIsStaff);
+          const hasAlert = group.items.some((i) => i.dot || i.badge);
+          const regionId = `${panelPrefix}-${group.label}`;
+          const headingText = group.label.charAt(0).toUpperCase() + group.label.slice(1);
+
+          return (
+            <div key={group.label} data-tour={`nav-${group.label}`} className="space-y-1">
+              {groupKey ? (
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-controls={isOpen ? regionId : undefined}
+                  onClick={() => onToggleGroup(groupKey, surface)}
+                  className={`flex w-full cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-1.5 text-left transition-colors hover:bg-surface pointer-coarse:min-h-10 ${FOCUS_RING}`}
+                >
+                  <span
+                    className={`flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-wider ${
+                      isActiveGroup ? "text-title" : "text-ink/70"
+                    }`}
+                  >
+                    <span>{headingText}</span>
+                    {!isOpen && hasAlert && (
+                      <span className="h-2 w-2 rounded-full bg-signal">
+                        <span className="sr-only"> (updates)</span>
+                      </span>
+                    )}
+                  </span>
+                  <span aria-hidden="true" className="font-mono text-xs text-ink/70">
+                    {isOpen ? "−" : "+"}
+                  </span>
+                </button>
+              ) : (
+                <p className="px-2.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-ink/70">
+                  {headingText}
+                </p>
+              )}
+              {isOpen && (
+                <div id={regionId}>
+                  <NavGroupItemList
+                    group={group}
+                    surface={surface}
+                    pathname={pathname}
+                    allowedMap={allowedMap}
+                    pinnedHrefs={pinnedHrefs}
+                    recentHrefs={recentHrefs}
+                    onNavClick={onNavClick}
+                    onTogglePin={onTogglePin}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
       {feedbackFooter}
     </div>
   );
@@ -430,6 +516,8 @@ function CollapsedSidebarIcons({
 export function ArenaNavShell({
   initialPathname,
   viewerScope,
+  isSignedIn,
+  initialPrefs,
   layoutVariant,
   mruVariant,
   showFeedbackPrompt,
@@ -462,18 +550,57 @@ export function ArenaNavShell({
     ],
     [groups, staff],
   );
+  const availableGroups = useMemo<NavGroupKey[]>(
+    () => allSections.map((s) => s.group.label).filter(isNavGroupKey),
+    [allSections],
+  );
 
-  // Client-side browser-local prefs (stored under one fixed key, cleared on account switch/logout).
-  const [recentHrefs, setRecentHrefs] = useState<string[]>([]);
-  const [pinnedHrefs, setPinnedHrefs] = useState<string[]>([]);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const activeRouteGroup = useMemo<NavGroupKey | null>(() => {
+    for (const { group, staffMode } of allSections) {
+      if (isNavGroupKey(group.label) && groupIsCurrent(group, pathname, staffMode, icpcIsStaff)) {
+        return group.label;
+      }
+    }
+    return null;
+  }, [allSections, pathname, icpcIsStaff]);
+
+  const serverPrefs = useMemo(
+    () => (initialPrefs ? sanitizeNavPrefs(initialPrefs) : null),
+    [initialPrefs],
+  );
+  const serverPrefsKey = useMemo(
+    () => (serverPrefs ? JSON.stringify(serverPrefs) : null),
+    [serverPrefs],
+  );
+  const seedPrefs = serverPrefs ?? EMPTY_NAV_PREFS;
+
+  // Server-hydrated per-user prefs (zero SSR flicker for signed-in users; localStorage fallback for guests).
+  const [recentHrefs, setRecentHrefs] = useState<string[]>(() => seedPrefs.recent);
+  const [pinnedHrefs, setPinnedHrefs] = useState<string[]>(() => seedPrefs.pins);
+  const [openGroups, setOpenGroups] = useState<NavGroupKey[]>(() =>
+    resolveEffectiveOpenGroups({ prefs: seedPrefs, activeGroup: activeRouteGroup, availableGroups }),
+  );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => seedPrefs.collapsed);
   const [forceExpandDouble, setForceExpandDouble] = useState(false);
   const [railOpenGroup, setRailOpenGroup] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [feedbackDone, setFeedbackDone] = useState(true);
+  const [feedbackDone, setFeedbackDone] = useState<boolean>(() =>
+    serverPrefs ? serverPrefs.feedbackDone : !isSignedIn,
+  );
   const [headerHeight, setHeaderHeight] = useState(59);
 
-  const prefsRef = useRef<StoredNavPrefs>({ recent: [], pins: [], collapsed: false, feedbackDone: true });
+  const prefsRef = useRef<StoredNavPrefs>(seedPrefs);
+  const lastSyncedPrefsRef = useRef<StoredNavPrefs | null>(serverPrefs);
+  const hydratedScopeRef = useRef<string | null>(null);
+  const hydratedServerKeyRef = useRef<string | null>(serverPrefsKey);
+  const syncSeqRef = useRef(0);
+  const inFlightSyncCountRef = useRef(0);
+  const syncTimerRef = useRef<number | null>(null);
+  const pendingSyncRef = useRef<StoredNavPrefs | null>(null);
+  const activeRouteGroupRef = useRef<NavGroupKey | null>(activeRouteGroup);
+  const availableGroupsRef = useRef<NavGroupKey[]>(availableGroups);
+  const lastActivityKeyRef = useRef<string | null>(null);
+  const didMountActivityRef = useRef(false);
   const prevPathnameRef = useRef(pathname);
   const menuOpenedAtRef = useRef<number | null>(null);
   const menuSurfaceRef = useRef<NavSurface | null>(null);
@@ -486,17 +613,95 @@ export function ArenaNavShell({
 
   const isDoublePage = isDoubleSidebarRoute(pathname);
 
+  useEffect(() => {
+    activeRouteGroupRef.current = activeRouteGroup;
+    availableGroupsRef.current = availableGroups;
+  }, [activeRouteGroup, availableGroups]);
+
+  const flushPrefsToServer = useCallback(
+    (prefs: StoredNavPrefs) => {
+      if (!isSignedIn) return;
+      const clean = sanitizeNavPrefs(prefs);
+      if (lastSyncedPrefsRef.current && navPrefsEqual(lastSyncedPrefsRef.current, clean)) {
+        pendingSyncRef.current = null;
+        return;
+      }
+      const seq = ++syncSeqRef.current;
+      pendingSyncRef.current = null;
+      inFlightSyncCountRef.current += 1;
+      void fetch("/api/nav-prefs", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(clean),
+        keepalive: true,
+      })
+        .then((res) => {
+          if (res.ok && syncSeqRef.current === seq) {
+            lastSyncedPrefsRef.current = clean;
+          }
+        })
+        .catch(() => {
+          // Keep localStorage copy; lastSyncedPrefsRef stays stale so next interaction retries.
+        })
+        .finally(() => {
+          inFlightSyncCountRef.current = Math.max(0, inFlightSyncCountRef.current - 1);
+        });
+    },
+    [isSignedIn],
+  );
+
   const persistPrefs = useCallback(
-    (next: StoredNavPrefs) => {
+    (rawNext: StoredNavPrefs, { debounceMs = NAV_SYNC_DEBOUNCE_MS }: { debounceMs?: number } = {}) => {
+      const next = sanitizeNavPrefs(rawNext);
       prefsRef.current = next;
       try {
         window.localStorage.setItem(NAV_PREFS_STORAGE_KEY, serializeScopedNavPrefs(viewerScope, next));
       } catch {
         // Ignore restricted storage errors.
       }
+      if (!isSignedIn) return;
+      if (lastSyncedPrefsRef.current && navPrefsEqual(lastSyncedPrefsRef.current, next)) {
+        pendingSyncRef.current = null;
+        return;
+      }
+      pendingSyncRef.current = next;
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        if (pendingSyncRef.current) {
+          flushPrefsToServer(pendingSyncRef.current);
+        }
+      }, debounceMs);
     },
-    [viewerScope],
+    [viewerScope, isSignedIn, flushPrefsToServer],
   );
+
+  // Flush queued nav-prefs ONLY on pagehide (tab close/navigation); cancel without flushing on account switch/logout.
+  useEffect(() => {
+    if (!isSignedIn) return;
+    const onPageHide = () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      if (pendingSyncRef.current) {
+        flushPrefsToServer(pendingSyncRef.current);
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      // Cancel pending timer on scope/auth change so User A's prefs are never written into User B's row.
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      pendingSyncRef.current = null;
+      syncSeqRef.current += 1;
+    };
+  }, [viewerScope, isSignedIn, flushPrefsToServer]);
 
   // Measure `<header>` height ONLY for layouts that mount a sticky/fixed left rail or sidebar.
   useEffect(() => {
@@ -519,27 +724,68 @@ export function ArenaNavShell({
     };
   }, [chromeless, activeLayout, dev]);
 
-  // Hydrate or clear single-key scoped nav prefs on mount / viewerScope change (shared lab PC hygiene).
+  // Hydrate or reconcile scoped nav prefs ONLY on mount / viewerScope / auth / genuinely new serverPrefs changes.
+  // Never depends on route/pathname so soft `<Link>` navigations never wipe client edits back to initial SSR props.
   useEffect(() => {
+    const scopeKey = `${viewerScope}:${isSignedIn ? "1" : "0"}`;
+    const isScopeChange = hydratedScopeRef.current !== scopeKey;
+    const isServerUpdate = hydratedServerKeyRef.current !== serverPrefsKey;
+    if (
+      !isScopeChange &&
+      (!isServerUpdate || pendingSyncRef.current !== null || inFlightSyncCountRef.current > 0)
+    ) {
+      return;
+    }
+    hydratedScopeRef.current = scopeKey;
+    hydratedServerKeyRef.current = serverPrefsKey;
+
     const timer = window.setTimeout(() => {
       try {
         const raw = window.localStorage.getItem(NAV_PREFS_STORAGE_KEY);
-        const { prefs, mismatch } = readScopedNavPrefs(raw, viewerScope);
+        const { prefs: localPrefs, mismatch } = readScopedNavPrefs(raw, viewerScope);
         if (mismatch) {
           window.localStorage.removeItem(NAV_PREFS_STORAGE_KEY);
+          try {
+            window.sessionStorage.removeItem(NAV_SNAPSHOT_SESSION_KEY);
+          } catch {
+            // Ignore restricted sessionStorage environments.
+          }
         }
-        prefsRef.current = prefs;
+
+        const parsedServer = serverPrefsKey ? sanitizeNavPrefs(JSON.parse(serverPrefsKey)) : null;
+        let effective = localPrefs;
+        if (isSignedIn && parsedServer) {
+          effective = parsedServer;
+          lastSyncedPrefsRef.current = parsedServer;
+          window.localStorage.setItem(NAV_PREFS_STORAGE_KEY, serializeScopedNavPrefs(viewerScope, parsedServer));
+        } else if (isSignedIn && !parsedServer && !mismatch && raw && usesNavPrefs) {
+          // One-time seamless migration of pre-existing browser-local prefs into `users.nav_prefs`.
+          effective = localPrefs;
+          lastSyncedPrefsRef.current = null;
+          persistPrefs(localPrefs);
+        } else if (!isSignedIn) {
+          lastSyncedPrefsRef.current = null;
+        }
+
+        prefsRef.current = effective;
         if (!usesNavPrefs) return;
-        setRecentHrefs(prefs.recent);
-        setPinnedHrefs(prefs.pins);
-        setSidebarCollapsed(prefs.collapsed);
-        setFeedbackDone(prefs.feedbackDone);
+        setRecentHrefs(effective.recent);
+        setPinnedHrefs(effective.pins);
+        setOpenGroups(
+          resolveEffectiveOpenGroups({
+            prefs: effective,
+            activeGroup: activeRouteGroupRef.current,
+            availableGroups: availableGroupsRef.current,
+          }),
+        );
+        setSidebarCollapsed(effective.collapsed);
+        setFeedbackDone(effective.feedbackDone);
       } catch {
         // Ignore restricted storage environments.
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [viewerScope, usesNavPrefs]);
+  }, [viewerScope, isSignedIn, serverPrefsKey, usesNavPrefs, persistPrefs]);
 
   // Dedicated pathname-only effect: closes transient overlays ONLY on real route navigation (never on RSC refreshes).
   useEffect(() => {
@@ -556,20 +802,108 @@ export function ArenaNavShell({
     return () => window.clearTimeout(timer);
   }, [pathname]);
 
-  // Record visited route into browser-local recents ONLY when non-control / MRU is active.
+  // Activity-driven persistence: runs ONLY on genuine route/layout/scope changes (never on same-route RSC refreshes)
+  // so collapsing the active section stays collapsed until the user navigates to another route or re-opens it.
   useEffect(() => {
     if (!usesNavPrefs || chromeless || isContestLockedForUser) return;
+    const activityKey = `${viewerScope}:${activeLayout}:${pathname}`;
+    if (lastActivityKeyRef.current === activityKey) return;
+    lastActivityKeyRef.current = activityKey;
+
+    const isInitialMount = !didMountActivityRef.current;
+    didMountActivityRef.current = true;
     const timer = window.setTimeout(() => {
-      const prev = prefsRef.current.recent;
-      const nextRecent = recordNavVisit(prev, pathname, allowedMap, 6);
-      if (nextRecent.length !== prev.length || nextRecent.some((v, i) => v !== prev[i])) {
-        const nextPrefs = { ...prefsRef.current, recent: nextRecent };
-        setRecentHrefs(nextRecent);
-        persistPrefs(nextPrefs);
+      const current = prefsRef.current;
+      const nextRecent = recordNavVisit(current.recent, pathname, allowedMap, 6);
+      const recentChanged =
+        nextRecent.length !== current.recent.length || nextRecent.some((v, i) => v !== current.recent[i]);
+
+      // Only persist accordion `openGroups` for layouts that render collapsible groups (not `rail`, where flyouts can't be untoggled).
+      const persistGroups = activeLayout !== "rail";
+      const seedOpen = current.hasCustomOpenGroups ? current.openGroups : [];
+      const activity = persistGroups
+        ? recordGroupActivity(seedOpen, activeRouteGroup, availableGroups)
+        : { openGroups: current.openGroups, changed: false };
+      const groupChanged =
+        persistGroups &&
+        (activity.changed ||
+          (!current.hasCustomOpenGroups && activeRouteGroup !== null && availableGroups.includes(activeRouteGroup)));
+
+      if (recentChanged || groupChanged) {
+        const nextOpenGroups = groupChanged ? activity.openGroups : current.openGroups;
+        const nextPrefs: StoredNavPrefs = {
+          ...current,
+          recent: nextRecent,
+          openGroups: groupChanged ? nextOpenGroups : current.openGroups,
+          hasCustomOpenGroups: current.hasCustomOpenGroups || groupChanged,
+        };
+        if (recentChanged) setRecentHrefs(nextRecent);
+        if (groupChanged) {
+          setOpenGroups(nextOpenGroups);
+          if (!isInitialMount && activeRouteGroup && activity.changed) {
+            trackNavGroupToggled({
+              layoutVariant: activeLayout,
+              mruVariant: activeMru,
+              surface: activeLayout === "sidebar" ? "sidebar" : "drawer",
+              group: activeRouteGroup,
+              open: true,
+              openGroups: nextOpenGroups,
+              trigger: "activity",
+            });
+          }
+        }
+        // Longer debounce for passive MRU-only route visits to avoid write churn on `users` during busy rounds.
+        persistPrefs(nextPrefs, {
+          debounceMs: groupChanged ? NAV_SYNC_DEBOUNCE_MS : NAV_PASSIVE_SYNC_DEBOUNCE_MS,
+        });
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [pathname, allowedMap, usesNavPrefs, chromeless, isContestLockedForUser, persistPrefs]);
+  }, [
+    viewerScope,
+    pathname,
+    allowedMap,
+    availableGroups,
+    activeRouteGroup,
+    activeLayout,
+    activeMru,
+    usesNavPrefs,
+    chromeless,
+    isContestLockedForUser,
+    persistPrefs,
+  ]);
+
+  // Emit one lightweight open-tab state snapshot per browser session so PostHog shows which tabs are usually open.
+  useEffect(() => {
+    if (!usesNavPrefs || chromeless || isContestLockedForUser) return;
+    const timer = window.setTimeout(() => {
+      const sessionStamp = `${viewerScope}:${activeLayout}:${activeMru}`;
+      try {
+        if (window.sessionStorage.getItem(NAV_SNAPSHOT_SESSION_KEY) === sessionStamp) {
+          return;
+        }
+        window.sessionStorage.setItem(NAV_SNAPSHOT_SESSION_KEY, sessionStamp);
+      } catch {
+        // If sessionStorage is unavailable, skip duplicate-prone snapshot.
+        return;
+      }
+      const current = prefsRef.current;
+      const effectiveOpen = resolveEffectiveOpenGroups({
+        prefs: current,
+        activeGroup: activeRouteGroup,
+        availableGroups,
+      });
+      trackNavStateSnapshot({
+        layoutVariant: activeLayout,
+        mruVariant: activeMru,
+        openGroups: effectiveOpen,
+        sidebarCollapsed: current.collapsed,
+        pinnedCount: current.pins.length,
+        recentCount: current.recent.length,
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [viewerScope, activeLayout, activeMru, activeRouteGroup, availableGroups, usesNavPrefs, chromeless, isContestLockedForUser]);
 
   // Sync native modal `<dialog>` for the slide-over drawer (automatic focus trap, scroll lock, Escape).
   useEffect(() => {
@@ -725,11 +1059,39 @@ export function ArenaNavShell({
 
   const handlePinToggle = useCallback(
     (href: string) => {
-      const nextPins = togglePinnedHref(prefsRef.current.pins, href, allowedMap, 4);
+      const nextPins = togglePinnedHref(prefsRef.current.pins, href, allowedMap, MAX_PINNED_FAVORITES);
       setPinnedHrefs(nextPins);
       persistPrefs({ ...prefsRef.current, pins: nextPins });
     },
     [allowedMap, persistPrefs],
+  );
+
+  const handleToggleGroup = useCallback(
+    (group: NavGroupKey, surface: NavSurface) => {
+      const current = prefsRef.current;
+      const baseOpen = resolveEffectiveOpenGroups({
+        prefs: current,
+        activeGroup: activeRouteGroup,
+        availableGroups,
+      });
+      const { openGroups: nextOpen, open } = toggleOpenGroup(baseOpen, group, availableGroups);
+      setOpenGroups(nextOpen);
+      persistPrefs({
+        ...current,
+        openGroups: nextOpen,
+        hasCustomOpenGroups: true,
+      });
+      trackNavGroupToggled({
+        layoutVariant: activeLayout,
+        mruVariant: activeMru,
+        surface,
+        group,
+        open,
+        openGroups: nextOpen,
+        trigger: "toggle",
+      });
+    },
+    [activeRouteGroup, availableGroups, activeLayout, activeMru, persistPrefs],
   );
 
   const handleNavClick = useCallback(
@@ -768,27 +1130,24 @@ export function ArenaNavShell({
     return <>{children}</>;
   }
 
-  const pinnedItems = pinnedHrefs.map((h) => allowedMap.get(h)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const pinnedItems = pinnedHrefs
+    .slice(0, MAX_PINNED_FAVORITES)
+    .map((h) => allowedMap.get(h))
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
   const recentOnlyItems = recentHrefs
     .filter((h) => !pinnedHrefs.includes(h))
     .map((h) => allowedMap.get(h))
     .filter((x): x is NonNullable<typeof x> => Boolean(x))
     .slice(0, 3);
 
+  // Unified 3-slot top bar: up to 3 ★ Favorites take priority, ↺ Recent auto-fills any remaining slots.
   const topStripItems =
-    activeMru === "mru_3"
-      ? computeTopMruItems({ recentHrefs, allowedMap, hasLiveContest, maxItems: 3 }).map((i) => ({
+    activeMru === "mru_3" || activeLayout === "hybrid"
+      ? computeUnifiedQuickItems({ pinnedHrefs, recentHrefs, allowedMap, hasLiveContest, maxItems: 3 }).map((i) => ({
           ...i,
-          surface: "top_mru" as const,
-          isPinned: pinnedHrefs.includes(i.href),
+          surface: activeMru === "mru_3" ? ("top_mru" as const) : ("hybrid_strip" as const),
         }))
-      : activeLayout === "hybrid"
-        ? computeHybridTopItems({ pinnedHrefs, allowedMap, hasLiveContest, maxItems: 3 }).map((i) => ({
-            ...i,
-            surface: "hybrid_strip" as const,
-            isRecent: recentHrefs.includes(i.href),
-          }))
-        : [];
+      : [];
 
   // Double-sidebar pages always start collapsed independently of saved normal-page collapse state so users can expand cleanly.
   const effectiveSidebarCollapsed = isDoublePage ? !forceExpandDouble : sidebarCollapsed;
@@ -801,7 +1160,7 @@ export function ArenaNavShell({
   };
 
   const feedbackFooter = showFeedbackStrip ? (
-    <div className="mt-3 border-t border-line-soft pt-2.5 text-xs text-ink/75">
+    <div className="mt-4 border-t border-line-soft pt-3 text-xs text-ink/75">
       <div className="flex items-center justify-between gap-1">
         <span className="font-mono font-semibold text-title">New menu test</span>
         <button
@@ -837,8 +1196,6 @@ export function ArenaNavShell({
       ? allSections.find((s) => s.group.label === railOpenGroup)?.group ?? null
       : null;
 
-  const showTourEntry = !contestLockdown && !isContestLockedForUser;
-
   const brandLink = (
     <Link
       href={isContestLockedForUser ? "/icpc" : "/"}
@@ -870,7 +1227,7 @@ export function ArenaNavShell({
     <button
       ref={hamburgerRef}
       type="button"
-      data-tour={activeLayout === "drawer" ? "nav" : "menu"}
+      data-tour={activeLayout === "drawer" || activeLayout === "hybrid" ? "nav" : "menu"}
       aria-label={
         activeLayout === "sidebar"
           ? effectiveSidebarCollapsed
@@ -898,12 +1255,9 @@ export function ArenaNavShell({
   const topQuickNav =
     topStripItems.length > 0 ? (
       <nav
-        aria-label={activeMru === "mru_3" ? "Recent Arena pages" : "Quick Arena shortcuts"}
+        aria-label="Quick Arena shortcuts (favorites and recent)"
         className="hidden min-w-0 items-center gap-1.5 overflow-hidden border-l border-paper/20 pl-3 font-mono text-xs lg:flex"
       >
-        {activeMru === "mru_3" && (
-          <span className="hidden shrink-0 text-[11px] text-paper/70 2xl:inline">Recent:</span>
-        )}
         {topStripItems.map((it, idx) => {
           const here = isCurrent(pathname, it.href, it.match);
           const showDot = Boolean(it.dot && !it.badge && !it.shortLabel.startsWith("●"));
@@ -912,6 +1266,7 @@ export function ArenaNavShell({
               key={`top-${it.href}`}
               href={it.href}
               aria-current={here ? "page" : undefined}
+              title={it.isPinned ? `${it.label} (Favorite)` : it.isRecent ? `${it.label} (Recent)` : it.label}
               onClick={() =>
                 handleNavClick(it.surface, it.href, {
                   group: it.group,
@@ -923,10 +1278,19 @@ export function ArenaNavShell({
                 idx === 2 ? "hidden xl:inline-flex" : ""
               } ${FOCUS_RING} ${
                 here
-                  ? "border-phosphor bg-acm font-semibold text-white"
+                  ? "border-phosphor bg-paper font-semibold text-navy dark:bg-sky dark:text-title"
                   : "border-paper/25 bg-paper/10 text-paper hover:border-paper/60 hover:bg-paper/20"
               }`}
             >
+              {it.isPinned ? (
+                <span aria-hidden="true" className={here ? "text-acm-dark dark:text-amber" : "text-amber"}>
+                  ★
+                </span>
+              ) : it.isRecent ? (
+                <span aria-hidden="true" className="opacity-70">
+                  ↺
+                </span>
+              ) : null}
               <span className="max-w-28 truncate">{it.shortLabel}</span>
               {it.badge ? (
                 <span className="bg-signal px-1 text-[10px] font-bold leading-tight text-white">
@@ -954,19 +1318,11 @@ export function ArenaNavShell({
             activeLayout === "rail" || activeLayout === "sidebar" ? "max-w-none" : "max-w-7xl lg:gap-x-4 xl:gap-x-6"
           }`}
         >
-          {activeLayout === "hybrid" ? (
-            <div data-tour="nav" className="flex min-w-0 items-center gap-x-3">
-              {hamburgerButton}
-              {brandLink}
-              {topQuickNav}
-            </div>
-          ) : (
-            <>
-              {hamburgerButton}
-              {brandLink}
+          {hamburgerButton}
+          {brandLink}
 
-              {/* CONTROL LAYOUT: original top dropdown menus */}
-              {activeLayout === "control" && (
+          {/* CONTROL LAYOUT: original top dropdown menus */}
+          {activeLayout === "control" && (
                 <>
                   <nav aria-label="Site" className="hidden font-term text-xl md:block lg:hidden">
                     <Dropdown
@@ -1023,9 +1379,7 @@ export function ArenaNavShell({
                 </>
               )}
 
-              {topQuickNav}
-            </>
-          )}
+          {topQuickNav}
 
           {/* Right utility controls (Search, Theme, Bell, Account) */}
           <div className="ml-auto flex shrink-0 items-center gap-2.5 font-term text-xl sm:gap-3">
@@ -1047,16 +1401,16 @@ export function ArenaNavShell({
             <aside
               aria-label="Arena navigation rail"
               data-tour="nav"
-              className="print:hidden hidden w-14 shrink-0 border-r-2 border-line bg-console text-paper md:block"
+              className="print:hidden hidden w-16 shrink-0 border-r-2 border-line bg-console text-paper md:block"
             >
-              <nav style={stickyRailStyle} className="sticky flex flex-col items-stretch overflow-y-auto py-1">
+              <nav style={stickyRailStyle} className="sticky flex flex-col items-stretch gap-0.5 overflow-y-auto py-1.5">
                 <Link
                   href="/"
                   aria-label="Home"
                   title="Home"
                   aria-current={pathname === "/" ? "page" : undefined}
                   onClick={() => handleNavClick("rail", "/", { group: "home" })}
-                  className={`flex flex-col items-center gap-0.5 border-l-[3px] px-1 py-2.5 font-mono text-[10px] transition-colors ${FOCUS_RING} ${
+                  className={`flex flex-col items-center gap-1 border-l-[3px] px-1 py-2.5 font-mono text-[10px] transition-colors ${FOCUS_RING} ${
                     pathname === "/"
                       ? "border-acm bg-paper/15 font-bold text-phosphor"
                       : "border-transparent text-paper/80 hover:bg-paper/10 hover:text-paper"
@@ -1070,8 +1424,8 @@ export function ArenaNavShell({
 
                 <button
                   type="button"
-                  aria-label="Quick access (pinned and recent)"
-                  title="Quick access"
+                  aria-label="Favorites and recent shortcuts"
+                  title="Favorites"
                   aria-expanded={railOpenGroup === "quick"}
                   aria-controls={railOpenGroup === "quick" ? railFlyoutId : undefined}
                   onClick={(e) => {
@@ -1083,7 +1437,7 @@ export function ArenaNavShell({
                       recordMenuOpen("rail", "quick");
                     }
                   }}
-                  className={`flex cursor-pointer flex-col items-center gap-0.5 border-l-[3px] px-1 py-2.5 font-mono text-[10px] transition-colors ${FOCUS_RING} ${
+                  className={`flex cursor-pointer flex-col items-center gap-1 border-l-[3px] px-1 py-2.5 font-mono text-[10px] transition-colors ${FOCUS_RING} ${
                     railOpenGroup === "quick"
                       ? "border-acm bg-panel font-bold text-title"
                       : "border-transparent text-paper/80 hover:bg-paper/10 hover:text-paper"
@@ -1092,7 +1446,7 @@ export function ArenaNavShell({
                   <span aria-hidden="true" className="text-sm leading-none">
                     ★
                   </span>
-                  <span>Quick</span>
+                  <span>Favs</span>
                 </button>
 
                 {allSections.map(({ group, staffMode }) => {
@@ -1119,7 +1473,7 @@ export function ArenaNavShell({
                           recordMenuOpen("rail", group.label);
                         }
                       }}
-                      className={`relative flex cursor-pointer flex-col items-center gap-0.5 border-l-[3px] px-1 py-2.5 font-mono text-[10px] transition-colors ${FOCUS_RING} ${
+                      className={`relative flex cursor-pointer flex-col items-center gap-1 border-l-[3px] px-1 py-2.5 font-mono text-[10px] transition-colors ${FOCUS_RING} ${
                         open
                           ? "border-acm bg-panel font-bold text-title"
                           : active
@@ -1130,7 +1484,7 @@ export function ArenaNavShell({
                       <span aria-hidden="true" className="text-sm leading-none">
                         {group.icon}
                       </span>
-                      <span aria-hidden="true" className="truncate">
+                      <span aria-hidden="true" className="max-w-full truncate">
                         {RAIL_SHORT_LABEL[group.label] ?? group.label}
                       </span>
                       {hasAlert && !open && (
@@ -1150,26 +1504,26 @@ export function ArenaNavShell({
                   aria-hidden="true"
                   style={{ top: `${headerHeight}px` }}
                   onClick={() => closeOverlayWithAbandonCheck(false)}
-                  className="print:hidden fixed inset-x-0 bottom-0 left-14 z-20 hidden bg-console/30 md:block"
+                  className="print:hidden fixed inset-x-0 bottom-0 left-16 z-20 hidden bg-console/30 md:block"
                 />
                 <aside
                   id={railFlyoutId}
-                  aria-label={railOpenGroup === "quick" ? "Quick access panel" : `${railOpenGroup} menu`}
+                  aria-label={railOpenGroup === "quick" ? "Favorites panel" : `${railOpenGroup} menu`}
                   style={{ top: `${headerHeight}px` }}
-                  className="print:hidden fixed bottom-0 left-14 z-30 hidden w-64 overflow-y-auto border-r-[3px] border-line bg-panel p-3 text-ink shadow-[4px_0_0_0_var(--color-shadow)] md:block"
+                  className="print:hidden fixed bottom-0 left-16 z-30 hidden w-64 overflow-y-auto border-r-[3px] border-line bg-panel p-4 text-ink shadow-[4px_0_0_0_var(--color-shadow)] md:block"
                 >
-                  <div className="mb-2.5 flex items-center justify-between border-b border-line-soft pb-2">
+                  <div className="mb-3 flex items-center justify-between border-b border-line-soft pb-2.5">
                     <span className="font-mono text-xs font-bold uppercase tracking-wider text-title">
                       {railOpenGroup === "quick"
-                        ? "★ Quick Access"
-                        : `${railSelectedGroup?.icon ?? ""} ${railSelectedGroup?.label ?? railOpenGroup}`}
+                        ? "Favorites & Recent"
+                        : railSelectedGroup?.label ?? railOpenGroup}
                     </span>
                     <button
                       ref={railCloseRef}
                       type="button"
                       onClick={() => closeOverlayWithAbandonCheck(true)}
                       aria-label="Collapse panel"
-                      className={`grid h-8 w-8 cursor-pointer place-items-center font-mono text-sm text-ink/75 hover:bg-surface hover:text-ink ${FOCUS_RING}`}
+                      className={`grid h-8 w-8 cursor-pointer place-items-center font-mono text-sm text-ink/75 hover:bg-surface hover:text-ink pointer-coarse:h-10 pointer-coarse:w-10 ${FOCUS_RING}`}
                     >
                       «
                     </button>
@@ -1177,28 +1531,23 @@ export function ArenaNavShell({
 
                   {railOpenGroup === "quick" ? (
                     <div className="space-y-3">
-                      {pinnedItems.length > 0 || recentOnlyItems.length > 0 ? (
-                        <NavQuickBlock
-                          surface="rail"
-                          pathname={pathname}
-                          pinnedItems={pinnedItems}
-                          recentOnlyItems={recentOnlyItems}
-                          onNavClick={handleNavClick}
-                          onTogglePin={handlePinToggle}
-                        />
-                      ) : (
-                        <p className="px-2 text-xs text-ink/75">
-                          Visit pages or click <strong>☆</strong> next to any item to pin your favorites here.
-                        </p>
-                      )}
+                      <NavQuickBlock
+                        surface="rail"
+                        pathname={pathname}
+                        pinnedItems={pinnedItems}
+                        recentOnlyItems={recentOnlyItems}
+                        recentVisibility="always"
+                        showEmptyHint
+                        onNavClick={handleNavClick}
+                        onTogglePin={handlePinToggle}
+                      />
                       {feedbackFooter}
                     </div>
                   ) : railSelectedGroup ? (
-                    <div className="space-y-1">
+                    <div className="space-y-2">
                       <NavGroupItemList
                         group={railSelectedGroup}
                         surface="rail"
-                        compact={false}
                         pathname={pathname}
                         allowedMap={allowedMap}
                         pinnedHrefs={pinnedHrefs}
@@ -1221,10 +1570,10 @@ export function ArenaNavShell({
             aria-label="Arena sidebar navigation"
             data-tour="nav"
             className={`print:hidden hidden shrink-0 border-r-2 border-line bg-panel text-ink md:block ${
-              effectiveSidebarCollapsed ? "w-14" : "w-14 lg:w-56"
+              effectiveSidebarCollapsed ? "w-14" : "w-14 lg:w-60"
             }`}
           >
-            <div style={stickyRailStyle} className="sticky overflow-y-auto p-2">
+            <div style={stickyRailStyle} className="sticky overflow-y-auto p-2 lg:p-3.5">
               {effectiveSidebarCollapsed ? (
                 <CollapsedSidebarIcons
                   pathname={pathname}
@@ -1247,18 +1596,20 @@ export function ArenaNavShell({
                   <div className="hidden lg:block">
                     <NavGroupedMenu
                       surface="sidebar"
-                      compact
                       pathname={pathname}
                       allSections={allSections}
+                      openGroups={openGroups}
                       allowedMap={allowedMap}
                       pinnedHrefs={pinnedHrefs}
                       recentHrefs={recentHrefs}
                       pinnedItems={pinnedItems}
                       recentOnlyItems={recentOnlyItems}
-                      showTour={showTourEntry}
+                      recentVisibility={topStripItems.length === 0 ? "always" : "none"}
+                      icpcIsStaff={icpcIsStaff}
                       feedbackFooter={feedbackFooter}
                       onNavClick={handleNavClick}
                       onTogglePin={handlePinToggle}
+                      onToggleGroup={handleToggleGroup}
                     />
                   </div>
                 </>
@@ -1285,7 +1636,7 @@ export function ArenaNavShell({
           >
             {drawerOpen && (
               <div className="flex h-full flex-col">
-                <div className="flex items-center justify-between border-b-2 border-line bg-navy px-3 py-2.5 text-paper">
+                <div className="flex items-center justify-between border-b-2 border-line bg-navy px-4 py-3 text-paper">
                   <span className="font-pixel text-[10px] tracking-wider text-phosphor">ARENA MENU</span>
                   <button
                     type="button"
@@ -1296,21 +1647,23 @@ export function ArenaNavShell({
                     ✕
                   </button>
                 </div>
-                <div className="flex-1 overflow-y-auto p-3">
+                <div className="flex-1 overflow-y-auto p-4">
                   <NavGroupedMenu
                     surface="drawer"
-                    compact
                     pathname={pathname}
                     allSections={allSections}
+                    openGroups={openGroups}
                     allowedMap={allowedMap}
                     pinnedHrefs={pinnedHrefs}
                     recentHrefs={recentHrefs}
                     pinnedItems={pinnedItems}
                     recentOnlyItems={recentOnlyItems}
-                    showTour={showTourEntry}
+                    recentVisibility={topStripItems.length === 0 ? "always" : "below-lg"}
+                    icpcIsStaff={icpcIsStaff}
                     feedbackFooter={feedbackFooter}
                     onNavClick={handleNavClick}
                     onTogglePin={handlePinToggle}
+                    onToggleGroup={handleToggleGroup}
                   />
                 </div>
               </div>
