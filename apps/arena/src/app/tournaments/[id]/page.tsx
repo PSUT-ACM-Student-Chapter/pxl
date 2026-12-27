@@ -17,7 +17,7 @@ import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/are
 import { currentUser } from "@/lib/auth";
 import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
 import { checkFeature, currentPolicy } from "@/lib/policy";
-import { getTournamentTitle, getTournamentView, processDueTournamentSlots } from "@/lib/tournaments";
+import { getTournamentTitle, getTournamentView, listUserTeamsForTournament, processDueTournamentSlots } from "@/lib/tournaments";
 import {
   cancelTournamentAction,
   lockBracketAction,
@@ -28,6 +28,7 @@ import {
 import { listVaultProblems } from "@/lib/problem-vault";
 import { BracketProblemBank } from "./BracketProblemBank";
 import { LiveBracket } from "./LiveBracket";
+import { TournamentManageConfig } from "./TournamentManageConfig";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -60,6 +61,7 @@ export default async function TournamentDetailPage({
   if (!view) notFound();
 
   const t = view.tournament;
+  const tierCfg = t.tierConfig;
   const isManager = Boolean(me && (policy.can("tournaments.manage") || t.createdBy === me.id));
   const canAccessVault = Boolean(
     me && (policy.can("icpc.manage") || policy.can("icpc.problems.edit") || policy.can("tournaments.manage")),
@@ -68,10 +70,13 @@ export default async function TournamentDetailPage({
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
   const ratingsVisible = arenaRatingsGate.visible;
 
-  const [arenaRatingConfig, publishedRatings, vaultRows] = await Promise.all([
+  const [arenaRatingConfig, publishedRatings, vaultRows, myTeams] = await Promise.all([
     t.arenaRated && ratingsVisible ? getArenaRatingConfig() : Promise.resolve(null),
     t.arenaRated && ratingsVisible ? getPublishedSourceRatingChanges("tournament", t.id) : Promise.resolve(null),
     tab === "bank" && isManager && canAccessVault ? listVaultProblems({ limit: 80 }) : Promise.resolve([]),
+    me && t.participantMode === "team" && t.status === "registration" && !view.viewer?.registered
+      ? listUserTeamsForTournament(me.id)
+      : Promise.resolve([]),
   ]);
   const vaultPickerItems = vaultRows.map((v) => ({
     id: v.id,
@@ -83,6 +88,10 @@ export default async function TournamentDetailPage({
     usageCount: v.usages.length,
   }));
 
+  const viewerRegisteredTeamId = me
+    ? view.players.find((p) => p.userId === me.id || p.team?.members.some((m) => m.userId === me.id))?.team?.id ?? null
+    : null;
+
   const gateLabel =
     t.minRating != null && t.maxRating != null
       ? `Rating ${t.minRating}–${t.maxRating}`
@@ -92,23 +101,30 @@ export default async function TournamentDetailPage({
           ? `Rating ≥ ${t.minRating}`
           : "Open to all ratings";
 
+  const drawModeLabel =
+    t.seedingMode === "random" ? "Pure Random" : t.seedingMode === "pot_balanced" ? "Pot-Balanced" : "Seeded";
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link href="/tournaments" className="btn btn-ghost text-xs">
-          ◀ ALL TOURNAMENTS
+        <Link href="/contests" className="btn btn-ghost text-xs">
+          ◀ ALL CONTESTS
         </Link>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[8px]">
-            {t.format.toUpperCase()} · {t.maxPlayers}P
-          </span>
-          {t.arenaRated && ratingsVisible && <Badge tone="info">ARENA RATED</Badge>}
-          <span className="border-2 border-line bg-panel px-2 py-0.5 font-semibold">{gateLabel}</span>
-          <span className="border-2 border-line bg-panel px-2 py-0.5">⏱ {t.matchDurationMin}m duels</span>
+          <Badge tone="neutral" className="uppercase">
+            {t.format} · {t.participantMode === "team" ? "Teams" : "Solo"} · {t.maxPlayers}
+          </Badge>
+          {t.deliveryMode !== "online" && (
+            <Badge tone="warning" className="uppercase">
+              {t.deliveryMode}{t.venue ? ` · ${t.venue}` : ""}
+            </Badge>
+          )}
+          {t.arenaRated && ratingsVisible && <Badge tone="info">Arena Rated</Badge>}
+          <Badge tone="neutral">⏱ {t.matchDurationMin}m</Badge>
           {t.ideContestMode && (
-            <span className="border-2 border-signal bg-signal/10 px-2 py-0.5 font-mono font-bold text-signal">
-              ● IDE CONTEST MODE {t.ideStrictMode ? "· STRICT" : ""}
-            </span>
+            <Badge tone="danger">
+              ● IDE MODE{t.ideStrictMode ? " · STRICT" : ""}
+            </Badge>
           )}
           {me && (
             <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
@@ -135,8 +151,9 @@ export default async function TournamentDetailPage({
           <div className="space-y-1">
             <div className="font-pixel text-base text-phosphor sm:text-lg">🏆 {t.title}</div>
             <div className="text-xl opacity-95">
-              {t.status === "registration" && `> LOBBY OPEN · ${view.players.length}/${t.maxPlayers} PXLs joined`}
-              {t.status === "running" && `> ROUND ${t.currentRound}/${t.totalRounds} LIVE · Arena duels active`}
+              {t.status === "registration" &&
+                `> LOBBY OPEN · ${view.players.length}/${t.maxPlayers} ${t.participantMode === "team" ? "teams" : "PXLs"} joined`}
+              {t.status === "running" && `> ROUND ${t.currentRound}/${t.totalRounds} LIVE · Arena matches active`}
               {t.status === "finished" && `> CHAMPION: ${t.winnerHandle ?? "TBD"} 🏆`}
               {t.status === "cancelled" && "> TOURNAMENT CANCELLED"}
               {t.status === "draft" && "> DRAFT"}
@@ -146,7 +163,7 @@ export default async function TournamentDetailPage({
           </div>
         </div>
 
-        {/* One-click Student Register / Withdraw + Manager Lock & Shuffle */}
+        {/* One-click Student / Team Register / Withdraw + Manager Lock & Shuffle */}
         <div className="relative z-10 flex flex-wrap items-center gap-3">
           {t.status === "registration" &&
             (!me ? (
@@ -156,36 +173,64 @@ export default async function TournamentDetailPage({
             ) : view.viewer?.registered ? (
               <div className="flex items-center gap-2">
                 <span className="border-2 border-phosphor bg-crt px-3 py-2 font-pixel text-[10px] text-phosphor">
-                  ✔ IN LOBBY
+                  ✔ {view.viewer.registeredTeamName ? `TEAM: ${view.viewer.registeredTeamName}` : "IN LOBBY"}
                 </span>
-                <UndoForm
-                  action={withdrawInlineAction}
-                  undoAction={registerInlineAction}
-                  undoFields={{ tournamentId: t.id }}
-                  undoMessage={`Left "${t.title}" lobby.`}
-                  undoLabel="REJOIN"
-                >
-                  <input type="hidden" name="tournamentId" value={t.id} />
-                  <SubmitButton pendingText="…" className="btn-ghost text-xs">
-                    LEAVE
-                  </SubmitButton>
-                </UndoForm>
+                {view.viewer.canWithdraw && (
+                  <UndoForm
+                    action={withdrawInlineAction}
+                    undoAction={registerInlineAction}
+                    undoFields={
+                      viewerRegisteredTeamId
+                        ? { tournamentId: t.id, teamId: viewerRegisteredTeamId }
+                        : { tournamentId: t.id }
+                    }
+                    undoMessage={`Left "${t.title}" lobby.`}
+                    undoLabel="REJOIN"
+                  >
+                    <input type="hidden" name="tournamentId" value={t.id} />
+                    <SubmitButton pendingText="…" className="btn-ghost text-xs">
+                      LEAVE
+                    </SubmitButton>
+                  </UndoForm>
+                )}
               </div>
-            ) : view.viewer?.eligible ? (
+            ) : !view.viewer?.eligible ? (
+              <span className="border-2 border-signal bg-crt px-3 py-2 font-sans text-xs text-amber">
+                {view.viewer?.reason ?? "Not eligible"}
+              </span>
+            ) : t.participantMode === "team" ? (
+              myTeams.length > 0 ? (
+                <form action={registerAction} className="flex flex-wrap items-center gap-2">
+                  <input type="hidden" name="tournamentId" value={t.id} />
+                  <select
+                    name="teamId"
+                    aria-label="Choose team to register"
+                    className="min-h-9 rounded-[2px] border-2 border-control bg-surface px-2.5 py-1 font-sans text-xs font-semibold text-ink [text-shadow:none] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+                  >
+                    {myTeams.map((tm) => (
+                      <option key={tm.id} value={tm.id}>
+                        {tm.name} ({tm.memberCount})
+                      </option>
+                    ))}
+                  </select>
+                  <SubmitButton pendingText="JOINING…">⚔ REGISTER TEAM</SubmitButton>
+                </form>
+              ) : (
+                <Link href="/teams" className="btn text-xs">
+                  CREATE OR JOIN A TEAM FIRST ▶
+                </Link>
+              )
+            ) : (
               <form action={registerAction}>
                 <input type="hidden" name="tournamentId" value={t.id} />
                 <SubmitButton pendingText="JOINING…">⚔ JOIN LOBBY</SubmitButton>
               </form>
-            ) : (
-              <span className="border-2 border-signal bg-crt px-3 py-2 font-sans text-xs text-amber">
-                {view.viewer?.reason ?? "Not eligible"}
-              </span>
             ))}
 
           {isManager && t.status === "registration" && view.players.length >= 2 && (
             <form action={lockBracketAction}>
               <input type="hidden" name="tournamentId" value={t.id} />
-              <SubmitButton pendingText="SHUFFLING…">⚡ LOCK, SHUFFLE &amp; BUILD TREE</SubmitButton>
+              <SubmitButton pendingText="SEEDING…">⚡ LOCK &amp; BUILD BRACKET</SubmitButton>
             </form>
           )}
         </div>
@@ -211,9 +256,13 @@ export default async function TournamentDetailPage({
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line/50 bg-panel px-4 py-2.5 text-xs text-ink/80">
             <div className="flex flex-wrap gap-4">
-              <span>
-                Adaptive tiers: 🟢 Easy &lt; {t.easyMaxRating} · 🟡 Med &lt; {t.mediumMaxRating} · 🔴 Hard ≥ {t.mediumMaxRating}
-              </span>
+              <span>{drawModeLabel} draw · {gateLabel}</span>
+              {(tierCfg.publicVisible || isManager) && (
+                <span>
+                  Tiers: 🟢 {tierCfg.easyLabel} &lt; {t.easyMaxRating} · 🟡 {tierCfg.mediumLabel} &lt; {t.mediumMaxRating} · 🔴 {tierCfg.hardLabel} ≥ {t.mediumMaxRating}
+                  {!tierCfg.publicVisible && isManager ? " (organizers only)" : ""}
+                </span>
+              )}
               {t.regClosesAt && <span>Reg closes: {weekdayTimeFmt.format(new Date(t.regClosesAt))}</span>}
               {t.startsAt && <span>Kickoff: {weekdayTimeFmt.format(new Date(t.startsAt))}</span>}
             </div>
@@ -274,14 +323,19 @@ export default async function TournamentDetailPage({
             <div className="space-y-5">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="border-2 border-line bg-surface p-3">
-                  <div className="font-pixel text-[9px] text-ink/70">REGISTERED PXLS</div>
+                  <div className="font-pixel text-[9px] text-ink/70">
+                    REGISTERED {t.participantMode === "team" ? "TEAMS" : "PXLS"}
+                  </div>
                   <div className="mt-1 font-term text-3xl text-title">
                     {view.players.length} / {t.maxPlayers}
                   </div>
                 </div>
                 <div className="border-2 border-line bg-surface p-3">
                   <div className="font-pixel text-[9px] text-ink/70">BRACKET PROBLEM BANK</div>
-                  <div className="mt-1 font-term text-2xl text-title">
+                  <div
+                    className="mt-1 font-term text-2xl text-title"
+                    aria-label={`${tierCfg.easyLabel}: ${view.pool.filter((p) => p.difficulty === "easy" && !p.usedInMatchId).length}, ${tierCfg.mediumLabel}: ${view.pool.filter((p) => p.difficulty === "medium" && !p.usedInMatchId).length}, ${tierCfg.hardLabel}: ${view.pool.filter((p) => p.difficulty === "hard" && !p.usedInMatchId).length}`}
+                  >
                     🟢 {view.pool.filter((p) => p.difficulty === "easy" && !p.usedInMatchId).length} · 🟡{" "}
                     {view.pool.filter((p) => p.difficulty === "medium" && !p.usedInMatchId).length} · 🔴{" "}
                     {view.pool.filter((p) => p.difficulty === "hard" && !p.usedInMatchId).length}
@@ -294,10 +348,10 @@ export default async function TournamentDetailPage({
               </div>
 
               <div className="flex flex-wrap items-center gap-3 border-t-2 border-ink/10 pt-4">
-                {t.status === "registration" && (
+                {t.status === "registration" && view.players.length >= 2 && (
                   <form action={lockBracketAction}>
                     <input type="hidden" name="tournamentId" value={t.id} />
-                    <SubmitButton pendingText="SEEDING…">⚡ LOCK, SHUFFLE &amp; BUILD TREE</SubmitButton>
+                    <SubmitButton pendingText="SEEDING…">⚡ LOCK &amp; BUILD BRACKET</SubmitButton>
                   </form>
                 )}
                 <Link href={`/tournaments/${t.id}?tab=bank`} className="btn btn-ghost text-xs">
@@ -308,7 +362,7 @@ export default async function TournamentDetailPage({
                     <input type="hidden" name="tournamentId" value={t.id} />
                     <ConfirmButton
                       title="CANCEL TOURNAMENT BRACKET"
-                      message={`Cancel "${t.title}" for all ${view.players.length} registered players? Active matches will stop and this cannot be undone.`}
+                      message={`Cancel "${t.title}" for all ${view.players.length} registered participants? Active matches will stop and this cannot be undone.`}
                       confirmLabel="CANCEL BRACKET"
                       className="btn btn-danger text-xs"
                     >
@@ -319,6 +373,8 @@ export default async function TournamentDetailPage({
               </div>
             </div>
           </Window>
+
+          <TournamentManageConfig view={view} />
         </div>
       )}
     </div>

@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
-import { db, tournamentPlayers, tournaments } from "@/db";
+import { db, tournaments } from "@/db";
 import { isTestUser, requireMember, requireUser } from "@/lib/auth";
 import { currentPolicy, guardFeatureWrite, requireCapability } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
@@ -18,18 +18,28 @@ import {
   canCreateTournament,
   CREATOR_ROLES,
   createTournament,
+  expandTournamentParticipantUserIds,
   forceMatchWinner,
   lockAndSeedTournament,
+  randomizeTournamentOnsiteSeats,
   registerPlayer,
   removeBankProblem,
   respawnMatchDuel,
   setTournamentCreatorRoles,
+  setTournamentPlayerTierOverride,
   spawnMatchDuel,
   spawnRoundDuels,
+  updateTournamentSettings,
   withdrawPlayer,
   type CreatorRole,
 } from "@/lib/tournaments";
-import type { TournamentDifficulty, TournamentFormat } from "@/lib/tournament-engine";
+import {
+  normalizeParticipantMode,
+  normalizeSeedingMode,
+  normalizeSkillTier,
+  type TournamentDifficulty,
+  type TournamentFormat,
+} from "@/lib/tournament-engine";
 import { invalidateUnifiedContestsCache } from "@/lib/contests-unified";
 import { normalizeDeliveryMode, normalizeProblemSource, normalizeVenue } from "@/lib/contests-unified-rules";
 
@@ -105,6 +115,8 @@ export async function createTournamentAction(form: FormData) {
   const deliveryMode = normalizeDeliveryMode(form.get("deliveryMode"), "online");
   const venue = normalizeVenue(form.get("venue"), deliveryMode);
   const problemSource = normalizeProblemSource(form.get("problemSource"), "codeforces");
+  const participantMode = normalizeParticipantMode(form.get("participantMode"));
+  const seedingMode = normalizeSeedingMode(form.get("seedingMode"));
   const res = await createTournament(user.id, {
     title: String(form.get("title") ?? ""),
     description: String(form.get("description") ?? ""),
@@ -131,6 +143,8 @@ export async function createTournamentAction(form: FormData) {
     deliveryMode,
     venue,
     problemSource,
+    participantMode,
+    seedingMode,
   });
   if (!res.ok) redirect(flashUrl("/tournaments?tab=create", res.error, true));
   const title = String(form.get("title") ?? "").trim();
@@ -162,16 +176,17 @@ export async function createTournamentAction(form: FormData) {
 
 export async function registerAction(form: FormData) {
   const id = uuidOrEmpty(form.get("tournamentId"));
+  const teamId = uuidOrEmpty(form.get("teamId")) || null;
   if (!id) redirect(flashUrl("/tournaments", "Invalid tournament ID.", true));
   const write = await guardFeatureWrite("tournaments");
   if (!write.ok) redirect(flashUrl(`/tournaments/${id}`, write.error, true));
   const me = await requireMember();
-  const res = await registerPlayer(id, me.id);
+  const res = await registerPlayer(id, me.id, teamId);
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
   trackServer(me.id, "tournament_registered", {}, { isTestAccount: Boolean(me.testExpiresAt) });
-  redirect(flashUrl(`/tournaments/${id}`, "Registered! You will be auto-seeded when the bracket locks."));
+  redirect(flashUrl(`/tournaments/${id}`, teamId ? "Team registered! Your team will be seeded when the bracket locks." : "Registered! You will be auto-seeded when the bracket locks."));
 }
 
 export async function withdrawAction(form: FormData) {
@@ -192,8 +207,9 @@ export async function registerInlineAction(form: FormData): Promise<{ ok?: boole
   if (!write.ok) return { error: write.error };
   const me = await requireMember();
   const id = uuidOrEmpty(form.get("tournamentId"));
+  const teamId = uuidOrEmpty(form.get("teamId")) || null;
   if (!id) return { error: "Invalid tournament ID." };
-  const res = await registerPlayer(id, me.id);
+  const res = await registerPlayer(id, me.id, teamId);
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   if (res.ok) {
@@ -276,25 +292,22 @@ export async function lockBracketAction(form: FormData) {
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
   if (isStaff) await logAdmin(manager, "tournament.lock", id);
   after(async () => {
-    const [[t], players] = await Promise.all([
+    const [[t], recipientIds] = await Promise.all([
       db.select({ title: tournaments.title }).from(tournaments).where(eq(tournaments.id, id)),
-      db.select({ userId: tournamentPlayers.userId }).from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, id)),
+      expandTournamentParticipantUserIds(id),
     ]);
-    if (!t || !players.length) return;
-    await notifyMany(
-      players.map((p) => p.userId),
-      {
-        category: "events",
-        title: `Bracket locked & seeded: ${t.title}`,
-        body: "Seeds and Round 1 matchups are live! Check your bracket on PXL Arena.",
-        url: `/tournaments/${id}`,
-        actorId: manager.id,
-        skipRateLimit: true,
-        dedupeKey: `tournament:locked:${id}`,
-      },
-    );
+    if (!t || !recipientIds.length) return;
+    await notifyMany(recipientIds, {
+      category: "events",
+      title: `Bracket locked & seeded: ${t.title}`,
+      body: "Seeds and Round 1 matchups are live! Check your bracket on PXL Arena.",
+      url: `/tournaments/${id}`,
+      actorId: manager.id,
+      skipRateLimit: true,
+      dedupeKey: `tournament:locked:${id}`,
+    });
   });
-  redirect(flashUrl(`/tournaments/${id}`, "Bracket locked and auto-seeded by Codeforces rating!"));
+  redirect(flashUrl(`/tournaments/${id}`, "Bracket locked and seeded!"));
 }
 
 export async function spawnRoundAction(form: FormData) {
@@ -306,8 +319,8 @@ export async function spawnRoundAction(form: FormData) {
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
   if (isStaff) await logAdmin(manager, "tournament.spawn_round", id, `round=${round} spawned=${res.spawned}`);
   const msg = res.errors.length
-    ? `Spawned ${res.spawned} duel(s), ${res.errors.length} failed: ${res.errors[0]}`
-    : `Spawned ${res.spawned} Arena duel${res.spawned === 1 ? "" : "s"} for Round ${round}!`;
+    ? `Spawned ${res.spawned} match(es), ${res.errors.length} failed: ${res.errors[0]}`
+    : `Spawned ${res.spawned} Arena match${res.spawned === 1 ? "" : "es"} for Round ${round}!`;
   redirect(flashUrl(`/tournaments/${id}`, msg, res.spawned === 0 && res.errors.length > 0));
 }
 
@@ -320,7 +333,7 @@ export async function spawnMatchAction(form: FormData) {
   revalidatePath(`/tournaments/${id}`);
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
   if (isStaff) await logAdmin(manager, "tournament.spawn_match", matchId, res.duelId);
-  redirect(flashUrl(`/tournaments/${id}`, "Duel spawned!"));
+  redirect(flashUrl(`/tournaments/${id}`, "Match spawned!"));
 }
 
 export async function respawnMatchAction(form: FormData) {
@@ -332,7 +345,7 @@ export async function respawnMatchAction(form: FormData) {
   revalidatePath(`/tournaments/${id}`);
   if (!res.ok) redirect(flashUrl(`/tournaments/${id}`, res.error, true));
   if (isStaff) await logAdmin(manager, "tournament.respawn_match", matchId, res.duelId);
-  redirect(flashUrl(`/tournaments/${id}`, "Respawned duel with a fresh problem."));
+  redirect(flashUrl(`/tournaments/${id}`, "Respawned match with a fresh problem."));
 }
 
 export async function forceWinnerAction(form: FormData) {
@@ -354,25 +367,76 @@ export async function cancelTournamentAction(form: FormData) {
   await cancelTournament(id);
   if (isStaff) await logAdmin(manager, "tournament.cancel", id);
   after(async () => {
-    const [[t], players] = await Promise.all([
+    const [[t], recipientIds] = await Promise.all([
       db.select({ title: tournaments.title }).from(tournaments).where(eq(tournaments.id, id)),
-      db.select({ userId: tournamentPlayers.userId }).from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, id)),
+      expandTournamentParticipantUserIds(id),
     ]);
-    if (!t || !players.length) return;
-    await notifyMany(
-      players.map((p) => p.userId),
-      {
-        category: "events",
-        title: `Tournament cancelled: ${t.title}`,
-        body: `${t.title} has been cancelled by the organizer.`,
-        url: `/tournaments/${id}`,
-        actorId: manager.id,
-        skipRateLimit: true,
-        dedupeKey: `tournament:cancelled:${id}`,
-      },
-    );
+    if (!t || !recipientIds.length) return;
+    await notifyMany(recipientIds, {
+      category: "events",
+      title: `Tournament cancelled: ${t.title}`,
+      body: `${t.title} has been cancelled by the organizer.`,
+      url: `/tournaments/${id}`,
+      actorId: manager.id,
+      skipRateLimit: true,
+      dedupeKey: `tournament:cancelled:${id}`,
+    });
   });
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   redirect(flashUrl(`/tournaments/${id}`, "Tournament cancelled."));
+}
+
+export async function updateTournamentSettingsAction(form: FormData) {
+  const id = uuidOrEmpty(form.get("tournamentId"));
+  const { user: manager, isStaff } = await requireTournamentManager(id);
+  const back = `/tournaments/${id}?tab=manage`;
+  const rawSeeding = form.get("seedingMode");
+  const seedingMode = rawSeeding != null ? normalizeSeedingMode(rawSeeding) : undefined;
+  const problemRule = form.get("problemRule") === "round_escalating" ? "round_escalating" : "tier_matrix";
+  const teamTierDerivation = form.get("teamTierDerivation") === "avg" ? "avg" : "max";
+  const publicVisible = form.get("publicVisible") === "on";
+  const res = await updateTournamentSettings(id, {
+    seedingMode,
+    tierConfig: {
+      easyLabel: String(form.get("easyLabel") ?? "").trim(),
+      mediumLabel: String(form.get("mediumLabel") ?? "").trim(),
+      hardLabel: String(form.get("hardLabel") ?? "").trim(),
+      publicVisible,
+      problemRule,
+      teamTierDerivation,
+    },
+  });
+  revalidatePath(`/tournaments/${id}`);
+  revalidatePath("/tournaments");
+  if (!res.ok) redirect(flashUrl(back, res.error, true));
+  if (isStaff) await logAdmin(manager, "tournament.settings", id, `${res.seedingMode}/${problemRule}`);
+  redirect(flashUrl(back, "Saved tier labels, matching rules, and draw settings."));
+}
+
+export async function setPlayerTierOverrideAction(form: FormData) {
+  const id = uuidOrEmpty(form.get("tournamentId"));
+  const entryUserId = uuidOrEmpty(form.get("entryUserId"));
+  const { user: manager, isStaff } = await requireTournamentManager(id);
+  const back = `/tournaments/${id}?tab=manage`;
+  if (!entryUserId) redirect(flashUrl(back, "Invalid participant ID.", true));
+  const tierOverride = normalizeSkillTier(form.get("tierOverride"));
+  const res = await setTournamentPlayerTierOverride(id, entryUserId, tierOverride);
+  revalidatePath(`/tournaments/${id}`);
+  if (!res.ok) redirect(flashUrl(back, res.error, true));
+  if (isStaff) await logAdmin(manager, "tournament.tier_override", entryUserId, tierOverride ?? "auto");
+  redirect(flashUrl(back, tierOverride ? `Updated participant tier override to ${tierOverride.toUpperCase()}.` : "Cleared tier override (back to Auto)."));
+}
+
+export async function randomizeSeatsAction(form: FormData) {
+  const id = uuidOrEmpty(form.get("tournamentId"));
+  const { user: manager, isStaff } = await requireTournamentManager(id);
+  const back = `/tournaments/${id}?tab=manage`;
+  const seatSpec = String(form.get("seatSpec") ?? "").trim();
+  const stageSpec = String(form.get("stageSpec") ?? "").trim();
+  const res = await randomizeTournamentOnsiteSeats(id, seatSpec, stageSpec);
+  revalidatePath(`/tournaments/${id}`);
+  if (!res.ok) redirect(flashUrl(back, res.error, true));
+  if (isStaff) await logAdmin(manager, "tournament.randomize_seats", id, `players=${res.assignedPlayers} matches=${res.assignedMatches}`);
+  redirect(flashUrl(back, `Randomized onsite seats for ${res.assignedPlayers} participant(s) across ${res.assignedMatches} match(es)!`));
 }

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { PlayerPxl, playerPxlAccent } from "@/components/PlayerPxl";
 import { Window } from "@/components/Window";
+import { tierLabelFor, type TournamentTierConfig } from "@/lib/tournament-engine";
 import type { TournamentView } from "@/lib/tournaments";
 import { forceWinnerAction, respawnMatchAction, spawnMatchAction, spawnRoundAction } from "../actions";
 
@@ -138,12 +139,14 @@ function centerY(roundIndex: number, slot: number) {
 function TreeMatchNode({
   match,
   tournamentId,
+  tierConfig,
   isManager,
   isChampionMatch,
   revealDelayMs,
 }: {
   match: MatchItem;
   tournamentId: string;
+  tierConfig: TournamentTierConfig;
   isManager: boolean;
   isChampionMatch: boolean;
   revealDelayMs: number;
@@ -168,9 +171,9 @@ function TreeMatchNode({
     >
       {/* Header strip */}
       <div className="flex items-center justify-between gap-1 border-b-2 border-line/80 bg-panel px-2 py-1 text-[10px]">
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1">
           <span
-            className={`border border-line px-1.5 py-0.5 font-pixel text-[7px] ${
+            className={`shrink-0 border border-line px-1.5 py-0.5 font-pixel text-[7px] ${
               isLive
                 ? "bg-signal text-white"
                 : match.status === "finished"
@@ -183,8 +186,11 @@ function TreeMatchNode({
             {isLive ? "● LIVE" : match.status.toUpperCase()}
           </span>
           {match.difficulty && (
-            <span className={`border border-line/60 px-1 py-0.5 font-pixel text-[7px] ${DIFF_STYLE[match.difficulty]}`}>
-              {match.difficulty.toUpperCase()}
+            <span
+              title={tierLabelFor(match.difficulty, tierConfig)}
+              className={`max-w-[92px] truncate border border-line/60 px-1 py-0.5 font-pixel text-[7px] uppercase ${DIFF_STYLE[match.difficulty]}`}
+            >
+              {tierLabelFor(match.difficulty, tierConfig)}
             </span>
           )}
         </div>
@@ -195,7 +201,7 @@ function TreeMatchNode({
           >
             {isLive ? "⚔ WATCH ▶" : "DUEL ▶"}
           </Link>
-        ) : isLive || (match.status === "finished" && match.difficulty) ? (
+        ) : isLive || (match.status === "finished" && (match.judgingMode !== "cf_poll" || Boolean(match.tournamentProblemId))) ? (
           <Link
             href={`/tournaments/${tournamentId}/match/${match.id}`}
             className="shrink-0 whitespace-nowrap font-pixel text-[8px] text-acm-dark hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
@@ -203,15 +209,15 @@ function TreeMatchNode({
             {isLive ? "⚔ ROOM ▶" : "MATCH ▶"}
           </Link>
         ) : match.scheduledAt && match.status !== "bye" ? (
-          <span className="text-[10px] text-ink/70">{fmtSlot(match.scheduledAt)}</span>
+          <span className="shrink-0 text-[10px] text-ink/70">{fmtSlot(match.scheduledAt)}</span>
         ) : null}
       </div>
 
-      {/* Two PXL player rows */}
+      {/* Two PXL player / team rows */}
       <div className="divide-y divide-ink/15">
         {[
-          { p: match.playerA, won: aWon, lost: bWon, solved: match.duel?.challengerSolved },
-          { p: match.playerB, won: bWon, lost: aWon, solved: match.duel?.opponentSolved },
+          { p: match.playerA, seat: match.seatA, won: aWon, lost: bWon, solved: match.duel?.challengerSolved },
+          { p: match.playerB, seat: match.seatB, won: bWon, lost: aWon, solved: match.duel?.opponentSolved },
         ].map((side, idx) => (
           <div
             key={idx}
@@ -233,11 +239,21 @@ function TreeMatchNode({
                   ?
                 </span>
               )}
-              <span className="truncate">
+              <span
+                className="truncate"
+                title={
+                  side.p?.team
+                    ? `${side.p.team.name} (${side.p.team.members.map((m) => m.handle).join(", ")})`
+                    : side.p?.handle
+                }
+              >
                 {side.p ? (
                   <>
                     {side.p.seed != null && <span className="mr-1 font-pixel text-[8px] text-ink/60">#{side.p.seed}</span>}
-                    <Link href={`/u/${side.p.handle}`} className="hover:underline">
+                    <Link
+                      href={side.p.team ? `/teams/${side.p.team.slug}` : `/u/${side.p.cfHandle ?? side.p.handle}`}
+                      className="hover:underline"
+                    >
                       {side.p.handle}
                     </Link>
                   </>
@@ -246,8 +262,11 @@ function TreeMatchNode({
                 )}
               </span>
             </div>
-            <span className="shrink-0 font-mono text-[11px] text-ink/75">
-              {side.solved ? "✔" : side.p?.rating ? side.p.rating : ""}
+            <span
+              className="max-w-[76px] shrink-0 truncate font-mono text-[10px] text-ink/75"
+              title={side.seat ? `Seat ${side.seat}` : undefined}
+            >
+              {side.solved ? "✔" : side.seat ? `🪑${side.seat}` : side.p?.rating ? side.p.rating : ""}
             </span>
           </div>
         ))}
@@ -260,17 +279,19 @@ function TreeMatchNode({
             <form action={spawnMatchAction}>
               <input type="hidden" name="tournamentId" value={tournamentId} />
               <input type="hidden" name="matchId" value={match.id} />
-              <button className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30">SPAWN</button>
+              <button className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11">
+                SPAWN
+              </button>
             </form>
           ) : (
             <form action={respawnMatchAction}>
               <input type="hidden" name="tournamentId" value={tournamentId} />
               <input type="hidden" name="matchId" value={match.id} />
               <ConfirmButton
-                title="REROLL MATCH DUEL"
-                message={`Cancel the current duel between ${match.playerA.handle} and ${match.playerB.handle} and spawn a fresh problem? This cannot be undone.`}
+                title="REROLL MATCH PROBLEM"
+                message={`Cancel the current match between ${match.playerA.handle} and ${match.playerB.handle} and spawn a fresh problem? This cannot be undone.`}
                 confirmLabel="REROLL MATCH"
-                className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30"
+                className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
               >
                 REROLL
               </ConfirmButton>
@@ -285,7 +306,7 @@ function TreeMatchNode({
               message={`Advance ${match.playerA.handle} as the winner over ${match.playerB.handle}? This immediately updates the bracket and cannot be undone.`}
               confirmLabel={`ADVANCE ${match.playerA.handle}`}
               buttonTitle={`Advance ${match.playerA.handle}`}
-              className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30"
+              className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
             >
               W:P1
             </ConfirmButton>
@@ -299,7 +320,7 @@ function TreeMatchNode({
               message={`Advance ${match.playerB.handle} as the winner over ${match.playerA.handle}? This immediately updates the bracket and cannot be undone.`}
               confirmLabel={`ADVANCE ${match.playerB.handle}`}
               buttonTitle={`Advance ${match.playerB.handle}`}
-              className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30"
+              className="border border-line bg-surface px-1.5 py-0.5 hover:bg-phosphor/30 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
             >
               W:P2
             </ConfirmButton>
@@ -457,10 +478,16 @@ export function LiveBracket({
                 </span>
                 <span className="font-term text-xl text-acm-dark">
                   {phase === "shuffling"
-                    ? "> SHUFFLING PLAYERS & AUTO-SEEDING BY CF RATING…"
+                    ? view.tournament.seedingMode === "random"
+                      ? `> SHUFFLING ${view.tournament.participantMode === "team" ? "TEAMS" : "PLAYERS"} & DRAWING RANDOM BRACKET…`
+                      : view.tournament.seedingMode === "pot_balanced"
+                        ? `> SHUFFLING TIERED POTS & BALANCING BRACKET…`
+                        : `> SHUFFLING ${view.tournament.participantMode === "team" ? "TEAMS" : "PLAYERS"} & SEEDING BY RATING…`
                     : view.players.length === 0
-                      ? "> waiting for players to hop into the lobby…"
-                      : `> ${view.players.length} PXL${view.players.length === 1 ? "" : "s"} ready in the lobby!`}
+                      ? `> waiting for ${view.tournament.participantMode === "team" ? "teams" : "players"} to hop into the lobby…`
+                      : view.tournament.participantMode === "team"
+                        ? `> ${view.players.length} team${view.players.length === 1 ? "" : "s"} ready in the lobby!`
+                        : `> ${view.players.length} PXL${view.players.length === 1 ? "" : "s"} ready in the lobby!`}
                 </span>
               </div>
 
@@ -478,13 +505,20 @@ export function LiveBracket({
             {lobbyPlayers.length === 0 ? (
               <div className="flex flex-col items-center gap-3 border-2 border-dashed border-line/40 bg-surface/60 py-10 text-center">
                 <PlayerPxl seed="empty-lobby" size={64} mood="idle" />
-                <p className="font-term text-2xl text-ink/75">Lobby is empty — be the first PXL to register!</p>
+                <p className="font-term text-2xl text-ink/75">
+                  Lobby is empty — be the first {view.tournament.participantMode === "team" ? "team" : "PXL"} to register!
+                </p>
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
                 {lobbyPlayers.map((p, idx) => (
                   <div
                     key={p.userId}
+                    title={
+                      p.team && p.team.members.length > 0
+                        ? `Roster: ${p.team.members.map((m) => m.handle).join(", ")}`
+                        : undefined
+                    }
                     style={{
                       borderTopColor: playerPxlAccent(p.handle),
                       animationDelay: phase === "shuffling" ? "0ms" : `${Math.min(idx * 45, 400)}ms`,
@@ -499,12 +533,32 @@ export function LiveBracket({
                       mood={phase === "shuffling" ? "wow" : "happy"}
                       crown={p.seed === 1}
                     />
-                    <Link href={`/u/${p.handle}`} className="max-w-full truncate text-xs font-bold hover:underline">
+                    <Link
+                      href={p.team ? `/teams/${p.team.slug}` : `/u/${p.cfHandle ?? p.handle}`}
+                      className="max-w-full truncate text-xs font-bold hover:underline"
+                    >
                       {p.handle}
                     </Link>
-                    <span className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-[10px]">
-                      {p.rating ? `CF ${p.rating}` : "Unrated"}
-                    </span>
+                    {p.team && (
+                      <span className="text-[10px] text-ink/65">
+                        {p.team.members.length} member{p.team.members.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-1">
+                      <span className="border border-line/40 bg-panel px-2 py-0.5 font-mono text-[10px]">
+                        {p.rating ? `CF ${p.rating}` : "Unrated"}
+                      </span>
+                      {p.tier && (
+                        <span className={`border border-line/50 px-1.5 py-0.5 font-pixel text-[7px] uppercase ${DIFF_STYLE[p.tier]}`}>
+                          {tierLabelFor(p.tier, view.tournament.tierConfig)}
+                        </span>
+                      )}
+                      {p.seatLabel && (
+                        <span className="border border-line/40 bg-subtle px-1.5 py-0.5 font-mono text-[10px]">
+                          🪑 {p.seatLabel}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -521,7 +575,7 @@ export function LiveBracket({
               <thead className="border-b-2 border-line bg-panel font-pixel text-[9px]">
                 <tr>
                   <th className="px-3 py-2">#</th>
-                  <th className="px-3 py-2">PXL PLAYER</th>
+                  <th className="px-3 py-2">{view.tournament.participantMode === "team" ? "TEAM" : "PXL PLAYER"}</th>
                   <th className="px-3 py-2">SEED</th>
                   <th className="px-3 py-2">RATING</th>
                   <th className="px-3 py-2">W-D-L</th>
@@ -530,32 +584,49 @@ export function LiveBracket({
                 </tr>
               </thead>
               <tbody className="divide-y divide-ink/10 bg-surface">
-                {view.standings.map((s) => (
-                  <tr key={s.userId} className={s.rank === 1 && view.tournament.status === "finished" ? "bg-phosphor/20 font-semibold" : ""}>
-                    <td className="px-3 py-2 font-pixel text-xs">{s.rank}</td>
-                    <td className="px-3 py-2">
-                      <div className="flex items-center gap-2">
-                        <PlayerPxl
-                          seed={s.handle}
-                          size={28}
-                          crown={s.rank === 1}
-                          mood={s.rank === 1 ? "happy" : "idle"}
-                          animate={false}
-                        />
-                        <Link href={`/u/${s.handle}`} className="font-semibold hover:underline">
-                          {s.handle}
-                        </Link>
-                      </div>
-                    </td>
-                    <td className="px-3 py-2 text-xs text-ink/70">#{s.seed}</td>
-                    <td className="px-3 py-2 font-mono text-xs">{s.rating || "unrated"}</td>
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {s.wins}-{s.draws}-{s.losses}
-                    </td>
-                    <td className="px-3 py-2 font-pixel text-xs text-acm-dark">{fmtPoints(s.points)}</td>
-                    <td className="px-3 py-2 font-mono text-xs text-ink/70">{fmtPoints(s.buchholz)}</td>
-                  </tr>
-                ))}
+                {(() => {
+                  const playerById = new Map(view.players.map((pl) => [pl.userId, pl]));
+                  return view.standings.map((s) => {
+                    const playerEntry = playerById.get(s.userId);
+                    return (
+                      <tr key={s.userId} className={s.rank === 1 && view.tournament.status === "finished" ? "bg-phosphor/20 font-semibold" : ""}>
+                        <td className="px-3 py-2 font-pixel text-xs">{s.rank}</td>
+                        <td className="px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <PlayerPxl
+                              seed={s.handle}
+                              size={28}
+                              crown={s.rank === 1}
+                              mood={s.rank === 1 ? "happy" : "idle"}
+                              animate={false}
+                            />
+                            <Link
+                              href={playerEntry?.team ? `/teams/${playerEntry.team.slug}` : `/u/${playerEntry?.cfHandle ?? s.handle}`}
+                              className="font-semibold hover:underline"
+                            >
+                              {s.handle}
+                            </Link>
+                            {s.tier && (
+                              <span className={`border border-line/50 px-1 py-0.5 font-pixel text-[7px] uppercase ${DIFF_STYLE[s.tier]}`}>
+                                {tierLabelFor(s.tier, view.tournament.tierConfig)}
+                              </span>
+                            )}
+                            {s.seatLabel && (
+                              <span className="font-mono text-[10px] text-ink/70">🪑 {s.seatLabel}</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-xs text-ink/70">#{s.seed}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{s.rating || "unrated"}</td>
+                        <td className="px-3 py-2 font-mono text-xs">
+                          {s.wins}-{s.draws}-{s.losses}
+                        </td>
+                        <td className="px-3 py-2 font-pixel text-xs text-acm-dark">{fmtPoints(s.points)}</td>
+                        <td className="px-3 py-2 font-mono text-xs text-ink/70">{fmtPoints(s.buchholz)}</td>
+                      </tr>
+                    );
+                  });
+                })()}
               </tbody>
             </table>
           </div>
@@ -571,7 +642,10 @@ export function LiveBracket({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs text-ink/80">
                 <span className="border-2 border-line bg-surface px-2 py-0.5 font-pixel text-[8px]">{stageTheme.badge}</span>
-                <span>{stageTheme.bannerText} · each PXL avatar is unique to its player</span>
+                <span>
+                  {stageTheme.bannerText} · each PXL avatar is unique to its{" "}
+                  {view.tournament.participantMode === "team" ? "team" : "player"}
+                </span>
               </div>
               <button
                 type="button"
@@ -609,7 +683,7 @@ export function LiveBracket({
                                 <form action={spawnRoundAction}>
                                   <input type="hidden" name="tournamentId" value={view.tournament.id} />
                                   <input type="hidden" name="round" value={r} />
-                                  <button className="border-2 border-line bg-amber/60 px-2 py-0.5 font-pixel text-[8px] hover:bg-amber">
+                                  <button className="border-2 border-line bg-amber/60 px-2 py-0.5 font-pixel text-[8px] text-[#13162b] hover:bg-amber focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11">
                                     ▶ SPAWN
                                   </button>
                                 </form>
@@ -668,6 +742,7 @@ export function LiveBracket({
                                 <TreeMatchNode
                                   match={m}
                                   tournamentId={view.tournament.id}
+                                  tierConfig={view.tournament.tierConfig}
                                   isManager={isManager}
                                   isChampionMatch={isFinal}
                                   revealDelayMs={phase === "building" ? rIdx * 240 + slot * 40 : 0}
@@ -697,7 +772,7 @@ export function LiveBracket({
                           <form action={spawnRoundAction}>
                             <input type="hidden" name="tournamentId" value={view.tournament.id} />
                             <input type="hidden" name="round" value={r} />
-                            <button className="border-2 border-line bg-amber/60 px-2.5 py-1 font-pixel text-[8px] hover:bg-amber">
+                            <button className="border-2 border-line bg-amber/60 px-2.5 py-1 font-pixel text-[8px] text-[#13162b] hover:bg-amber focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11">
                               ▶ SPAWN ROUND {r}
                             </button>
                           </form>
@@ -709,6 +784,7 @@ export function LiveBracket({
                             key={m.id}
                             match={m}
                             tournamentId={view.tournament.id}
+                            tierConfig={view.tournament.tierConfig}
                             isManager={isManager}
                             isChampionMatch={false}
                             revealDelayMs={phase === "building" ? idx * 50 : 0}

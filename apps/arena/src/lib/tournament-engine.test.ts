@@ -3,14 +3,25 @@ import assert from "node:assert/strict";
 import {
   bracketSizeFor,
   buildKnockoutBracket,
+  canSeeMatchCompileOutput,
   checkEligibility,
   computeSwissStandings,
   knockoutSeedOrder,
+  normalizeCohortTags,
+  normalizeTierConfig,
   pairSwissRound,
+  parseSeatList,
   parseTournamentProblemInput,
   pickDifficultyForMatch,
+  pickDifficultyForMatchV2,
+  randomizeOnsiteSeats,
+  resolveMatchViewerAccess,
+  resolveStudentTier,
+  resolveTeamTier,
   roundLabel,
+  seedParticipants,
   seedPlayers,
+  tierLabelFor,
 } from "./tournament-engine";
 
 test("parseTournamentProblemInput: problemset, contest, public gym, private group/polygon, and short keys", () => {
@@ -159,4 +170,221 @@ test("checkEligibility & roundLabel", () => {
   assert.equal(roundLabel(2, 3, "knockout"), "Semifinals");
   assert.equal(roundLabel(3, 3, "knockout"), "Final");
   assert.equal(roundLabel(2, 5, "swiss"), "Round 2");
+});
+
+test("resolveStudentTier & resolveTeamTier follow strict precedence (override -> club tag -> rating)", () => {
+  const cutoffs = { easyMaxRating: 1200, mediumMaxRating: 1600 };
+
+  assert.deepEqual(resolveStudentTier({ override: "hard", clubTier: "easy", rating: 900, cutoffs }), {
+    tier: "hard",
+    source: "override",
+  });
+  assert.deepEqual(resolveStudentTier({ override: null, clubTier: "medium", rating: 900, cutoffs }), {
+    tier: "medium",
+    source: "club_tag",
+  });
+  assert.deepEqual(resolveStudentTier({ override: null, clubTier: null, rating: null, cutoffs }), {
+    tier: "easy",
+    source: "rating",
+  });
+  assert.deepEqual(resolveStudentTier({ override: null, clubTier: null, rating: 1750, cutoffs }), {
+    tier: "hard",
+    source: "rating",
+  });
+
+  // Team derivation: max vs avg + override
+  const members = [
+    { clubTier: "easy" as const, rating: 900 },
+    { clubTier: null, rating: 1300 },
+    { clubTier: "hard" as const, rating: 1800 },
+  ];
+  assert.equal(resolveTeamTier({ members, derivation: "max", cutoffs }).tier, "hard");
+  assert.equal(resolveTeamTier({ members, derivation: "avg", cutoffs }).tier, "medium");
+  assert.deepEqual(resolveTeamTier({ override: "easy", members, derivation: "max", cutoffs }), {
+    tier: "easy",
+    source: "override",
+  });
+});
+
+test("normalizeTierConfig, tierLabelFor, and normalizeCohortTags clamp & default cleanly", () => {
+  const cfg = normalizeTierConfig({ easyLabel: "Div 3", mediumLabel: "  ", hardLabel: "Div 1", publicVisible: false, problemRule: "round_escalating" });
+  assert.equal(cfg.easyLabel, "Div 3");
+  assert.equal(cfg.mediumLabel, "Medium");
+  assert.equal(cfg.hardLabel, "Div 1");
+  assert.equal(cfg.publicVisible, false);
+  assert.equal(cfg.problemRule, "round_escalating");
+  assert.equal(tierLabelFor("easy", cfg), "Div 3");
+  assert.deepEqual(normalizeCohortTags("Freshman, Track A, freshman, ICPC Squad"), ["Freshman", "Track A", "ICPC Squad"]);
+});
+
+test("seedParticipants supports deterministic random and pot_balanced seeding", () => {
+  const base = [
+    { userId: "h1", rating: 1900, registeredAt: new Date(1), tier: "hard" as const },
+    { userId: "h2", rating: 1800, registeredAt: new Date(2), tier: "hard" as const },
+    { userId: "m1", rating: 1400, registeredAt: new Date(3), tier: "medium" as const },
+    { userId: "m2", rating: 1300, registeredAt: new Date(4), tier: "medium" as const },
+    { userId: "e1", rating: 900, registeredAt: new Date(5), tier: "easy" as const },
+    { userId: "e2", rating: 800, registeredAt: new Date(6), tier: "easy" as const },
+  ];
+
+  const rA = seedParticipants(base, "random", "seed-xyz");
+  const rB = seedParticipants([...base].reverse(), "random", "seed-xyz");
+  assert.deepEqual(
+    rA.map((p) => p.userId),
+    rB.map((p) => p.userId),
+  );
+
+  const pb = seedParticipants(base, "pot_balanced", "seed-xyz");
+  // Hard pot occupies seeds 1-2, Medium 3-4, Easy 5-6
+  assert.deepEqual(new Set(pb.slice(0, 2).map((p) => p.userId)), new Set(["h1", "h2"]));
+  assert.deepEqual(new Set(pb.slice(2, 4).map((p) => p.userId)), new Set(["m1", "m2"]));
+  assert.deepEqual(new Set(pb.slice(4, 6).map((p) => p.userId)), new Set(["e1", "e2"]));
+});
+
+test("pickDifficultyForMatchV2 handles tier_matrix and round_escalating", () => {
+  const cutoffs = { easyMaxRating: 1200, mediumMaxRating: 1600 };
+  assert.equal(
+    pickDifficultyForMatchV2({ tierA: "easy", tierB: "easy", round: 1, totalRounds: 3, rule: "tier_matrix", cutoffs }),
+    "easy",
+  );
+  assert.equal(
+    pickDifficultyForMatchV2({ tierA: "easy", tierB: "hard", round: 1, totalRounds: 3, rule: "tier_matrix", cutoffs }),
+    "medium",
+  );
+  assert.equal(
+    pickDifficultyForMatchV2({ tierA: "hard", tierB: "hard", round: 1, totalRounds: 3, rule: "tier_matrix", cutoffs }),
+    "hard",
+  );
+
+  assert.equal(
+    pickDifficultyForMatchV2({ round: 1, totalRounds: 3, rule: "round_escalating", cutoffs }),
+    "easy",
+  );
+  assert.equal(
+    pickDifficultyForMatchV2({ round: 2, totalRounds: 3, rule: "round_escalating", cutoffs }),
+    "medium",
+  );
+  assert.equal(
+    pickDifficultyForMatchV2({ round: 3, totalRounds: 3, rule: "round_escalating", cutoffs }),
+    "hard",
+  );
+});
+
+test("parseSeatList and randomizeOnsiteSeats separate opponents, handle numbered room prefixes, and consume distinct stage PCs", () => {
+  const seats = parseSeatList("Lab A-01..06");
+  assert.deepEqual(seats, ["Lab A-01", "Lab A-02", "Lab A-03", "Lab A-04", "Lab A-05", "Lab A-06"]);
+  assert.deepEqual(parseSeatList("Lab 201-01..03"), ["Lab 201-01", "Lab 201-02", "Lab 201-03"]);
+
+  const assigned = randomizeOnsiteSeats({
+    matches: [
+      { id: "m1", round: 1, slot: 0, playerAId: "u1", playerBId: "u2", status: "scheduled" },
+      { id: "m2", round: 2, slot: 0, playerAId: "u3", playerBId: "u4", status: "live" },
+      { id: "m3", round: 2, slot: 1, playerAId: "u6", playerBId: "u7", status: "live" },
+    ],
+    playerIds: ["u1", "u2", "u3", "u4", "u5", "u6", "u7"],
+    seatPool: seats,
+    stageSeats: ["Stage-1", "Stage-2"],
+    finalRound: 2,
+    drawSeed: "onsite-2026",
+  });
+
+  // Only Board 1 of the final round consumes Stage-1 / Stage-2; Board 2 gets distinct lab seats!
+  assert.deepEqual(assigned.matchSeats.get("m2"), { seatA: "Stage-1", seatB: "Stage-2" });
+  const m3Seats = assigned.matchSeats.get("m3")!;
+  assert.notEqual(m3Seats.seatA, "Stage-1");
+  assert.notEqual(m3Seats.seatB, "Stage-2");
+  // Opponents in m1 get seats from opposite halves (01..03 vs 04..06)
+  const m1Seats = assigned.matchSeats.get("m1")!;
+  assert.ok(["Lab A-01", "Lab A-02", "Lab A-03"].includes(m1Seats.seatA));
+  assert.ok(["Lab A-04", "Lab A-05", "Lab A-06"].includes(m1Seats.seatB));
+  // Remaining lobby player gets a seat too
+  assert.ok(assigned.playerSeats.has("u5"));
+});
+
+test("randomizeOnsiteSeats handles empty pool safely and never assigns identical seats to opponents in overflow", () => {
+  const empty = randomizeOnsiteSeats({
+    matches: [{ id: "m1", round: 1, slot: 0, playerAId: "u1", playerBId: "u2", status: "live" }],
+    playerIds: ["u1", "u2"],
+    seatPool: [],
+    finalRound: 1,
+    drawSeed: "empty-pool",
+  });
+  assert.equal(empty.matchSeats.size, 0);
+  assert.equal(empty.playerSeats.size, 0);
+
+  // Small 2-PC lab with 3 concurrent matches -> every match must still separate seatA !== seatB
+  const tight = randomizeOnsiteSeats({
+    matches: [
+      { id: "m1", round: 1, slot: 0, playerAId: "u1", playerBId: "u2", status: "live" },
+      { id: "m2", round: 1, slot: 1, playerAId: "u3", playerBId: "u4", status: "live" },
+      { id: "m3", round: 1, slot: 2, playerAId: "u5", playerBId: "u6", status: "live" },
+    ],
+    playerIds: ["u1", "u2", "u3", "u4", "u5", "u6"],
+    seatPool: ["PC-1", "PC-2"],
+    finalRound: 2,
+    drawSeed: "tight-lab",
+  });
+  for (const [, pair] of tight.matchSeats.entries()) {
+    assert.notEqual(pair.seatA, pair.seatB);
+  }
+});
+
+test("pickDifficultyForMatchV2 covers round_escalating across 1-5 rounds and asymmetric tier_matrix pairs", () => {
+  const cutoffs = { easyMaxRating: 1200, mediumMaxRating: 1600 };
+  assert.equal(pickDifficultyForMatchV2({ tierA: "easy", tierB: "medium", round: 1, totalRounds: 3, rule: "tier_matrix", cutoffs }), "easy");
+  assert.equal(pickDifficultyForMatchV2({ tierA: "medium", tierB: "hard", round: 1, totalRounds: 3, rule: "tier_matrix", cutoffs }), "medium");
+  assert.equal(pickDifficultyForMatchV2({ round: 1, totalRounds: 1, rule: "round_escalating", cutoffs }), "medium");
+  assert.equal(pickDifficultyForMatchV2({ round: 1, totalRounds: 2, rule: "round_escalating", cutoffs }), "easy");
+  assert.equal(pickDifficultyForMatchV2({ round: 2, totalRounds: 2, rule: "round_escalating", cutoffs }), "hard");
+  assert.equal(pickDifficultyForMatchV2({ round: 1, totalRounds: 4, rule: "round_escalating", cutoffs }), "easy");
+  assert.equal(pickDifficultyForMatchV2({ round: 3, totalRounds: 4, rule: "round_escalating", cutoffs }), "medium");
+  assert.equal(pickDifficultyForMatchV2({ round: 4, totalRounds: 4, rule: "round_escalating", cutoffs }), "hard");
+  assert.equal(pickDifficultyForMatchV2({ round: 1, totalRounds: 5, rule: "round_escalating", cutoffs }), "easy");
+  assert.equal(pickDifficultyForMatchV2({ round: 3, totalRounds: 5, rule: "round_escalating", cutoffs }), "medium");
+  assert.equal(pickDifficultyForMatchV2({ round: 5, totalRounds: 5, rule: "round_escalating", cutoffs }), "hard");
+});
+
+test("resolveMatchViewerAccess and canSeeMatchCompileOutput enforce frozen rosters, conflict refusal, and opponent redaction", () => {
+  const teamMatch = {
+    playerAId: "capA",
+    playerBId: "capB",
+    teamAId: "teamA",
+    teamBId: "teamB",
+    rosterA: ["capA", "mateA"],
+    rosterB: ["capB", "mateB"],
+  };
+
+  // Frozen teammate gets side A access and can see teammate compileOutput, NOT opponent's
+  const mateAAccess = resolveMatchViewerAccess({ ...teamMatch, viewerId: "mateA" });
+  assert.equal(mateAAccess.side, "a");
+  assert.equal(mateAAccess.entryUserId, "capA");
+  assert.equal(mateAAccess.conflict, false);
+  assert.equal(canSeeMatchCompileOutput({ viewerId: "mateA", isManager: false, submissionUserId: "capA", access: mateAAccess }), true);
+  assert.equal(canSeeMatchCompileOutput({ viewerId: "mateA", isManager: false, submissionUserId: "mateB", access: mateAAccess }), false);
+
+  // Mid-match ringer not in frozen roster gets denied completely
+  const ringerAccess = resolveMatchViewerAccess({ ...teamMatch, viewerId: "ringer" });
+  assert.equal(ringerAccess.side, null);
+  assert.equal(ringerAccess.entryUserId, null);
+  assert.equal(canSeeMatchCompileOutput({ viewerId: "ringer", isManager: false, submissionUserId: "capA", access: ringerAccess }), false);
+
+  // Former registrant removed from frozen roster gets denied even though playerAId === "capA"
+  const formerRegAccess = resolveMatchViewerAccess({
+    ...teamMatch,
+    rosterA: ["mateA"],
+    viewerId: "capA",
+  });
+  assert.equal(formerRegAccess.side, null);
+  assert.equal(formerRegAccess.entryUserId, null);
+
+  // Dual-team conflict refuses submission and teammate compileOutput
+  const conflictAccess = resolveMatchViewerAccess({
+    ...teamMatch,
+    rosterB: ["capB", "mateA"],
+    viewerId: "mateA",
+  });
+  assert.equal(conflictAccess.conflict, true);
+  assert.equal(conflictAccess.side, null);
+  assert.equal(canSeeMatchCompileOutput({ viewerId: "mateA", isManager: false, submissionUserId: "capA", access: conflictAccess }), false);
+  assert.equal(canSeeMatchCompileOutput({ viewerId: "mateA", isManager: true, submissionUserId: "capA", access: conflictAccess }), true);
 });

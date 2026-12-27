@@ -16,7 +16,11 @@ import { canManageIdeContest, createContestSession } from "@/lib/ide-contest";
 import { COUNTS, createMinidiv, DURATIONS, LETTERS_MODE } from "@/lib/minidiv";
 import { currentPolicy, guardFeatureWrite } from "@/lib/policy";
 import { canCreateTournament, createTournament } from "@/lib/tournaments";
-import type { TournamentFormat } from "@/lib/tournament-engine";
+import {
+  normalizeParticipantMode,
+  normalizeSeedingMode,
+  type TournamentFormat,
+} from "@/lib/tournament-engine";
 import { createIcpcContestAction } from "../icpc/actions";
 
 export type UnifiedCreateResult =
@@ -103,6 +107,8 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
     }
 
     const format: TournamentFormat = form.get("format") === "swiss" ? "swiss" : "knockout";
+    const participantMode = normalizeParticipantMode(form.get("participantMode"));
+    const seedingMode = normalizeSeedingMode(form.get("seedingMode"));
     const wantsIde = form.get("ideContestMode") === "on";
     const canProctor = wantsIde ? await canManageIdeContest(user) : false;
     const ideContestMode = wantsIde && canProctor;
@@ -129,6 +135,8 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
       deliveryMode,
       venue,
       problemSource,
+      participantMode,
+      seedingMode,
     });
     if (!res.ok) return { ok: false, error: res.error };
     if (isStaff) {

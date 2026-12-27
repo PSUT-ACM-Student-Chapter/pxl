@@ -138,6 +138,10 @@ export const users = pgTable(
     // Personal IDE starter templates by language ({ cpp?: string, java?: string, python?: string }).
     ideTemplates: jsonb("ide_templates").$type<Partial<Record<"cpp" | "java" | "python", string>>>().notNull().default({}),
 
+    // Club-wide student skill tier & cohort tags editable by committee/trainers for tournament matchmaking.
+    skillTier: text("skill_tier", { enum: ["easy", "medium", "hard"] }),
+    cohortTags: text("cohort_tags").array().notNull().default([]),
+
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -1668,6 +1672,20 @@ export const tournaments = pgTable(
     deliveryMode: text("delivery_mode", { enum: ["online", "onsite", "hybrid"] }).notNull().default("online"),
     venue: text("venue"),
     problemSource: text("problem_source", { enum: ["polygon", "codeforces", "links", "mixed"] }).notNull().default("codeforces"),
+    participantMode: text("participant_mode", { enum: ["solo", "team"] }).notNull().default("solo"),
+    seedingMode: text("seeding_mode", { enum: ["seeded", "random", "pot_balanced"] }).notNull().default("seeded"),
+    drawSeed: text("draw_seed"),
+    tierConfig: jsonb("tier_config")
+      .$type<{
+        easyLabel?: string;
+        mediumLabel?: string;
+        hardLabel?: string;
+        publicVisible?: boolean;
+        problemRule?: "tier_matrix" | "round_escalating";
+        teamTierDerivation?: "max" | "avg";
+      }>()
+      .notNull()
+      .default({}),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
@@ -1691,11 +1709,19 @@ export const tournamentPlayers = pgTable(
     points: integer("points").notNull().default(0),
     buchholz: integer("buchholz").notNull().default(0),
     eliminated: boolean("eliminated").notNull().default(false),
+    tierOverride: text("tier_override", { enum: ["easy", "medium", "hard"] }),
+    teamId: uuid("team_id").references(() => teams.id, { onDelete: "set null" }),
+    seatLabel: text("seat_label"),
+    rosterUserIds: uuid("roster_user_ids").array().notNull().default([]),
     registeredAt: timestamp("registered_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.tournamentId, t.userId] }),
     index("tournament_players_user_idx").on(t.userId),
+    uniqueIndex("tournament_players_tourney_team_uniq")
+      .on(t.tournamentId, t.teamId)
+      .where(sql`${t.teamId} IS NOT NULL`),
+    index("tournament_players_team_idx").on(t.teamId).where(sql`${t.teamId} IS NOT NULL`),
   ],
 );
 
@@ -1746,6 +1772,10 @@ export const tournamentMatches = pgTable(
     slot: integer("slot").notNull(),
     playerAId: uuid("player_a_id").references(() => users.id, { onDelete: "set null" }),
     playerBId: uuid("player_b_id").references(() => users.id, { onDelete: "set null" }),
+    teamAId: uuid("team_a_id").references(() => teams.id, { onDelete: "set null" }),
+    teamBId: uuid("team_b_id").references(() => teams.id, { onDelete: "set null" }),
+    seatA: text("seat_a"),
+    seatB: text("seat_b"),
     winnerId: uuid("winner_id").references(() => users.id, { onDelete: "set null" }),
     isDraw: boolean("is_draw").notNull().default(false),
     status: tournamentMatchStatusEnum("status").notNull().default("pending"),

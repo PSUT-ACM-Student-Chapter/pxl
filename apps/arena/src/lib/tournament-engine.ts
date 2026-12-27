@@ -427,3 +427,514 @@ export function checkEligibility(
   }
   return { ok: true };
 }
+
+// ---------------------------------------------------------------------------
+// Configurable Student Tiers, Solo/Team Modes, Smart Randomization & Seats
+// ---------------------------------------------------------------------------
+
+export type TournamentParticipantMode = "solo" | "team";
+export type TournamentSeedingMode = "seeded" | "random" | "pot_balanced";
+export type TournamentProblemRule = "tier_matrix" | "round_escalating";
+export type TeamTierDerivation = "max" | "avg";
+
+export type TournamentTierConfig = {
+  easyLabel: string;
+  mediumLabel: string;
+  hardLabel: string;
+  publicVisible: boolean;
+  problemRule: TournamentProblemRule;
+  teamTierDerivation: TeamTierDerivation;
+};
+
+export const DEFAULT_TIER_CONFIG: TournamentTierConfig = {
+  easyLabel: "Easy",
+  mediumLabel: "Medium",
+  hardLabel: "Hard",
+  publicVisible: true,
+  problemRule: "tier_matrix",
+  teamTierDerivation: "max",
+};
+
+export const TIER_LABEL_PRESETS: ReadonlyArray<{
+  id: string;
+  name: string;
+  easyLabel: string;
+  mediumLabel: string;
+  hardLabel: string;
+}> = [
+  { id: "default", name: "Easy / Medium / Hard", easyLabel: "Easy", mediumLabel: "Medium", hardLabel: "Hard" },
+  { id: "divs", name: "Div 3 / Div 2 / Div 1", easyLabel: "Div 3", mediumLabel: "Div 2", hardLabel: "Div 1" },
+  { id: "medals", name: "Bronze / Silver / Gold", easyLabel: "Bronze", mediumLabel: "Silver", hardLabel: "Gold" },
+  { id: "cats", name: "Bo / Socks / Whiskers", easyLabel: "Bo", mediumLabel: "Socks", hardLabel: "Whiskers" },
+];
+
+export const MAX_COHORT_TAGS = 6;
+export const MAX_COHORT_TAG_LEN = 24;
+
+export function normalizeSkillTier(raw: unknown): TournamentDifficulty | null {
+  if (typeof raw !== "string") return null;
+  const v = raw.trim().toLowerCase();
+  return v === "easy" || v === "medium" || v === "hard" ? v : null;
+}
+
+export function normalizeParticipantMode(raw: unknown): TournamentParticipantMode {
+  return raw === "team" ? "team" : "solo";
+}
+
+export function normalizeSeedingMode(raw: unknown): TournamentSeedingMode {
+  if (raw === "random" || raw === "pot_balanced") return raw;
+  return "seeded";
+}
+
+function cleanTierLabel(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const s = raw.replace(/\s+/g, " ").trim().slice(0, 24);
+  return s || fallback;
+}
+
+export function normalizeTierConfig(raw: unknown): TournamentTierConfig {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    easyLabel: cleanTierLabel(obj.easyLabel, DEFAULT_TIER_CONFIG.easyLabel),
+    mediumLabel: cleanTierLabel(obj.mediumLabel, DEFAULT_TIER_CONFIG.mediumLabel),
+    hardLabel: cleanTierLabel(obj.hardLabel, DEFAULT_TIER_CONFIG.hardLabel),
+    publicVisible: typeof obj.publicVisible === "boolean" ? obj.publicVisible : DEFAULT_TIER_CONFIG.publicVisible,
+    problemRule: obj.problemRule === "round_escalating" ? "round_escalating" : "tier_matrix",
+    teamTierDerivation: obj.teamTierDerivation === "avg" ? "avg" : "max",
+  };
+}
+
+export function tierLabelFor(tier: TournamentDifficulty, config?: Partial<TournamentTierConfig> | null): string {
+  const cfg = normalizeTierConfig(config);
+  if (tier === "easy") return cfg.easyLabel;
+  if (tier === "hard") return cfg.hardLabel;
+  return cfg.mediumLabel;
+}
+
+export function normalizeCohortTags(raw: string | readonly string[] | null | undefined): string[] {
+  if (!raw) return [];
+  const items = typeof raw === "string" ? raw.slice(0, 512).split(/[,;\n]+/) : raw;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const clean = String(item).replace(/\s+/g, " ").trim().slice(0, MAX_COHORT_TAG_LEN);
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= MAX_COHORT_TAGS) break;
+  }
+  return out;
+}
+
+export type TierResolutionSource = "override" | "club_tag" | "rating";
+
+export type ResolvedTier = {
+  tier: TournamentDifficulty;
+  source: TierResolutionSource;
+};
+
+const TIER_RANK: Record<TournamentDifficulty, number> = { easy: 0, medium: 1, hard: 2 };
+const RANK_TIER: readonly TournamentDifficulty[] = ["easy", "medium", "hard"];
+
+/**
+ * Resolve a student's skill tier in strict precedence order:
+ * 1. Per-event manual organizer override
+ * 2. Club-wide skill tag set by committee/trainers
+ * 3. Auto-bucket from CF/Arena rating cutoffs (unrated -> 800)
+ */
+export function resolveStudentTier(input: {
+  override?: TournamentDifficulty | null;
+  clubTier?: TournamentDifficulty | null;
+  rating?: number | null;
+  cutoffs: { easyMaxRating: number; mediumMaxRating: number };
+}): ResolvedTier {
+  if (input.override) return { tier: input.override, source: "override" };
+  if (input.clubTier) return { tier: input.clubTier, source: "club_tag" };
+  const effective = input.rating && input.rating > 0 ? input.rating : 800;
+  if (effective < input.cutoffs.easyMaxRating) return { tier: "easy", source: "rating" };
+  if (effective < input.cutoffs.mediumMaxRating) return { tier: "medium", source: "rating" };
+  return { tier: "hard", source: "rating" };
+}
+
+/**
+ * Resolve a team's skill tier: manual override wins; otherwise derived from roster
+ * via "max" (strongest member) or "avg" (rounded average of member tier ranks).
+ */
+export function resolveTeamTier(input: {
+  override?: TournamentDifficulty | null;
+  members: ReadonlyArray<{ clubTier?: TournamentDifficulty | null; rating?: number | null }>;
+  derivation: TeamTierDerivation;
+  cutoffs: { easyMaxRating: number; mediumMaxRating: number };
+}): ResolvedTier {
+  if (input.override) return { tier: input.override, source: "override" };
+  if (input.members.length === 0) return { tier: "easy", source: "rating" };
+  const resolved = input.members.map((m) =>
+    resolveStudentTier({ clubTier: m.clubTier, rating: m.rating, cutoffs: input.cutoffs }),
+  );
+  const anyClubTag = resolved.some((r) => r.source === "club_tag");
+  const ranks = resolved.map((r) => TIER_RANK[r.tier]);
+  const chosenRank =
+    input.derivation === "avg"
+      ? Math.round(ranks.reduce((a, b) => a + b, 0) / ranks.length)
+      : Math.max(...ranks);
+  const clamped = Math.max(0, Math.min(2, chosenRank));
+  return { tier: RANK_TIER[clamped], source: anyClubTag ? "club_tag" : "rating" };
+}
+
+/** Deterministic PRNG (Mulberry32 seeded via 32-bit FNV-1a) for reproducible draws & Stage Mode replays. */
+export function seededRng(seedStr: string): () => number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  let a = (h >>> 0) || 1;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function deterministicShuffle<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export type SmartSeedCandidate = SeedCandidate & {
+  tier?: TournamentDifficulty;
+};
+
+/**
+ * Assign tournament seeds according to the selected draw mode:
+ * - "seeded": Rating descending, registration time ascending (classic).
+ * - "random": Deterministic Fisher-Yates shuffle driven by `drawSeed`.
+ * - "pot_balanced": Partition into 3 tier pots (Hard / Medium / Easy), shuffle within each pot
+ *   using `drawSeed`, and assign seeds Hard -> Medium -> Easy so standard bracket folding
+ *   keeps top-pot players apart until later rounds while randomizing every matchup.
+ */
+export function seedParticipants(
+  players: readonly SmartSeedCandidate[],
+  mode: TournamentSeedingMode,
+  drawSeed: string,
+): SeededPlayer[] {
+  if (mode === "seeded") {
+    return seedPlayers([...players]);
+  }
+  const canonical = [...players].sort((a, b) => compareAscii(a.userId, b.userId));
+  const rng = seededRng(drawSeed || "pxl-default-seed");
+
+  if (mode === "random") {
+    return deterministicShuffle(canonical, rng).map((p, i) => ({
+      ...p,
+      seed: i + 1,
+      effectiveRating: p.rating ?? 0,
+    }));
+  }
+
+  // pot_balanced
+  const hardPot = deterministicShuffle(
+    canonical.filter((p) => p.tier === "hard"),
+    rng,
+  );
+  const mediumPot = deterministicShuffle(
+    canonical.filter((p) => p.tier === "medium" || !p.tier),
+    rng,
+  );
+  const easyPot = deterministicShuffle(
+    canonical.filter((p) => p.tier === "easy"),
+    rng,
+  );
+
+  return [...hardPot, ...mediumPot, ...easyPot].map((p, i) => ({
+    ...p,
+    seed: i + 1,
+    effectiveRating: p.rating ?? 0,
+  }));
+}
+
+/**
+ * Pick match problem difficulty supporting both:
+ * - "tier_matrix": combines resolved player/team tiers (or falls back to rating cutoffs).
+ *   Matrix: E+E -> Easy, E+M -> Easy, M+M -> Medium, E+H -> Medium, M+H -> Medium, H+H -> Hard.
+ * - "round_escalating": R1 Easy -> Middle rounds Medium -> Final Hard.
+ */
+export function pickDifficultyForMatchV2(input: {
+  tierA?: TournamentDifficulty | null;
+  tierB?: TournamentDifficulty | null;
+  ratingA?: number | null;
+  ratingB?: number | null;
+  round: number;
+  totalRounds: number;
+  rule: TournamentProblemRule;
+  cutoffs: { easyMaxRating: number; mediumMaxRating: number };
+}): TournamentDifficulty {
+  if (input.rule === "round_escalating") {
+    const total = Math.max(1, input.totalRounds);
+    if (total === 1) return "medium";
+    const progress = (Math.max(1, Math.min(total, input.round)) - 1) / (total - 1);
+    if (progress < 0.34) return "easy";
+    if (progress < 0.85) return "medium";
+    return "hard";
+  }
+
+  if (input.tierA && input.tierB) {
+    const rank = Math.floor((TIER_RANK[input.tierA] + TIER_RANK[input.tierB]) / 2);
+    return RANK_TIER[Math.max(0, Math.min(2, rank))];
+  }
+  return pickDifficultyForMatch(input.ratingA ?? null, input.ratingB ?? null, input.cutoffs);
+}
+
+/**
+ * Parse compact seat specs like "Lab A-1..24", "Lab 201-01..16", or comma/newline-separated names.
+ * Bounded to 128 seats and 4 KB input to prevent memory/ReDoS abuse.
+ */
+export function parseSeatList(raw: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (label: string) => {
+    const clean = label.replace(/\s+/g, " ").trim().slice(0, 32);
+    if (!clean || seen.has(clean.toLowerCase()) || out.length >= 128) return;
+    seen.add(clean.toLowerCase());
+    out.push(clean);
+  };
+
+  for (const part of raw.slice(0, 4096).split(/[,;\n]+/)) {
+    if (out.length >= 128) break;
+    const s = part.trim().slice(0, 80);
+    if (!s) continue;
+    // Split on ".." to avoid regex backtracking and support numbered room prefixes like "Lab 201-01..24".
+    const dots = s.indexOf("..");
+    if (dots > 0 && dots < s.length - 2) {
+      const left = s.slice(0, dots).trimEnd();
+      const right = s.slice(dots + 2).trimStart();
+      const lm = /^(.*?)(\d+)$/.exec(left);
+      const rm = /^(?:.*?)(\d+)$/.exec(right);
+      if (lm && rm) {
+        const prefix = lm[1];
+        const start = Number(lm[2]);
+        const end = Number(rm[1]);
+        const padLen = Math.min(lm[2].length, 6);
+        if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= 128) {
+          for (let n = start; n <= end && out.length < 128; n++) {
+            add(`${prefix}${String(n).padStart(padLen, "0")}`);
+          }
+          continue;
+        }
+      }
+    }
+    add(s);
+  }
+  return out;
+}
+
+export type SeatAssignmentResult = {
+  matchSeats: Map<string, { seatA: string; seatB: string }>;
+  playerSeats: Map<string, string>;
+};
+
+/**
+ * Deterministically assign onsite lab seats so opponents in the same match are separated
+ * (placed in different halves of the room when seats allow) and the top final-round match(es)
+ * consume distinct dedicated stage PCs when provided.
+ */
+export function randomizeOnsiteSeats(input: {
+  matches: ReadonlyArray<{
+    id: string;
+    round: number;
+    slot?: number;
+    playerAId: string | null;
+    playerBId: string | null;
+    status: string;
+  }>;
+  playerIds: readonly string[];
+  seatPool: readonly string[];
+  stageSeats?: readonly string[];
+  finalRound: number;
+  drawSeed: string;
+}): SeatAssignmentResult {
+  const rng = seededRng(`${input.drawSeed}:seats`);
+  const matchSeats = new Map<string, { seatA: string; seatB: string }>();
+  const playerSeats = new Map<string, string>();
+
+  const stage = (input.stageSeats ?? []).filter(Boolean);
+  if (input.seatPool.length === 0) {
+    return { matchSeats, playerSeats };
+  }
+  const lab = [...input.seatPool];
+
+  // Separate halves of the lab so playerA gets a seat from the left half and playerB from the right half.
+  const mid = Math.ceil(lab.length / 2);
+  const leftHalf = deterministicShuffle(lab.slice(0, mid), rng);
+  const rightHalf = deterministicShuffle(lab.slice(mid), rng);
+  const combinedShuffled = deterministicShuffle(lab, rng);
+
+  // Deterministically prioritize latest rounds, then lowest slot (e.g. Board 1 in Swiss final round).
+  const activeMatches = input.matches
+    .filter((m) => m.playerAId && m.playerBId && (m.status === "live" || m.status === "scheduled"))
+    .sort((a, b) => {
+      if (b.round !== a.round) return b.round - a.round;
+      const sa = a.slot ?? 0;
+      const sb = b.slot ?? 0;
+      if (sa !== sb) return sa - sb;
+      return compareAscii(a.id, b.id);
+    });
+
+  let stageIdx = 0;
+  let leftIdx = 0;
+  let rightIdx = 0;
+  let fallbackIdx = 0;
+  let overflowCycle = 0;
+  const usedSeats = new Set<string>();
+
+  const takeUnused = (pool: string[], startIdx: number): { seat: string | null; nextIdx: number } => {
+    let i = startIdx;
+    while (i < pool.length) {
+      const candidate = pool[i++];
+      if (!usedSeats.has(candidate)) {
+        usedSeats.add(candidate);
+        return { seat: candidate, nextIdx: i };
+      }
+    }
+    return { seat: null, nextIdx: i };
+  };
+
+  const nextOverflowSeat = (avoid?: string | null): string => {
+    for (let tries = 0; tries < combinedShuffled.length; tries++) {
+      const seat = combinedShuffled[overflowCycle % combinedShuffled.length]!;
+      overflowCycle++;
+      if (!avoid || seat !== avoid || combinedShuffled.length === 1) {
+        return seat;
+      }
+    }
+    return combinedShuffled[0]!;
+  };
+
+  for (const m of activeMatches) {
+    let seatA: string | null = null;
+    let seatB: string | null = null;
+
+    if (m.round === input.finalRound && stageIdx + 1 < stage.length) {
+      seatA = stage[stageIdx++];
+      seatB = stage[stageIdx++];
+      usedSeats.add(seatA);
+      usedSeats.add(seatB);
+    } else {
+      const aRes = takeUnused(leftHalf, leftIdx);
+      leftIdx = aRes.nextIdx;
+      seatA = aRes.seat;
+
+      const bRes = takeUnused(rightHalf, rightIdx);
+      rightIdx = bRes.nextIdx;
+      seatB = bRes.seat;
+
+      if (!seatA) {
+        const fb = takeUnused(combinedShuffled, fallbackIdx);
+        fallbackIdx = fb.nextIdx;
+        seatA = fb.seat ?? nextOverflowSeat(seatB);
+      }
+      if (!seatB) {
+        const fb = takeUnused(combinedShuffled, fallbackIdx);
+        fallbackIdx = fb.nextIdx;
+        seatB = fb.seat ?? nextOverflowSeat(seatA);
+      }
+    }
+
+    matchSeats.set(m.id, { seatA, seatB });
+    if (m.playerAId && !playerSeats.has(m.playerAId)) playerSeats.set(m.playerAId, seatA);
+    if (m.playerBId && !playerSeats.has(m.playerBId)) playerSeats.set(m.playerBId, seatB);
+  }
+
+  // Assign remaining registered players (e.g. bye or pre-lock lobby) deterministically.
+  const remainingPlayers = deterministicShuffle(
+    [...input.playerIds.filter((pid) => !playerSeats.has(pid))].sort(compareAscii),
+    rng,
+  );
+  for (const pid of remainingPlayers) {
+    const fb = takeUnused(combinedShuffled, fallbackIdx);
+    fallbackIdx = fb.nextIdx;
+    const seat = fb.seat ?? nextOverflowSeat();
+    playerSeats.set(pid, seat);
+  }
+
+  return { matchSeats, playerSeats };
+}
+
+export type MatchViewerAccess = {
+  side: "a" | "b" | null;
+  entryUserId: string | null;
+  teamId: string | null;
+  conflict: boolean;
+  sameTeamUserIds: Set<string>;
+};
+
+/**
+ * Pure authorization resolver for solo and team tournament match rooms.
+ * When teamAId/teamBId is set, authorization checks strictly against the frozen team roster
+ * (never falling back to registrant userId alone) and flags dual-team conflicts.
+ */
+export function resolveMatchViewerAccess(input: {
+  playerAId: string | null;
+  playerBId: string | null;
+  teamAId: string | null;
+  teamBId: string | null;
+  rosterA: readonly string[];
+  rosterB: readonly string[];
+  viewerId: string | null;
+}): MatchViewerAccess {
+  if (!input.viewerId) {
+    return { side: null, entryUserId: null, teamId: null, conflict: false, sameTeamUserIds: new Set() };
+  }
+  const inA = Boolean(
+    input.playerAId && (input.teamAId ? input.rosterA.includes(input.viewerId) : input.playerAId === input.viewerId),
+  );
+  const inB = Boolean(
+    input.playerBId && (input.teamBId ? input.rosterB.includes(input.viewerId) : input.playerBId === input.viewerId),
+  );
+  if (inA && inB) {
+    return { side: null, entryUserId: null, teamId: null, conflict: true, sameTeamUserIds: new Set() };
+  }
+  if (inA && input.playerAId) {
+    return {
+      side: "a",
+      entryUserId: input.playerAId,
+      teamId: input.teamAId,
+      conflict: false,
+      sameTeamUserIds: new Set(input.teamAId ? input.rosterA : [input.playerAId]),
+    };
+  }
+  if (inB && input.playerBId) {
+    return {
+      side: "b",
+      entryUserId: input.playerBId,
+      teamId: input.teamBId,
+      conflict: false,
+      sameTeamUserIds: new Set(input.teamBId ? input.rosterB : [input.playerBId]),
+    };
+  }
+  return { side: null, entryUserId: null, teamId: null, conflict: false, sameTeamUserIds: new Set() };
+}
+
+/** Whether a viewer may read compiler diagnostics for a specific submission in a match room. */
+export function canSeeMatchCompileOutput(input: {
+  viewerId: string | null;
+  isManager: boolean;
+  submissionUserId: string;
+  access: MatchViewerAccess;
+}): boolean {
+  if (!input.viewerId) return false;
+  if (input.isManager) return true;
+  if (input.viewerId === input.submissionUserId) return true;
+  if (input.access.conflict || !input.access.teamId) return false;
+  return input.access.sameTeamUserIds.has(input.submissionUserId);
+}

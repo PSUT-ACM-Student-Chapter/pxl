@@ -274,6 +274,9 @@ export async function extractTournamentEvent(
 ): Promise<Result<{ bundle: ExtractedEventBundle }>> {
   const [t] = await db.select().from(tournaments).where(eq(tournaments.id, tournamentId));
   if (!t) return { ok: false, error: "Tournament not found." };
+  if (t.participantMode !== "solo") {
+    return { ok: false, error: "Team tournaments cannot be Arena Rated." };
+  }
   if (!t.arenaRated) {
     return { ok: false, error: "This tournament was not created as Arena Rated." };
   }

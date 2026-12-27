@@ -1,4 +1,5 @@
 import "server-only";
+import { randomBytes } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   db,
@@ -8,6 +9,8 @@ import {
   problemTries,
   semesters,
   solves,
+  teamMembers,
+  teams,
   tournamentMatches,
   tournamentPlayers,
   tournamentProblems,
@@ -37,13 +40,24 @@ import {
   buildKnockoutBracket,
   checkEligibility,
   computeSwissStandings,
+  normalizeParticipantMode,
+  normalizeSeedingMode,
+  normalizeSkillTier,
+  normalizeTierConfig,
   pairSwissRound,
+  parseSeatList,
   parseTournamentProblemInput,
-  pickDifficultyForMatch,
+  pickDifficultyForMatchV2,
+  randomizeOnsiteSeats,
+  resolveStudentTier,
+  resolveTeamTier,
   roundLabel,
-  seedPlayers,
+  seedParticipants,
   type TournamentDifficulty,
   type TournamentFormat,
+  type TournamentParticipantMode,
+  type TournamentSeedingMode,
+  type TournamentTierConfig,
 } from "./tournament-engine";
 import {
   parseVaultOrTournamentProblemLink,
@@ -196,9 +210,16 @@ export const activeTournamentBanner = cached(
         id: tournaments.id,
         title: tournaments.title,
         winnerHandle: users.cfHandle,
+        winnerName: users.name,
+        winnerTeamName: teams.name,
       })
       .from(tournaments)
       .leftJoin(users, eq(users.id, tournaments.winnerId))
+      .leftJoin(
+        tournamentPlayers,
+        and(eq(tournamentPlayers.tournamentId, tournaments.id), eq(tournamentPlayers.userId, tournaments.winnerId)),
+      )
+      .leftJoin(teams, eq(teams.id, tournamentPlayers.teamId))
       .where(
         and(
           eq(tournaments.status, "finished"),
@@ -209,11 +230,12 @@ export const activeTournamentBanner = cached(
       .orderBy(desc(tournaments.createdAt))
       .limit(1);
 
-    if (recent?.winnerHandle) {
+    const recentWinnerLabel = recent?.winnerTeamName ?? recent?.winnerHandle ?? recent?.winnerName ?? null;
+    if (recent && recentWinnerLabel) {
       return {
         tone: "champion",
         icon: "🏆",
-        text: `${recent.winnerHandle} won ${recent.title}!`,
+        text: `${recentWinnerLabel} won ${recent.title}!`,
         href: `/tournaments/${recent.id}`,
         cta: "VIEW BRACKET ▶",
       };
@@ -224,6 +246,57 @@ export const activeTournamentBanner = cached(
   ["arena:tournament-banner"],
   { revalidate: 60, tags: ["tournaments"] },
 );
+
+/** Resolve display labels (team name for team entries, else CF handle or user name) for every entry in a tournament. */
+export async function resolveTournamentEntryLabels(tournamentId: string): Promise<Map<string, string>> {
+  const rows = await db
+    .select({
+      userId: tournamentPlayers.userId,
+      teamName: teams.name,
+      cfHandle: users.cfHandle,
+      name: users.name,
+    })
+    .from(tournamentPlayers)
+    .innerJoin(users, eq(users.id, tournamentPlayers.userId))
+    .leftJoin(teams, eq(teams.id, tournamentPlayers.teamId))
+    .where(eq(tournamentPlayers.tournamentId, tournamentId));
+
+  return new Map(rows.map((r) => [r.userId, r.teamName ?? r.cfHandle ?? r.name ?? "Player"]));
+}
+
+/** Expand all unique participant user IDs for a tournament (including every frozen team roster member). */
+export async function expandTournamentParticipantUserIds(tournamentId: string): Promise<string[]> {
+  const rows = await db
+    .select({
+      userId: tournamentPlayers.userId,
+      teamId: tournamentPlayers.teamId,
+      rosterUserIds: tournamentPlayers.rosterUserIds,
+    })
+    .from(tournamentPlayers)
+    .where(eq(tournamentPlayers.tournamentId, tournamentId));
+
+  const out = new Set<string>();
+  const fallbackTeamIds: string[] = [];
+  for (const r of rows) {
+    if (r.teamId) {
+      if (r.rosterUserIds.length > 0) {
+        for (const uid of r.rosterUserIds) out.add(uid);
+      } else {
+        fallbackTeamIds.push(r.teamId);
+      }
+    } else {
+      out.add(r.userId);
+    }
+  }
+  if (fallbackTeamIds.length) {
+    const fallbackRows = await db
+      .select({ userId: teamMembers.userId })
+      .from(teamMembers)
+      .where(inArray(teamMembers.teamId, fallbackTeamIds));
+    for (const r of fallbackRows) out.add(r.userId);
+  }
+  return [...out];
+}
 
 /** Process any immediately due tournament slot; future slots are picked up by /api/cron/reminders. */
 async function startScheduler(tournamentId: string) {
@@ -260,6 +333,9 @@ export type CreateTournamentInput = {
   deliveryMode?: "online" | "onsite" | "hybrid";
   venue?: string | null;
   problemSource?: "polygon" | "codeforces" | "links" | "mixed";
+  participantMode?: TournamentParticipantMode;
+  seedingMode?: TournamentSeedingMode;
+  tierConfig?: Partial<TournamentTierConfig> | null;
 };
 
 export async function createTournament(creatorId: string, input: CreateTournamentInput): Promise<Result<{ id: string }>> {
@@ -278,6 +354,20 @@ export async function createTournament(creatorId: string, input: CreateTournamen
   const ideContestMode = Boolean(input.ideContestMode);
   const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
   const deliveryMode = normalizeDeliveryMode(input.deliveryMode, "online");
+  const participantMode = normalizeParticipantMode(input.participantMode);
+  const problemSource = normalizeProblemSource(
+    input.problemSource,
+    participantMode === "team" ? "polygon" : "codeforces",
+  );
+  if (participantMode === "team" && problemSource === "codeforces") {
+    return {
+      ok: false,
+      error: "Team tournaments require Polygon (native judge), Links (manual), or Mixed problems — Codeforces 1v1 polling tracks solo handles only.",
+    };
+  }
+  const seedingMode = normalizeSeedingMode(input.seedingMode);
+  const tierConfig = normalizeTierConfig(input.tierConfig);
+  const isTeamMode = participantMode === "team";
 
   const [created] = await db
     .insert(tournaments)
@@ -292,13 +382,13 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       maxRating,
       allowUnrated: input.allowUnrated ?? true,
       matchDurationMin: Math.min(120, Math.max(15, input.matchDurationMin ?? 45)),
-      ratedDuels: input.ratedDuels ?? false,
-      arenaRated: input.arenaRated ?? false,
+      ratedDuels: isTeamMode ? false : (input.ratedDuels ?? false),
+      arenaRated: isTeamMode ? false : (input.arenaRated ?? false),
       ideContestMode,
       ideStrictMode,
       easyMaxRating: easyMax,
       mediumMaxRating: medMax,
-      cfFallback: input.cfFallback ?? true,
+      cfFallback: isTeamMode ? false : (input.cfFallback ?? true),
       easyTargetRating: input.easyTargetRating ?? 900,
       mediumTargetRating: input.mediumTargetRating ?? 1300,
       hardTargetRating: input.hardTargetRating ?? 1700,
@@ -307,7 +397,10 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       roundIntervalMin: Math.min(1440, Math.max(20, input.roundIntervalMin ?? 60)),
       deliveryMode,
       venue: normalizeVenue(input.venue, deliveryMode),
-      problemSource: normalizeProblemSource(input.problemSource, "codeforces"),
+      problemSource,
+      participantMode,
+      seedingMode,
+      tierConfig,
       createdBy: creatorId,
     })
     .returning();
@@ -323,9 +416,16 @@ export async function listTournaments() {
     .select({
       tournament: tournaments,
       winnerHandle: users.cfHandle,
+      winnerName: users.name,
+      winnerTeamName: teams.name,
     })
     .from(tournaments)
     .leftJoin(users, eq(users.id, tournaments.winnerId))
+    .leftJoin(
+      tournamentPlayers,
+      and(eq(tournamentPlayers.tournamentId, tournaments.id), eq(tournamentPlayers.userId, tournaments.winnerId)),
+    )
+    .leftJoin(teams, eq(teams.id, tournamentPlayers.teamId))
     .orderBy(desc(tournaments.createdAt))
     .limit(50);
 
@@ -360,22 +460,45 @@ export async function listTournaments() {
 
   return rows.map((r) => ({
     ...r.tournament,
-    winnerHandle: r.winnerHandle,
+    winnerHandle: r.winnerTeamName ?? r.winnerHandle ?? r.winnerName ?? null,
     playerCount: playerCountById.get(r.tournament.id) ?? 0,
     pool: poolById.get(r.tournament.id) ?? { easy: 0, medium: 0, hard: 0 },
   }));
+}
+
+/** Active non-archived teams a user belongs to (for registering in Team-vs-Team tournaments). */
+export async function listUserTeamsForTournament(userId: string) {
+  const rows = await db
+    .select({
+      id: teams.id,
+      name: teams.name,
+      role: teamMembers.role,
+    })
+    .from(teamMembers)
+    .innerJoin(teams, eq(teams.id, teamMembers.teamId))
+    .where(and(eq(teamMembers.userId, userId), isNull(teams.archivedAt)))
+    .orderBy(asc(teams.name));
+
+  if (!rows.length) return [];
+  const counts = await db
+    .select({ teamId: teamMembers.teamId, n: sql<number>`count(*)::int` })
+    .from(teamMembers)
+    .where(inArray(teamMembers.teamId, rows.map((r) => r.id)))
+    .groupBy(teamMembers.teamId);
+  const countById = new Map(counts.map((c) => [c.teamId, c.n]));
+  return rows.map((r) => ({ ...r, memberCount: countById.get(r.id) ?? 1 }));
 }
 
 // ---------------------------------------------------------------------------
 // Registration (serialized per tournament so maxPlayers can never be exceeded)
 // ---------------------------------------------------------------------------
 
-export async function registerPlayer(tournamentId: string, userId: string): Promise<Result> {
+export async function registerPlayer(tournamentId: string, userId: string, teamId?: string | null): Promise<Result> {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
-  if (!u || !u.cfHandle) return { ok: false, error: "Link your Codeforces handle first." };
+  if (!u) return { ok: false, error: "Account not found." };
 
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`treg:${tournamentId}`}))`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tourn:${tournamentId}`}))`);
     const [t] = await tx.select().from(tournaments).where(eq(tournaments.id, tournamentId));
     if (!t) return { ok: false as const, error: "Tournament not found." };
     if (t.status !== "registration") return { ok: false as const, error: "Registration is closed." };
@@ -383,14 +506,98 @@ export async function registerPlayer(tournamentId: string, userId: string): Prom
     const now = new Date();
     if (t.regClosesAt && now > t.regClosesAt) return { ok: false as const, error: "Registration window has closed." };
 
-    const elig = checkEligibility(u, t);
-    if (!elig.ok) return { ok: false as const, error: elig.reason };
-
-    const [{ n }] = await tx
-      .select({ n: sql<number>`count(*)::int` })
+    const existingEntries = await tx
+      .select({
+        teamId: tournamentPlayers.teamId,
+        userId: tournamentPlayers.userId,
+        rosterUserIds: tournamentPlayers.rosterUserIds,
+      })
       .from(tournamentPlayers)
       .where(eq(tournamentPlayers.tournamentId, tournamentId));
-    if (n >= t.maxPlayers) return { ok: false as const, error: "This bracket is full." };
+
+    if (t.participantMode === "team") {
+      if (!teamId) return { ok: false as const, error: "Pick one of your teams to register." };
+      if (existingEntries.some((e) => e.teamId === teamId)) {
+        return { ok: true as const };
+      }
+      if (existingEntries.length >= t.maxPlayers) return { ok: false as const, error: "This bracket is full." };
+
+      const [teamRow] = await tx
+        .select({ id: teams.id, name: teams.name, archivedAt: teams.archivedAt })
+        .from(teams)
+        .where(eq(teams.id, teamId))
+        .limit(1);
+      if (!teamRow || teamRow.archivedAt) return { ok: false as const, error: "Selected team is not active." };
+
+      const roster = await tx
+        .select({
+          userId: teamMembers.userId,
+          cfRating: users.cfRating,
+          cfMaxRating: users.cfMaxRating,
+          cfHandle: users.cfHandle,
+        })
+        .from(teamMembers)
+        .innerJoin(users, eq(users.id, teamMembers.userId))
+        .where(eq(teamMembers.teamId, teamId));
+
+      if (!roster.some((r) => r.userId === userId)) {
+        return { ok: false as const, error: "You must be a member of that team to register it." };
+      }
+
+      // Check rating gate across team members and prevent any member from entering on two teams.
+      for (const m of roster) {
+        const elig = checkEligibility(m, t);
+        if (!elig.ok) {
+          return { ok: false as const, error: `Team member ${m.cfHandle ?? "on roster"} is ineligible: ${elig.reason}` };
+        }
+      }
+
+      const rosterIds = [...new Set(roster.map((r) => r.userId))];
+      const rosterIdSet = new Set(rosterIds);
+      if (existingEntries.some((e) => rosterIdSet.has(e.userId) || e.rosterUserIds.some((uid) => rosterIdSet.has(uid)))) {
+        return { ok: false as const, error: "A member of your team is already registered in this bracket." };
+      }
+
+      const existingTeamIds = existingEntries
+        .filter((e) => e.teamId && e.rosterUserIds.length === 0)
+        .map((e) => e.teamId as string);
+      if (existingTeamIds.length) {
+        const [overlap] = await tx
+          .select({ userId: teamMembers.userId })
+          .from(teamMembers)
+          .where(and(inArray(teamMembers.teamId, existingTeamIds), inArray(teamMembers.userId, rosterIds)))
+          .limit(1);
+        if (overlap) {
+          return { ok: false as const, error: "One of your teammates is already registered on another team in this bracket." };
+        }
+      }
+
+      const maxMemberRating = Math.max(0, ...roster.map((r) => r.cfRating ?? 0));
+      const inserted = await tx
+        .insert(tournamentPlayers)
+        .values({
+          tournamentId,
+          userId,
+          teamId,
+          ratingAtReg: maxMemberRating,
+          rosterUserIds: rosterIds,
+        })
+        .onConflictDoNothing()
+        .returning({ userId: tournamentPlayers.userId });
+      if (!inserted.length) {
+        return { ok: false as const, error: "Could not register team — you or this team may already be entered." };
+      }
+      return { ok: true as const };
+    }
+
+    // Solo mode
+    if (existingEntries.some((e) => e.userId === userId)) return { ok: true as const };
+    if (existingEntries.length >= t.maxPlayers) return { ok: false as const, error: "This bracket is full." };
+    if (!u.cfHandle && t.problemSource === "codeforces") {
+      return { ok: false as const, error: "Link your Codeforces handle first." };
+    }
+    const elig = checkEligibility(u, t);
+    if (!elig.ok) return { ok: false as const, error: elig.reason };
 
     await tx
       .insert(tournamentPlayers)
@@ -398,6 +605,7 @@ export async function registerPlayer(tournamentId: string, userId: string): Prom
         tournamentId,
         userId,
         ratingAtReg: u.cfRating ?? 0,
+        rosterUserIds: [userId],
       })
       .onConflictDoNothing();
     return { ok: true as const };
@@ -405,13 +613,170 @@ export async function registerPlayer(tournamentId: string, userId: string): Prom
 }
 
 export async function withdrawPlayer(tournamentId: string, userId: string): Promise<Result> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tourn:${tournamentId}`}))`);
+    const [t] = await tx.select().from(tournaments).where(eq(tournaments.id, tournamentId));
+    if (!t) return { ok: false as const, error: "Tournament not found." };
+    if (t.status !== "registration") {
+      return { ok: false as const, error: "You can only withdraw before the bracket is locked." };
+    }
+
+    if (t.participantMode === "team") {
+      const myTeams = await tx
+        .select({ teamId: teamMembers.teamId, role: teamMembers.role })
+        .from(teamMembers)
+        .where(eq(teamMembers.userId, userId));
+      const roleByTeamId = new Map(myTeams.map((r) => [r.teamId, r.role]));
+      const entries = await tx
+        .select({
+          userId: tournamentPlayers.userId,
+          teamId: tournamentPlayers.teamId,
+          rosterUserIds: tournamentPlayers.rosterUserIds,
+        })
+        .from(tournamentPlayers)
+        .where(eq(tournamentPlayers.tournamentId, tournamentId));
+
+      const target = entries.find((e) => {
+        if (e.teamId) {
+          return roleByTeamId.has(e.teamId) || e.rosterUserIds.includes(userId);
+        }
+        return e.userId === userId;
+      });
+      if (!target) return { ok: true as const };
+
+      if (target.teamId) {
+        const isRegistrant = target.userId === userId;
+        const isCaptain = roleByTeamId.get(target.teamId) === "captain";
+        if (!isRegistrant && !isCaptain) {
+          return {
+            ok: false as const,
+            error: "Only the team captain or the teammate who registered the team can withdraw it.",
+          };
+        }
+      }
+
+      await tx
+        .delete(tournamentPlayers)
+        .where(and(eq(tournamentPlayers.tournamentId, tournamentId), eq(tournamentPlayers.userId, target.userId)));
+      return { ok: true as const };
+    }
+
+    await tx
+      .delete(tournamentPlayers)
+      .where(and(eq(tournamentPlayers.tournamentId, tournamentId), eq(tournamentPlayers.userId, userId)));
+    return { ok: true as const };
+  });
+}
+
+/** Update per-tournament tier labels, visibility, problem-picking rule, and pre-lock draw mode. */
+export async function updateTournamentSettings(
+  tournamentId: string,
+  input: {
+    seedingMode?: TournamentSeedingMode;
+    tierConfig?: Partial<TournamentTierConfig>;
+  },
+): Promise<Result<{ seedingMode: TournamentSeedingMode }>> {
   const [t] = await db.select().from(tournaments).where(eq(tournaments.id, tournamentId));
   if (!t) return { ok: false, error: "Tournament not found." };
-  if (t.status !== "registration") return { ok: false, error: "You can only withdraw before the bracket is locked." };
+
+  const currentCfg = normalizeTierConfig(t.tierConfig);
+  const nextCfg = normalizeTierConfig({ ...currentCfg, ...(input.tierConfig ?? {}) });
+  const canChangeSeeding = t.status === "registration" || t.status === "draft";
+  const nextSeeding = canChangeSeeding && input.seedingMode ? normalizeSeedingMode(input.seedingMode) : t.seedingMode;
+
   await db
-    .delete(tournamentPlayers)
-    .where(and(eq(tournamentPlayers.tournamentId, tournamentId), eq(tournamentPlayers.userId, userId)));
+    .update(tournaments)
+    .set({
+      tierConfig: nextCfg,
+      seedingMode: nextSeeding,
+    })
+    .where(eq(tournaments.id, tournamentId));
+  bustTag("tournaments");
+  return { ok: true, seedingMode: nextSeeding };
+}
+
+/** Set or clear a per-tournament manual tier override for a registered player/team entry. */
+export async function setTournamentPlayerTierOverride(
+  tournamentId: string,
+  entryUserId: string,
+  tierOverride: TournamentDifficulty | null,
+): Promise<Result> {
+  const clean = normalizeSkillTier(tierOverride);
+  const updated = await db
+    .update(tournamentPlayers)
+    .set({ tierOverride: clean })
+    .where(and(eq(tournamentPlayers.tournamentId, tournamentId), eq(tournamentPlayers.userId, entryUserId)))
+    .returning({ userId: tournamentPlayers.userId });
+  if (!updated.length) return { ok: false, error: "Participant not found in this tournament." };
   return { ok: true };
+}
+
+/** Randomize onsite lab seats for active matches and registered players (separating opponents, Finals on stage PCs). */
+export async function randomizeTournamentOnsiteSeats(
+  tournamentId: string,
+  seatSpec: string,
+  stageSpec = "",
+): Promise<Result<{ assignedPlayers: number; assignedMatches: number }>> {
+  const [t] = await db.select().from(tournaments).where(eq(tournaments.id, tournamentId));
+  if (!t) return { ok: false, error: "Tournament not found." };
+  if (t.deliveryMode === "online") {
+    return { ok: false, error: "Seat randomizer is only available for Onsite or Hybrid tournaments." };
+  }
+
+  const seatPool = parseSeatList(seatSpec);
+  if (seatPool.length < 2) {
+    return {
+      ok: false,
+      error: "Enter at least 2 onsite seats (for example: Lab A-01..20 or PC-1, PC-2).",
+    };
+  }
+  const stageSeats = parseSeatList(stageSpec);
+  const drawSeed = `${t.drawSeed || randomBytes(6).toString("hex")}:${randomBytes(4).toString("hex")}`;
+
+  const [players, matches] = await Promise.all([
+    db.select({ userId: tournamentPlayers.userId }).from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, tournamentId)),
+    db.select().from(tournamentMatches).where(eq(tournamentMatches.tournamentId, tournamentId)),
+  ]);
+
+  if (!players.length) return { ok: false, error: "No registered participants to seat yet." };
+
+  const result = randomizeOnsiteSeats({
+    matches,
+    playerIds: players.map((p) => p.userId),
+    seatPool,
+    stageSeats,
+    finalRound: Math.max(1, t.totalRounds || 1),
+    drawSeed,
+  });
+
+  await db.transaction(async (tx) => {
+    const matchEntries = [...result.matchSeats.entries()];
+    if (matchEntries.length) {
+      const mIds = matchEntries.map(([id]) => id);
+      const seatAs = matchEntries.map(([, s]) => s.seatA);
+      const seatBs = matchEntries.map(([, s]) => s.seatB);
+      await tx.execute(sql`
+        UPDATE tournament_matches AS tm
+        SET seat_a = v.seat_a, seat_b = v.seat_b
+        FROM unnest(${mIds}::uuid[], ${seatAs}::text[], ${seatBs}::text[]) AS v(id, seat_a, seat_b)
+        WHERE tm.id = v.id AND tm.tournament_id = ${tournamentId}::uuid
+      `);
+    }
+
+    const playerEntries = [...result.playerSeats.entries()];
+    if (playerEntries.length) {
+      const uIds = playerEntries.map(([uid]) => uid);
+      const seatLabels = playerEntries.map(([, seat]) => seat);
+      await tx.execute(sql`
+        UPDATE tournament_players AS tp
+        SET seat_label = v.seat_label
+        FROM unnest(${uIds}::uuid[], ${seatLabels}::text[]) AS v(user_id, seat_label)
+        WHERE tp.tournament_id = ${tournamentId}::uuid AND tp.user_id = v.user_id
+      `);
+    }
+  });
+
+  return { ok: true, assignedPlayers: result.playerSeats.size, assignedMatches: result.matchSeats.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +801,13 @@ export async function addBankProblem(
     };
   }
 
+  const [t] = await db
+    .select({ participantMode: tournaments.participantMode })
+    .from(tournaments)
+    .where(eq(tournaments.id, input.tournamentId))
+    .limit(1);
+  if (!t) return { ok: false, error: "Tournament not found." };
+
   let problemName = (input.customName ?? "").trim();
   let cfRating = input.cfRating ?? null;
   if (parsed.kind === "codeforces" && parsed.contestId < 100000 && !parsed.groupCode) {
@@ -454,12 +826,16 @@ export async function addBankProblem(
     .limit(1);
   if (existing) return { ok: false, error: `${parsed.problemKey} is already in this bracket's bank.` };
 
+  // Team brackets cannot use solo CF 1v1 auto-polling; open linked CF problems in Match Room (manual judging) instead.
+  const judgingMode: VaultJudgingMode =
+    t.participantMode === "team" && parsed.judgingMode === "cf_poll" ? "manual" : parsed.judgingMode;
+
   const [row] = await db
     .insert(tournamentProblems)
     .values({
       tournamentId: input.tournamentId,
       sourceKind: parsed.kind,
-      judgingMode: parsed.judgingMode,
+      judgingMode,
       problemKey: parsed.problemKey,
       problemName,
       problemUrl: parsed.problemUrl,
@@ -489,7 +865,7 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
   let discordPayload: { title: string; format: TournamentFormat; playerCount: number; matchups: string[] } | null = null;
 
   const res = await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tlock:${tournamentId}`}))`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`tourn:${tournamentId}`}))`);
     const [t] = await tx.select().from(tournaments).where(eq(tournaments.id, tournamentId));
     if (!t) return { ok: false as const, error: "Tournament not found." };
     if (t.status !== "registration" && t.status !== "draft") {
@@ -499,20 +875,109 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
     const regRows = await tx
       .select({
         userId: tournamentPlayers.userId,
+        teamId: tournamentPlayers.teamId,
+        rosterUserIds: tournamentPlayers.rosterUserIds,
+        tierOverride: tournamentPlayers.tierOverride,
         registeredAt: tournamentPlayers.registeredAt,
         cfRating: users.cfRating,
         cfHandle: users.cfHandle,
+        name: users.name,
+        skillTier: users.skillTier,
       })
       .from(tournamentPlayers)
       .innerJoin(users, eq(users.id, tournamentPlayers.userId))
       .where(eq(tournamentPlayers.tournamentId, tournamentId));
 
-    if (regRows.length < 2) return { ok: false as const, error: "Need at least 2 registered players to start." };
+    if (regRows.length < 2) return { ok: false as const, error: "Need at least 2 registered participants to start." };
 
-    const seeded = seedPlayers(
-      regRows.map((r) => ({ userId: r.userId, rating: r.cfRating, registeredAt: r.registeredAt })),
+    const tierCfg = normalizeTierConfig(t.tierConfig);
+    const cutoffs = { easyMaxRating: t.easyMaxRating, mediumMaxRating: t.mediumMaxRating };
+
+    const teamIds = regRows.map((r) => r.teamId).filter((x): x is string => Boolean(x));
+    const frozenUserIds = [...new Set(regRows.flatMap((r) => (r.teamId ? r.rosterUserIds : [])))];
+    const fallbackTeamIds = regRows
+      .filter((r) => r.teamId && r.rosterUserIds.length === 0)
+      .map((r) => r.teamId as string);
+
+    const [teamRows, frozenUserRows, fallbackRosterRows] = await Promise.all([
+      teamIds.length
+        ? tx.select({ id: teams.id, name: teams.name }).from(teams).where(inArray(teams.id, teamIds))
+        : Promise.resolve([]),
+      frozenUserIds.length
+        ? tx
+            .select({ id: users.id, cfRating: users.cfRating, skillTier: users.skillTier })
+            .from(users)
+            .where(inArray(users.id, frozenUserIds))
+        : Promise.resolve([]),
+      fallbackTeamIds.length
+        ? tx
+            .select({
+              teamId: teamMembers.teamId,
+              cfRating: users.cfRating,
+              skillTier: users.skillTier,
+            })
+            .from(teamMembers)
+            .innerJoin(users, eq(users.id, teamMembers.userId))
+            .where(inArray(teamMembers.teamId, fallbackTeamIds))
+        : Promise.resolve([]),
+    ]);
+
+    const teamNameById = new Map(teamRows.map((tr) => [tr.id, tr.name]));
+    const frozenUserById = new Map(frozenUserRows.map((u) => [u.id, u]));
+    const fallbackByTeam = new Map<string, Array<{ clubTier: TournamentDifficulty | null; rating: number | null }>>();
+    for (const m of fallbackRosterRows) {
+      const list = fallbackByTeam.get(m.teamId) ?? [];
+      list.push({ clubTier: m.skillTier, rating: m.cfRating });
+      fallbackByTeam.set(m.teamId, list);
+    }
+
+    const drawSeed = t.drawSeed || randomBytes(8).toString("hex");
+    const seedingMode = normalizeSeedingMode(t.seedingMode);
+    const seeded = seedParticipants(
+      regRows.map((r) => {
+        const members = r.teamId
+          ? r.rosterUserIds.length > 0
+            ? r.rosterUserIds
+                .map((uid) => frozenUserById.get(uid))
+                .filter((u): u is NonNullable<typeof u> => Boolean(u))
+                .map((u) => ({ clubTier: u.skillTier, rating: u.cfRating }))
+            : (fallbackByTeam.get(r.teamId) ?? [])
+          : [];
+        const effectiveRating =
+          r.teamId && members.length
+            ? Math.max(0, ...members.map((m) => m.rating ?? 0))
+            : r.cfRating;
+        const resolved = r.teamId
+          ? resolveTeamTier({
+              override: r.tierOverride,
+              members,
+              derivation: tierCfg.teamTierDerivation,
+              cutoffs,
+            })
+          : resolveStudentTier({
+              override: r.tierOverride,
+              clubTier: r.skillTier,
+              rating: r.cfRating,
+              cutoffs,
+            });
+        return {
+          userId: r.userId,
+          rating: effectiveRating,
+          registeredAt: r.registeredAt,
+          tier: resolved.tier,
+        };
+      }),
+      seedingMode,
+      drawSeed,
     );
-    const handleById = new Map(regRows.map((r) => [r.userId, r.cfHandle ?? "unknown"]));
+
+    const teamIdByUserId = new Map(regRows.map((r) => [r.userId, r.teamId]));
+    const labelById = new Map(
+      regRows.map((r) => [
+        r.userId,
+        (r.teamId ? teamNameById.get(r.teamId) : null) ?? r.cfHandle ?? r.name ?? "unknown",
+      ]),
+    );
     const seedById = new Map(seeded.map((s) => [s.userId, s.seed]));
     const baseStart = t.startsAt && t.startsAt > new Date() ? t.startsAt : new Date(Date.now() + 2 * 60_000);
     const slotTime = (round: number) => new Date(baseStart.getTime() + (round - 1) * t.roundIntervalMin * 60_000);
@@ -520,16 +985,21 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
     // Atomically claim the status transition before inserting any matches.
     const claimed = await tx
       .update(tournaments)
-      .set({ status: "running", currentRound: 1, startsAt: baseStart })
+      .set({ status: "running", currentRound: 1, startsAt: baseStart, drawSeed })
       .where(and(eq(tournaments.id, tournamentId), or(eq(tournaments.status, "registration"), eq(tournaments.status, "draft"))))
       .returning({ id: tournaments.id });
     if (!claimed.length) return { ok: false as const, error: "Tournament is already running or finished." };
 
-    for (const s of seeded) {
-      await tx
-        .update(tournamentPlayers)
-        .set({ seed: s.seed, ratingAtReg: s.effectiveRating })
-        .where(and(eq(tournamentPlayers.tournamentId, tournamentId), eq(tournamentPlayers.userId, s.userId)));
+    if (seeded.length) {
+      const uIds = seeded.map((s) => s.userId);
+      const seedsArr = seeded.map((s) => s.seed);
+      const ratingsArr = seeded.map((s) => s.effectiveRating);
+      await tx.execute(sql`
+        UPDATE tournament_players AS tp
+        SET seed = v.seed, rating_at_reg = v.rating_at_reg
+        FROM unnest(${uIds}::uuid[], ${seedsArr}::int[], ${ratingsArr}::int[]) AS v(user_id, seed, rating_at_reg)
+        WHERE tp.tournament_id = ${tournamentId}::uuid AND tp.user_id = v.user_id
+      `);
     }
 
     let totalRounds = 0;
@@ -553,6 +1023,8 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
               slot: m.slot,
               playerAId: m.playerAId,
               playerBId: m.playerBId,
+              teamAId: m.playerAId ? teamIdByUserId.get(m.playerAId) ?? null : null,
+              teamBId: m.playerBId ? teamIdByUserId.get(m.playerBId) ?? null : null,
               winnerId: m.winnerId,
               status: m.status,
               scheduledAt: slotTime(m.round),
@@ -567,8 +1039,8 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
       round1Matchups = bracket.matches
         .filter((m) => m.round === 1 && (m.playerAId || m.playerBId))
         .map((m) => {
-          const a = m.playerAId ? `#${seedById.get(m.playerAId)} **${handleById.get(m.playerAId)}**` : "BYE";
-          const b = m.playerBId ? `#${seedById.get(m.playerBId)} **${handleById.get(m.playerBId)}**` : "BYE";
+          const a = m.playerAId ? `#${seedById.get(m.playerAId)} **${labelById.get(m.playerAId)}**` : "BYE";
+          const b = m.playerBId ? `#${seedById.get(m.playerBId)} **${labelById.get(m.playerBId)}**` : "BYE";
           return `${a} vs ${b}`;
         });
     } else {
@@ -585,6 +1057,8 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
           slot: p.slot,
           playerAId: p.playerAId,
           playerBId: p.playerBId,
+          teamAId: teamIdByUserId.get(p.playerAId) ?? null,
+          teamBId: p.playerBId ? teamIdByUserId.get(p.playerBId) ?? null : null,
           winnerId: isBye ? p.playerAId : null,
           status: isBye ? "bye" : "scheduled",
           scheduledAt: slotTime(1),
@@ -597,8 +1071,8 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
         }
       }
       round1Matchups = pairings.map((p) => {
-        const a = `#${seedById.get(p.playerAId)} **${handleById.get(p.playerAId)}**`;
-        const b = p.playerBId ? `#${seedById.get(p.playerBId)} **${handleById.get(p.playerBId)}**` : "BYE (+1 pt)";
+        const a = `#${seedById.get(p.playerAId)} **${labelById.get(p.playerAId)}**`;
+        const b = p.playerBId ? `#${seedById.get(p.playerBId)} **${labelById.get(p.playerBId)}**` : "BYE (+1 pt)";
         return `${a} vs ${b}`;
       });
     }
@@ -672,17 +1146,29 @@ type PickedProblem = {
 
 async function pickProblemForMatch(
   t: typeof tournaments.$inferSelect,
-  playerA: { userId: string; ratingAtReg: number },
-  playerB: { userId: string; ratingAtReg: number },
+  playerA: { userId: string; ratingAtReg: number; tier: TournamentDifficulty },
+  playerB: { userId: string; ratingAtReg: number; tier: TournamentDifficulty },
+  opts: { round: number; allParticipantUserIds: string[] },
 ): Promise<PickedProblem | null> {
-  const difficulty = pickDifficultyForMatch(playerA.ratingAtReg, playerB.ratingAtReg, {
-    easyMaxRating: t.easyMaxRating,
-    mediumMaxRating: t.mediumMaxRating,
+  const tierCfg = normalizeTierConfig(t.tierConfig);
+  const difficulty = pickDifficultyForMatchV2({
+    tierA: playerA.tier,
+    tierB: playerB.tier,
+    ratingA: playerA.ratingAtReg,
+    ratingB: playerB.ratingAtReg,
+    round: opts.round,
+    totalRounds: Math.max(1, t.totalRounds || 1),
+    rule: tierCfg.problemRule,
+    cutoffs: {
+      easyMaxRating: t.easyMaxRating,
+      mediumMaxRating: t.mediumMaxRating,
+    },
   });
   const targetRating =
     difficulty === "easy" ? t.easyTargetRating : difficulty === "medium" ? t.mediumTargetRating : t.hardTargetRating;
-  const tried = await attemptedInDb([playerA.userId, playerB.userId]);
-  const playerIds = new Set([playerA.userId, playerB.userId]);
+  const participantIds = [...new Set([playerA.userId, playerB.userId, ...opts.allParticipantUserIds])];
+  const tried = await attemptedInDb(participantIds);
+  const playerIds = new Set(participantIds);
 
   const poolRows = await db
     .select()
@@ -699,6 +1185,7 @@ async function pickProblemForMatch(
   const freshPool = poolRows.find(
     (p) =>
       (!p.addedBy || !playerIds.has(p.addedBy)) &&
+      (t.participantMode !== "team" || p.judgingMode !== "cf_poll") &&
       (p.sourceKind !== "codeforces" || p.groupCode != null || !tried.has(p.problemKey)),
   );
   if (freshPool) {
@@ -715,7 +1202,7 @@ async function pickProblemForMatch(
     };
   }
 
-  if (!t.cfFallback) return null;
+  if (!t.cfFallback || t.participantMode === "team") return null;
   const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(problems);
   if (!n) await syncProblems().catch(() => {});
 
@@ -766,16 +1253,118 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
   const [t] = await db.select().from(tournaments).where(eq(tournaments.id, m.tournamentId));
   if (!t) return { ok: false, error: "Tournament not found." };
 
-  const regPlayers = await db
-    .select()
-    .from(tournamentPlayers)
-    .where(and(eq(tournamentPlayers.tournamentId, t.id), inArray(tournamentPlayers.userId, [m.playerAId!, m.playerBId!])));
-  const pA = regPlayers.find((p) => p.userId === m.playerAId) ?? { userId: m.playerAId!, ratingAtReg: 800 };
-  const pB = regPlayers.find((p) => p.userId === m.playerBId) ?? { userId: m.playerBId!, ratingAtReg: 800 };
+  const tierCfg = normalizeTierConfig(t.tierConfig);
+  const cutoffs = { easyMaxRating: t.easyMaxRating, mediumMaxRating: t.mediumMaxRating };
 
-  const picked = await pickProblemForMatch(t, pA, pB);
+  const regPlayers = await db
+    .select({
+      userId: tournamentPlayers.userId,
+      ratingAtReg: tournamentPlayers.ratingAtReg,
+      tierOverride: tournamentPlayers.tierOverride,
+      teamId: tournamentPlayers.teamId,
+      rosterUserIds: tournamentPlayers.rosterUserIds,
+      skillTier: users.skillTier,
+      cfRating: users.cfRating,
+    })
+    .from(tournamentPlayers)
+    .innerJoin(users, eq(users.id, tournamentPlayers.userId))
+    .where(and(eq(tournamentPlayers.tournamentId, t.id), inArray(tournamentPlayers.userId, [m.playerAId!, m.playerBId!])));
+
+  const frozenUserIds = [...new Set(regPlayers.flatMap((r) => (r.teamId ? r.rosterUserIds : [])))];
+  const fallbackTeamIds = [
+    ...new Set(
+      [m.teamAId, m.teamBId].filter((tid): tid is string => {
+        if (!tid) return false;
+        const reg = regPlayers.find((p) => p.teamId === tid);
+        return !reg || reg.rosterUserIds.length === 0;
+      }),
+    ),
+  ];
+
+  const [frozenUserRows, fallbackRosterRows] = await Promise.all([
+    frozenUserIds.length
+      ? db
+          .select({ id: users.id, skillTier: users.skillTier, cfRating: users.cfRating })
+          .from(users)
+          .where(inArray(users.id, frozenUserIds))
+      : Promise.resolve([]),
+    fallbackTeamIds.length
+      ? db
+          .select({
+            teamId: teamMembers.teamId,
+            userId: teamMembers.userId,
+            skillTier: users.skillTier,
+            cfRating: users.cfRating,
+          })
+          .from(teamMembers)
+          .innerJoin(users, eq(users.id, teamMembers.userId))
+          .where(inArray(teamMembers.teamId, fallbackTeamIds))
+      : Promise.resolve([]),
+  ]);
+
+  const frozenUserById = new Map(frozenUserRows.map((u) => [u.id, u]));
+  const rosterIdsForSide = (uid: string, fallbackTeamId: string | null): string[] => {
+    const row = regPlayers.find((p) => p.userId === uid);
+    const tid = row?.teamId ?? fallbackTeamId;
+    if (!tid) return [uid];
+    if (row && row.rosterUserIds.length > 0) return row.rosterUserIds;
+    return fallbackRosterRows.filter((r) => r.teamId === tid).map((r) => r.userId);
+  };
+
+  const resolveSide = (uid: string, fallbackTeamId: string | null) => {
+    const row = regPlayers.find((p) => p.userId === uid);
+    const tid = row?.teamId ?? fallbackTeamId;
+    if (tid) {
+      const mems =
+        row && row.rosterUserIds.length > 0
+          ? row.rosterUserIds
+              .map((id) => frozenUserById.get(id))
+              .filter((u): u is NonNullable<typeof u> => Boolean(u))
+              .map((u) => ({ clubTier: u.skillTier, rating: u.cfRating }))
+          : fallbackRosterRows
+              .filter((r) => r.teamId === tid)
+              .map((x) => ({ clubTier: x.skillTier, rating: x.cfRating }));
+      const tier = resolveTeamTier({
+        override: row?.tierOverride ?? null,
+        members: mems,
+        derivation: tierCfg.teamTierDerivation,
+        cutoffs,
+      }).tier;
+      return { userId: uid, ratingAtReg: row?.ratingAtReg ?? 800, tier };
+    }
+    const tier = resolveStudentTier({
+      override: row?.tierOverride ?? null,
+      clubTier: row?.skillTier ?? null,
+      rating: row?.ratingAtReg || row?.cfRating || null,
+      cutoffs,
+    }).tier;
+    return { userId: uid, ratingAtReg: row?.ratingAtReg ?? 800, tier };
+  };
+
+  const pA = resolveSide(m.playerAId!, m.teamAId);
+  const pB = resolveSide(m.playerBId!, m.teamBId);
+  const allParticipantUserIds = [
+    ...new Set([
+      ...rosterIdsForSide(m.playerAId!, m.teamAId),
+      ...rosterIdsForSide(m.playerBId!, m.teamBId),
+    ]),
+  ];
+
+  const picked = await pickProblemForMatch(t, pA, pB, { round: m.round, allParticipantUserIds });
   if (!picked) {
-    return { ok: false, error: "No fresh problem available in this bracket's bank for this match's difficulty tier." };
+    return {
+      ok: false,
+      error:
+        t.participantMode === "team"
+          ? "No fresh Polygon or manual problem available in this team bracket's bank for this difficulty tier."
+          : "No fresh problem available in this bracket's bank for this match's difficulty tier.",
+    };
+  }
+  if (t.participantMode === "team" && picked.judgingMode === "cf_poll") {
+    return {
+      ok: false,
+      error: "Team matches cannot use Codeforces 1v1 auto-polling. Add a Polygon or manual link problem to this bracket's bank.",
+    };
   }
 
   // Atomically claim the match & curated problem before inserting the duel or opening native match room.
@@ -852,7 +1441,7 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
 
   if (txRes.ok && !txRes.already) {
     const matchUrl = txRes.duelId ? `/duels/${txRes.duelId}` : `/tournaments/${t.id}/match/${m.id}`;
-    await notifyMany([m.playerAId!, m.playerBId!], {
+    await notifyMany(allParticipantUserIds, {
       category: "duels",
       title: `Your tournament match is LIVE · ${t.title}`,
       body: `Round ${m.round} match has started (${t.matchDurationMin} min). Jump into the match room now!`,
@@ -880,11 +1469,7 @@ export async function spawnRoundDuels(tournamentId: string, round: number): Prom
     )
     .orderBy(asc(tournamentMatches.slot));
 
-  const playerIds = [...new Set(ready.flatMap((m) => [m.playerAId, m.playerBId]).filter((x): x is string => Boolean(x)))];
-  const people = playerIds.length
-    ? await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(inArray(users.id, playerIds))
-    : [];
-  const handleById = new Map(people.map((p) => [p.id, p.handle ?? "player"]));
+  const labelById = await resolveTournamentEntryLabels(tournamentId);
 
   let spawned = 0;
   const errors: string[] = [];
@@ -897,7 +1482,7 @@ export async function spawnRoundDuels(tournamentId: string, round: number): Prom
       spawned++;
       const watchUrl = res.duelId ? `${SITE}/duels/${res.duelId}` : `${SITE}/tournaments/${t.id}/match/${m.id}`;
       duelLines.push(
-        `**${handleById.get(m.playerAId)}** vs **${handleById.get(m.playerBId)}** — [${res.duelId ? "Watch duel" : "Match room"}](${watchUrl})`,
+        `**${labelById.get(m.playerAId) ?? "Player"}** vs **${labelById.get(m.playerBId) ?? "Player"}** — [${res.duelId ? "Watch duel" : "Match room"}](${watchUrl})`,
       );
     } else {
       errors.push(res.error);
@@ -1016,7 +1601,11 @@ export async function recordMatchOutcome(
     }
 
     if (m.nextMatchId && m.nextSlot && winnerId) {
-      const patch = m.nextSlot === "a" ? { playerAId: winnerId } : { playerBId: winnerId };
+      const winnerTeamId = winnerId === m.playerAId ? m.teamAId : winnerId === m.playerBId ? m.teamBId : null;
+      const patch =
+        m.nextSlot === "a"
+          ? { playerAId: winnerId, teamAId: winnerTeamId }
+          : { playerBId: winnerId, teamBId: winnerTeamId };
       const [updatedNext] = await db
         .update(tournamentMatches)
         .set(patch)
@@ -1045,6 +1634,7 @@ export async function recordMatchOutcome(
         tx.select().from(tournamentPlayers).where(eq(tournamentPlayers.tournamentId, t.id)),
         tx.select().from(tournamentMatches).where(eq(tournamentMatches.tournamentId, t.id)),
       ]);
+      const teamIdByUserId = new Map(allPlayers.map((p) => [p.userId, p.teamId]));
       const standings = computeSwissStandings(
         allPlayers.map((p) => ({ userId: p.userId, seed: p.seed ?? 999 })),
         allMatches,
@@ -1077,6 +1667,8 @@ export async function recordMatchOutcome(
               slot: p.slot,
               playerAId: p.playerAId,
               playerBId: p.playerBId,
+              teamAId: teamIdByUserId.get(p.playerAId) ?? null,
+              teamBId: p.playerBId ? teamIdByUserId.get(p.playerBId) ?? null : null,
               winnerId: isBye ? p.playerAId : null,
               status: isBye ? "bye" : "scheduled",
               scheduledAt: nextScheduledAt,
@@ -1110,25 +1702,20 @@ export async function recordMatchOutcome(
 
     if (claimedFinish.length) {
       bustTag("tournaments");
-      const participants = await db
-        .select({ userId: tournamentPlayers.userId })
-        .from(tournamentPlayers)
-        .where(eq(tournamentPlayers.tournamentId, t.id));
-      const handles = await db
-        .select({ id: users.id, handle: users.cfHandle })
-        .from(users)
-        .where(inArray(users.id, [finishedWinnerId, ...(runnerUpId ? [runnerUpId] : [])]));
-      const byId = new Map(handles.map((h) => [h.id, h.handle ?? null]));
+      const [labelById, allUserIds] = await Promise.all([
+        resolveTournamentEntryLabels(t.id),
+        expandTournamentParticipantUserIds(t.id),
+      ]);
 
       await notifyTournamentFinished({
         id: t.id,
         title: t.title,
-        winnerHandle: byId.get(finishedWinnerId) ?? null,
-        runnerUpHandle: runnerUpId ? byId.get(runnerUpId) ?? null : null,
-        playerCount: participants.length,
+        winnerHandle: labelById.get(finishedWinnerId) ?? null,
+        runnerUpHandle: runnerUpId ? (labelById.get(runnerUpId) ?? null) : null,
+        playerCount: labelById.size,
       }).catch((e) => console.error("[tournaments] discord finish failed", e));
 
-      await evaluateBadges(participants.map((p) => p.userId)).catch((e) =>
+      await evaluateBadges(allUserIds).catch((e) =>
         console.error("[tournaments] badge eval failed", e),
       );
 
@@ -1213,21 +1800,15 @@ export async function processDueTournamentSlots(
             return { ok: false as const };
           });
           if (locked.ok) {
-            const players = await db
-              .select({ userId: tournamentPlayers.userId })
-              .from(tournamentPlayers)
-              .where(eq(tournamentPlayers.tournamentId, t.id));
-            if (players.length) {
-              await notifyMany(
-                players.map((p) => p.userId),
-                {
-                  category: "events",
-                  title: `Bracket locked & seeded: ${t.title}`,
-                  body: "Seeds and Round 1 matchups are live! Check your bracket on PXL Arena.",
-                  url: `/tournaments/${t.id}`,
-                  dedupeKey: `tournament:locked:${t.id}`,
-                },
-              );
+            const recipientIds = await expandTournamentParticipantUserIds(t.id);
+            if (recipientIds.length) {
+              await notifyMany(recipientIds, {
+                category: "events",
+                title: `Bracket locked & seeded: ${t.title}`,
+                body: "Seeds and Round 1 matchups are live! Check your bracket on PXL Arena.",
+                url: `/tournaments/${t.id}`,
+                dedupeKey: `tournament:locked:${t.id}`,
+              });
             }
           }
         }
@@ -1285,7 +1866,11 @@ export async function getTournamentView(
   const [t] = await db.select().from(tournaments).where(eq(tournaments.id, tournamentId));
   if (!t) return null;
 
-  const includePool = Boolean(viewer && (viewer.isAdmin || t.createdBy === viewer.id));
+  const isManager = Boolean(
+    viewer && (viewer.isAdmin || t.createdBy === viewer.id || (await hasCapabilityByUserId(viewer, "tournaments.manage"))),
+  );
+  const tierConfig = normalizeTierConfig(t.tierConfig);
+  const cutoffs = { easyMaxRating: t.easyMaxRating, mediumMaxRating: t.mediumMaxRating };
 
   const [playerRows, matchRows, poolRows] = await Promise.all([
     db
@@ -1296,6 +1881,7 @@ export async function getTournamentView(
         cfRating: users.cfRating,
         cfMaxRating: users.cfMaxRating,
         avatar: users.cfAvatar,
+        skillTier: users.skillTier,
       })
       .from(tournamentPlayers)
       .innerJoin(users, eq(users.id, tournamentPlayers.userId))
@@ -1311,7 +1897,7 @@ export async function getTournamentView(
       .from(tournamentMatches)
       .where(eq(tournamentMatches.tournamentId, tournamentId))
       .orderBy(asc(tournamentMatches.round), asc(tournamentMatches.slot)),
-    includePool
+    isManager
       ? db
           .select({
             problem: tournamentProblems,
@@ -1325,24 +1911,121 @@ export async function getTournamentView(
   ]);
 
   const duelIds = matchRows.map((m) => m.duelId).filter((x): x is string => Boolean(x));
-  const duelRows = duelIds.length ? await db.select().from(duels).where(inArray(duels.id, duelIds)) : [];
+  const teamIds = [
+    ...new Set(
+      [
+        ...playerRows.map((p) => p.player.teamId),
+        ...matchRows.flatMap((m) => [m.teamAId, m.teamBId]),
+      ].filter((x): x is string => Boolean(x)),
+    ),
+  ];
+  const frozenRosterUserIds = [
+    ...new Set(playerRows.flatMap((p) => (p.player.teamId ? p.player.rosterUserIds : []))),
+  ];
+  const fallbackTeamIds = playerRows
+    .filter((p) => p.player.teamId && p.player.rosterUserIds.length === 0)
+    .map((p) => p.player.teamId as string);
+
+  const [duelRows, teamRows, frozenUserRows, fallbackTeamMemberRows] = await Promise.all([
+    duelIds.length ? db.select().from(duels).where(inArray(duels.id, duelIds)) : Promise.resolve([]),
+    teamIds.length
+      ? db.select({ id: teams.id, name: teams.name, slug: teams.slug }).from(teams).where(inArray(teams.id, teamIds))
+      : Promise.resolve([]),
+    frozenRosterUserIds.length
+      ? db
+          .select({
+            id: users.id,
+            handle: users.cfHandle,
+            name: users.name,
+            cfRating: users.cfRating,
+            skillTier: users.skillTier,
+          })
+          .from(users)
+          .where(inArray(users.id, frozenRosterUserIds))
+      : Promise.resolve([]),
+    fallbackTeamIds.length
+      ? db
+          .select({
+            teamId: teamMembers.teamId,
+            userId: teamMembers.userId,
+            handle: users.cfHandle,
+            name: users.name,
+            cfRating: users.cfRating,
+            skillTier: users.skillTier,
+          })
+          .from(teamMembers)
+          .innerJoin(users, eq(users.id, teamMembers.userId))
+          .where(inArray(teamMembers.teamId, fallbackTeamIds))
+      : Promise.resolve([]),
+  ]);
+
   const duelById = new Map(duelRows.map((d) => [d.id, d]));
+  const teamById = new Map(teamRows.map((tr) => [tr.id, tr]));
+  const frozenUserById = new Map(frozenUserRows.map((u) => [u.id, u]));
+  const fallbackMembersByTeamId = new Map<
+    string,
+    Array<{ userId: string; handle: string; rating: number | null; clubTier: TournamentDifficulty | null }>
+  >();
+  for (const m of fallbackTeamMemberRows) {
+    const list = fallbackMembersByTeamId.get(m.teamId) ?? [];
+    list.push({ userId: m.userId, handle: m.handle ?? m.name, rating: m.cfRating, clubTier: m.skillTier });
+    fallbackMembersByTeamId.set(m.teamId, list);
+  }
+
+  const showTiers = tierConfig.publicVisible || isManager;
 
   const playerById = new Map(
-    playerRows.map((p) => [
-      p.player.userId,
-      {
-        userId: p.player.userId,
-        handle: p.handle ?? "unknown",
-        name: p.name,
-        rating: p.player.ratingAtReg || p.cfRating || 0,
-        avatar: p.avatar,
-        seed: p.player.seed,
-        points: p.player.points,
-        buchholz: p.player.buchholz,
-        eliminated: p.player.eliminated,
-      },
-    ]),
+    playerRows.map((p) => {
+      const team = p.player.teamId ? teamById.get(p.player.teamId) ?? null : null;
+      const members = p.player.teamId
+        ? p.player.rosterUserIds.length > 0
+          ? p.player.rosterUserIds
+              .map((uid) => frozenUserById.get(uid))
+              .filter((u): u is NonNullable<typeof u> => Boolean(u))
+              .map((u) => ({ userId: u.id, handle: u.handle ?? u.name, rating: u.cfRating, clubTier: u.skillTier }))
+          : (fallbackMembersByTeamId.get(p.player.teamId) ?? [])
+        : [];
+      const resolved = p.player.teamId
+        ? resolveTeamTier({
+            override: p.player.tierOverride,
+            members: members.map((m) => ({ clubTier: m.clubTier, rating: m.rating })),
+            derivation: tierConfig.teamTierDerivation,
+            cutoffs,
+          })
+        : resolveStudentTier({
+            override: p.player.tierOverride,
+            clubTier: p.skillTier,
+            rating: p.player.ratingAtReg || p.cfRating || null,
+            cutoffs,
+          });
+      return [
+        p.player.userId,
+        {
+          userId: p.player.userId,
+          handle: team ? team.name : (p.handle ?? p.name ?? "unknown"),
+          cfHandle: p.handle,
+          name: p.name,
+          rating: p.player.ratingAtReg || p.cfRating || 0,
+          avatar: p.avatar,
+          seed: p.player.seed,
+          points: p.player.points,
+          buchholz: p.player.buchholz,
+          eliminated: p.player.eliminated,
+          seatLabel: p.player.seatLabel ?? null,
+          tier: showTiers ? resolved.tier : null,
+          tierSource: showTiers ? resolved.source : null,
+          tierOverride: isManager ? (p.player.tierOverride ?? null) : null,
+          team: team
+            ? {
+                id: team.id,
+                name: team.name,
+                slug: team.slug,
+                members: members.map((m) => ({ userId: m.userId, handle: m.handle, rating: m.rating })),
+              }
+            : null,
+        },
+      ] as const;
+    }),
   );
 
   const standings =
@@ -1355,24 +2038,84 @@ export async function getTournamentView(
           handle: playerById.get(s.userId)?.handle ?? "unknown",
           rating: playerById.get(s.userId)?.rating ?? 0,
           avatar: playerById.get(s.userId)?.avatar ?? null,
+          tier: playerById.get(s.userId)?.tier ?? null,
+          seatLabel: playerById.get(s.userId)?.seatLabel ?? null,
         }))
       : [];
 
-  let viewerStatus: { registered: boolean; eligible: boolean; reason?: string } | null = null;
+  let viewerStatus: {
+    registered: boolean;
+    registeredTeamName?: string | null;
+    canWithdraw?: boolean;
+    eligible: boolean;
+    reason?: string;
+  } | null = null;
   if (viewer) {
-    const registered = playerById.has(viewer.id);
-    const [vu] = await db.select().from(users).where(eq(users.id, viewer.id));
-    if (!vu?.cfHandle) {
-      viewerStatus = { registered, eligible: false, reason: "Link your Codeforces handle first." };
+    let registered = playerById.has(viewer.id);
+    let registeredEntry = playerById.get(viewer.id) ?? null;
+    let registeredTeamName: string | null = registeredEntry?.team?.name ?? null;
+    if (!registered && t.participantMode === "team") {
+      for (const entry of playerById.values()) {
+        if (entry.team?.members.some((m) => m.userId === viewer.id)) {
+          registered = true;
+          registeredEntry = entry;
+          registeredTeamName = entry.team.name;
+          break;
+        }
+      }
+    }
+
+    let canWithdraw = false;
+    if (registered && t.status === "registration") {
+      if (t.participantMode !== "team" || !registeredEntry?.team) {
+        canWithdraw = true;
+      } else if (registeredEntry.userId === viewer.id) {
+        canWithdraw = true;
+      } else {
+        const [cap] = await db
+          .select({ role: teamMembers.role })
+          .from(teamMembers)
+          .where(and(eq(teamMembers.teamId, registeredEntry.team.id), eq(teamMembers.userId, viewer.id)))
+          .limit(1);
+        canWithdraw = cap?.role === "captain";
+      }
+    }
+
+    if (t.status !== "registration" || registered) {
+      viewerStatus = { registered, registeredTeamName, canWithdraw, eligible: true };
     } else {
-      const elig = checkEligibility(vu, t);
-      viewerStatus = { registered, eligible: elig.ok, reason: elig.ok ? undefined : elig.reason };
+      const [vu] = await db
+        .select({ cfHandle: users.cfHandle, cfRating: users.cfRating, cfMaxRating: users.cfMaxRating })
+        .from(users)
+        .where(eq(users.id, viewer.id))
+        .limit(1);
+      if (!vu) {
+        viewerStatus = { registered, registeredTeamName, canWithdraw, eligible: false, reason: "Account not found." };
+      } else if (t.participantMode === "solo" && !vu.cfHandle && t.problemSource === "codeforces") {
+        viewerStatus = {
+          registered,
+          registeredTeamName,
+          canWithdraw,
+          eligible: false,
+          reason: "Link your Codeforces handle first.",
+        };
+      } else {
+        const elig = checkEligibility(vu, t);
+        viewerStatus = {
+          registered,
+          registeredTeamName,
+          canWithdraw,
+          eligible: elig.ok,
+          reason: elig.ok ? undefined : elig.reason,
+        };
+      }
     }
   }
 
   return {
     tournament: {
       ...t,
+      tierConfig,
       regClosesAt: t.regClosesAt?.toISOString() ?? null,
       startsAt: t.startsAt?.toISOString() ?? null,
       createdAt: t.createdAt.toISOString(),
@@ -1382,13 +2125,21 @@ export async function getTournamentView(
     standings,
     matches: matchRows.map((m) => {
       const d = m.duelId ? duelById.get(m.duelId) : undefined;
+      const visibleDifficulty =
+        showTiers || tierConfig.problemRule !== "tier_matrix" ? m.difficulty : null;
       return {
         id: m.id,
         round: m.round,
         roundLabel: roundLabel(m.round, t.totalRounds || 1, t.format),
         slot: m.slot,
         status: m.status,
-        difficulty: m.difficulty,
+        difficulty: visibleDifficulty,
+        judgingMode: m.judgingMode,
+        tournamentProblemId: m.tournamentProblemId,
+        seatA: m.seatA ?? null,
+        seatB: m.seatB ?? null,
+        teamAId: m.teamAId ?? null,
+        teamBId: m.teamBId ?? null,
         scheduledAt: m.scheduledAt?.toISOString() ?? null,
         playerA: m.playerAId ? playerById.get(m.playerAId) ?? null : null,
         playerB: m.playerBId ? playerById.get(m.playerBId) ?? null : null,

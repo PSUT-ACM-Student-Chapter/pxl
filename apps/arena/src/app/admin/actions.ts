@@ -38,6 +38,7 @@ import { prepareRunner } from "@/lib/ide-runner";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { clearAutoBadges } from "@/lib/badges";
 import { endPairsOf } from "@/lib/coaching";
+import { normalizeCohortTags, normalizeSkillTier } from "@/lib/tournament-engine";
 import { ensureDaily } from "@/lib/daily";
 import { setRoundHidden } from "@/lib/live";
 import { DAILY_TIERS, dailyWindow } from "@/lib/scoring";
@@ -510,6 +511,39 @@ export async function setMemberBatch(form: FormData) {
   const [m] = await db.update(users).set({ batch }).where(eq(users.id, id)).returning({ handle: users.cfHandle, email: users.email });
   if (m) await logAdmin(admin, "member.batch", m.handle ?? m.email, batch ? String(batch) : "cleared");
   bustTag("boards");
+  done();
+}
+
+export async function setMemberSkillProfile(form: FormData) {
+  const { user: admin } = await requireCapability("admin.members");
+  const id = uuid.parse(form.get("id"));
+  const skillTier = normalizeSkillTier(form.get("skillTier"));
+  const cohortTags = normalizeCohortTags(String(form.get("cohortTags") ?? ""));
+  if (
+    await testIntercept(
+      admin,
+      "admin",
+      "member.skill_tier",
+      `Set member ${id} skill tier to ${skillTier ?? "auto"} (${cohortTags.join(", ") || "no cohorts"})`,
+      { id, skillTier, cohortTags },
+    )
+  ) {
+    return;
+  }
+  const [m] = await db
+    .update(users)
+    .set({ skillTier, cohortTags })
+    .where(eq(users.id, id))
+    .returning({ handle: users.cfHandle, email: users.email });
+  if (m) {
+    await logAdmin(
+      admin,
+      "member.skill_tier",
+      m.handle ?? m.email,
+      `${skillTier ?? "auto"}${cohortTags.length ? ` [${cohortTags.join(", ")}]` : ""}`,
+    );
+  }
+  revalidatePath("/tournaments");
   done();
 }
 

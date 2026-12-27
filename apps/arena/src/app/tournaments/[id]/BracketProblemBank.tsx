@@ -13,7 +13,7 @@ import {
   type VaultJudgingMode,
   type VaultSourceKind,
 } from "@/lib/problem-vault-rules";
-import type { TournamentDifficulty } from "@/lib/tournament-engine";
+import { tierLabelFor, type TournamentDifficulty } from "@/lib/tournament-engine";
 import type { TournamentView } from "@/lib/tournaments";
 import { attachVaultProblemAction } from "@/app/contests/vault/actions";
 import { addProblemAction, removeProblemAction } from "../actions";
@@ -30,14 +30,13 @@ export type VaultPickerItem = {
 
 const TIERS: {
   id: TournamentDifficulty;
-  label: string;
   emoji: string;
   ring: string;
   headerBg: string;
 }[] = [
-  { id: "easy", label: "EASY", emoji: "🟢", ring: "border-phosphor", headerBg: "bg-phosphor/20" },
-  { id: "medium", label: "MEDIUM", emoji: "🟡", ring: "border-amber", headerBg: "bg-amber/25" },
-  { id: "hard", label: "HARD", emoji: "🔴", ring: "border-signal", headerBg: "bg-signal/20" },
+  { id: "easy", emoji: "🟢", ring: "border-phosphor", headerBg: "bg-phosphor/20" },
+  { id: "medium", emoji: "🟡", ring: "border-amber", headerBg: "bg-amber/25" },
+  { id: "hard", emoji: "🔴", ring: "border-signal", headerBg: "bg-signal/20" },
 ];
 
 export function BracketProblemBank({
@@ -51,6 +50,8 @@ export function BracketProblemBank({
 }) {
   const router = useRouter();
   const t = view.tournament;
+  const tierCfg = t.tierConfig;
+  const labelOf = (id: TournamentDifficulty) => tierLabelFor(id, tierCfg);
   const [tier, setTier] = useState<TournamentDifficulty>("easy");
   const [raw, setRaw] = useState("");
   const [customName, setCustomName] = useState("");
@@ -106,8 +107,8 @@ export function BracketProblemBank({
                     }`}
                   >
                     <div>
-                      <div className="font-pixel text-[10px]">
-                        {item.emoji} {item.label}
+                      <div className="font-pixel text-[10px] uppercase">
+                        {item.emoji} {labelOf(item.id)}
                       </div>
                       <div className="mt-0.5 text-xs text-ink/75">Players {tierRange(item.id)}</div>
                     </div>
@@ -151,9 +152,9 @@ export function BracketProblemBank({
                         type="checkbox"
                         checked={vaultOnlyTier}
                         onChange={(e) => setVaultOnlyTier(e.target.checked)}
-                        className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                        className="h-4 w-4 accent-acm focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
                       />
-                      <span>Only {tier.toUpperCase()} vault problems</span>
+                      <span>Only {labelOf(tier)} ({tier}) vault problems</span>
                     </label>
                   </div>
 
@@ -169,7 +170,7 @@ export function BracketProblemBank({
 
                   {filteredVault.length === 0 ? (
                     <p className="text-xs text-ink/65">
-                      No matching unattached vault problems{vaultOnlyTier ? ` in ${tier.toUpperCase()}` : ""}.
+                      No matching unattached vault problems{vaultOnlyTier ? ` in ${labelOf(tier)}` : ""}.
                     </p>
                   ) : (
                     <div className="space-y-1">
@@ -206,12 +207,12 @@ export function BracketProblemBank({
                                       setVaultMsg({ kind: "error", text: res.error });
                                       return;
                                     }
-                                    setVaultMsg({ kind: "ok", text: `Added "${vp.title}" to ${tier.toUpperCase()} bank.` });
+                                    setVaultMsg({ kind: "ok", text: `Added "${vp.title}" to ${labelOf(tier)} bank.` });
                                     router.refresh();
                                   });
                                 }}
                               >
-                                + Add as {tier.toUpperCase()}
+                                + Add as {labelOf(tier)}
                               </Button>
                             </li>
                           );
@@ -262,7 +263,7 @@ export function BracketProblemBank({
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   {validCount > 0 && (
                     <Badge tone="success">
-                      ✔ {validCount} ready as {tier.toUpperCase()}
+                      ✔ {validCount} ready as {labelOf(tier)}
                     </Badge>
                   )}
                   {invalidCount > 0 && (
@@ -309,9 +310,11 @@ export function BracketProblemBank({
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <span className="text-xs text-ink/70">
-                Problems are drawn randomly by match tier and never repeated within the bracket.
+                {tierCfg.problemRule === "round_escalating"
+                  ? "Problems escalate by round (early rounds Easy → Final Hard) and never repeat within the bracket."
+                  : "Problems are drawn randomly by match tier and never repeat within the bracket."}
               </span>
-              <SubmitButton pendingText="ADDING…">+ ADD TO {tier.toUpperCase()} BANK</SubmitButton>
+              <SubmitButton pendingText="ADDING…">+ ADD TO {labelOf(tier).toUpperCase()} BANK</SubmitButton>
             </div>
           </form>
         </div>
@@ -322,12 +325,13 @@ export function BracketProblemBank({
         {TIERS.map((col) => {
           const items = view.pool.filter((p) => p.difficulty === col.id);
           const fresh = items.filter((p) => !p.usedInMatchId).length;
+          const colLabel = labelOf(col.id);
           return (
             <div key={col.id} className="flex flex-col border-2 border-line bg-panel shadow-[3px_3px_0_0_var(--color-shadow)]">
               <div className={`flex items-center justify-between border-b-2 border-line px-3 py-2.5 ${col.headerBg}`}>
                 <div>
-                  <div className="font-pixel text-xs">
-                    {col.emoji} {col.label}
+                  <div className="font-pixel text-xs uppercase">
+                    {col.emoji} {colLabel}
                   </div>
                   <div className="text-[11px] text-ink/75">{tierRange(col.id)}</div>
                 </div>
@@ -339,7 +343,7 @@ export function BracketProblemBank({
               <div className="flex-1 space-y-2 p-3">
                 {items.length === 0 ? (
                   <div className="border-2 border-dashed border-line-soft p-4 text-center text-xs text-ink/65">
-                    No {col.label.toLowerCase()} problems yet.
+                    No {colLabel.toLowerCase()} problems yet.
                     {t.cfFallback && (
                       <div className="mt-1 text-[11px]">
                         (Falls back to CF ~{col.id === "easy" ? t.easyTargetRating : col.id === "medium" ? t.mediumTargetRating : t.hardTargetRating})
