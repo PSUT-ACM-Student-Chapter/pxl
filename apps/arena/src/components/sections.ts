@@ -120,7 +120,7 @@ export const ADMIN_GROUPS: { title: string; items: SubItem[] }[] = [
     items: [
       { id: "club", label: "CLUB & SITE", hint: "banner, home, badges, games, ratings", icon: "★", color: "bg-grape text-white" },
       { id: "comms", label: "COMMS", hint: "notifications and Discord bot", icon: "◆", color: "bg-acm text-white" },
-      { id: "policy", label: "POLICY", hint: "features, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
+      { id: "policy", label: "POLICY", hint: "features, experiments, roles and inspector", icon: "⚿", color: "bg-console text-paper" },
       { id: "system", label: "SYSTEM", hint: "sync, IDE, test accounts, log", icon: "⚙", color: "bg-panel" },
     ],
   },
@@ -155,6 +155,7 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
   ],
   policy: [
     { id: "features", label: "FEATURES", icon: "◈", hint: "turn features live, read-only, targeted, or off" },
+    { id: "experiments", label: "EXPERIMENTS", icon: "⚗", hint: "A/B tests, rollout percentages, targeting and PostHog flags" },
     { id: "roles", label: "ROLES", icon: "⚿", hint: "manage roles and their permissions" },
     { id: "inspector", label: "INSPECTOR", icon: "⌕", hint: "check what a member or role can see" },
   ],

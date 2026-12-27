@@ -21,6 +21,7 @@ import { Log } from "./sections/Log";
 import { Members } from "./sections/Members";
 import { Notifications } from "./sections/Notifications";
 import { Overview } from "./sections/Overview";
+import { ExperimentsSection } from "./sections/Experiments";
 import { FeaturesSection, InspectorSection, RolesSection } from "./sections/Policy";
 import { TestAccounts } from "./sections/TestAccounts";
 import { TlePoints } from "./sections/TlePoints";
@@ -115,7 +116,9 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
           </div>
 
           {section === "policy" ? (
-            tab === "roles" ? (
+            tab === "experiments" ? (
+              <ExperimentsSection appParam={str(sp.app)} />
+            ) : tab === "roles" ? (
               <RolesSection />
             ) : tab === "inspector" ? (
               <InspectorSection

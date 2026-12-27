@@ -34,6 +34,11 @@ import {
   type FeatureMode,
   type PxlApp,
 } from "@pxl/policy";
+import {
+  EXPERIMENT_CATALOG,
+  evaluateAllExperiments,
+} from "@pxl/experiments";
+import { buildExperimentSubject, getExperimentsStore } from "@/lib/experiments";
 import { ConfirmButton } from "../forms";
 import {
   deleteRoleAction,
@@ -804,7 +809,11 @@ export async function InspectorSection({
   simAuth: string;
   appFilter?: string;
 }) {
-  const [snapshot, kinds] = await Promise.all([getPolicySnapshot(), memberKindsWithUsage()]);
+  const [snapshot, kinds, experimentsStore] = await Promise.all([
+    getPolicySnapshot(),
+    memberKindsWithUsage(),
+    getExperimentsStore(),
+  ]);
   const activeApp: PxlApp | "all" = isPxlApp(appFilter) ? appFilter : "all";
 
   let inspectedLabel = "Anonymous visitor";
@@ -962,6 +971,44 @@ export async function InspectorSection({
           )}
         </Window>
       </div>
+
+      {(() => {
+        const expSubject = buildExperimentSubject(targetUser, policy, {
+          simAuth: targetUser ? undefined : simRole || simKind || simAuth ? simAuth : "anon",
+          simKind,
+        });
+        const evaluated = evaluateAllExperiments(EXPERIMENT_CATALOG, experimentsStore.configs, expSubject);
+        const filteredDefs =
+          activeApp === "all" ? EXPERIMENT_CATALOG : EXPERIMENT_CATALOG.filter((e) => e.app === activeApp);
+
+        return (
+          <Window title={`EXPERIMENTS (${filteredDefs.length})`}>
+            {filteredDefs.length === 0 ? (
+              <p className="text-sm text-ink/75">No experiments registered for this app.</p>
+            ) : (
+              <ul className="divide-y divide-ink/15 text-sm">
+                {filteredDefs.map((def) => {
+                  const d = evaluated.decisions[def.key];
+                  if (!d) return null;
+                  const tone = d.enrolled ? "success" : d.status === "concluded" ? "info" : "neutral";
+                  const appMeta = def.app !== "site" ? APP_META[def.app] : { short: "SITE", tone: "success" as const };
+                  return (
+                    <li key={def.key} className="flex flex-wrap items-center gap-2 py-2">
+                      <Badge tone={tone}>{d.variant}</Badge>
+                      {activeApp === "all" && <Badge tone={appMeta.tone}>{appMeta.short}</Badge>}
+                      <span className="font-medium">{def.label}</span>
+                      <code className="font-mono text-xs text-ink/65">{def.key}</code>
+                      <span className="ml-auto font-mono text-xs text-ink/65">
+                        {d.status} · {d.source} ({d.reason})
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </Window>
+        );
+      })()}
     </div>
   );
 }
