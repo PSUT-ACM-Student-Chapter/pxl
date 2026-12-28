@@ -50,6 +50,7 @@ export default async function DashboardPage({
   );
 
   const canCreateDashboards = user.access.isSuper || user.access.capabilities.has("analytics.dashboards");
+  const canConfigureDigest = dashboard.canEdit && user.access.featuresEnabled["analytics.digests"];
 
   return (
     <DashboardViewClient
@@ -58,6 +59,7 @@ export default async function DashboardPage({
       initialFilters={filters}
       initialResults={initialResults}
       canCreateDashboards={canCreateDashboards}
+      canConfigureDigest={canConfigureDigest}
     />
   );
 }

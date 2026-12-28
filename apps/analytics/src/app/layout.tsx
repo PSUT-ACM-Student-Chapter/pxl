@@ -32,9 +32,15 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const user = await currentAnalyticsUser();
   const arenaUrl = arenaPublicUrl();
 
+  const canUseLab =
+    Boolean(user) &&
+    (user!.access.isSuper || user!.access.capabilities.has("analytics.sql_lab")) &&
+    user!.access.featuresEnabled["analytics.sql_lab"];
+
   const navItems: AnalyticsNavItem[] = [
     { href: "/", label: "Dashboards" },
     { href: "/experiments", label: "Experiments", matchPrefix: "/experiments" },
+    ...(canUseLab ? [{ href: "/lab", label: "Query Lab", matchPrefix: "/lab" }] : []),
   ];
 
   return (

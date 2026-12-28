@@ -4,6 +4,7 @@ import { and, asc, desc, eq, or, sql } from "drizzle-orm";
 import { dashboardWidgets, dashboards, db, isDatabaseConfigured } from "@/db";
 import type { AnalyticsSessionUser } from "./auth";
 import { parseDateRange, type DateRangeId, type VizType, type WidgetQuerySpec } from "./datasets";
+import { maskDiscordWebhookUrl } from "./digests-core";
 import { getStarterDashboard, isStarterSlug } from "./starter-dashboards";
 
 export type DashboardSummary = {
@@ -30,6 +31,14 @@ export type DashboardWidgetRecord = {
   displayOpts: Record<string, unknown>;
 };
 
+export type DashboardDigestConfig = {
+  digestEnabled: boolean;
+  digestDayOfWeek: number;
+  digestHourUtc: number;
+  maskedWebhookUrl: string | null;
+  lastDigestAt: string | null;
+};
+
 export type DashboardDetail = {
   id: string;
   slug: string;
@@ -41,6 +50,7 @@ export type DashboardDetail = {
   defaultRange: DateRangeId;
   isStarter: boolean;
   canEdit: boolean;
+  digest: DashboardDigestConfig;
   widgets: DashboardWidgetRecord[];
 };
 
@@ -134,6 +144,13 @@ export async function getDashboardBySlug(
       defaultRange: starter.defaultRange,
       isStarter: true,
       canEdit: false,
+      digest: {
+        digestEnabled: false,
+        digestDayOfWeek: 0,
+        digestHourUtc: 15,
+        maskedWebhookUrl: null,
+        lastDigestAt: null,
+      },
       widgets: starter.widgets.map((w, idx) => ({
         id: w.id,
         position: idx,
@@ -168,6 +185,13 @@ export async function getDashboardBySlug(
     defaultRange: parseDateRange(dash.defaultRange),
     isStarter: false,
     canEdit: canEditDashboard(user, dash),
+    digest: {
+      digestEnabled: dash.digestEnabled,
+      digestDayOfWeek: dash.digestDayOfWeek,
+      digestHourUtc: dash.digestHourUtc,
+      maskedWebhookUrl: canEditDashboard(user, dash) ? maskDiscordWebhookUrl(dash.discordWebhookUrl) : null,
+      lastDigestAt: dash.lastDigestAt ? dash.lastDigestAt.toISOString() : null,
+    },
     widgets: widgets.map((w) => ({
       id: w.id,
       position: w.position,
