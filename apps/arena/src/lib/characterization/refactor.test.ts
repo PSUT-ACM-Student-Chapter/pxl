@@ -389,6 +389,89 @@ describe("Discord helpers", () => {
       await db.delete(users).where(inArray(users.email, emails));
     }
   });
+
+  test("remindRound: tracks reminded start in kv, posts quiet reschedule updates, and keeps initial ping when a fresh round shares the slot", async () => {
+    const { db, kv } = await load("@/db");
+    const { inArray } = await import("drizzle-orm");
+    const { getKv } = await load("../kv");
+    const current = await d.getDiscordConfig();
+    await d.saveDiscordConfig({
+      contestsChannelId: "ch-contests",
+      arenaRoleId: "role-arena",
+      events: { ...current.events, contests: true },
+      pings: { ...current.pings, contestHour: true },
+    });
+
+    const tag = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const cfKey = `cf:char-${tag}`;
+    const atcKey = `atc:char-${tag}`;
+    const now = Date.now();
+    const initialStart = now + 30 * 60_000;
+    const delayedStart = initialStart + 15 * 60_000;
+    const collidedStart = initialStart + 25 * 60_000;
+
+    const makeRound = (key: string, site: "Codeforces" | "AtCoder", name: string, start: number) => ({
+      key,
+      site,
+      name,
+      start,
+      durationSec: 7200,
+      url: `https://example.com/contests/${key}`,
+      registerUrl: `https://example.com/register/${key}`,
+    });
+
+    type PostedBody = { content?: string; allowed_mentions?: { roles?: string[] }; embeds?: { title?: string; color?: number }[] };
+    const cleanupKeys = [
+      `discord:done:contest:hour:${initialStart}`,
+      `discord:done:contest:hour:${delayedStart}`,
+      `discord:done:contest:hour:${collidedStart}`,
+      `discord:contest:reminded-start:${cfKey}`,
+      `discord:contest:reminded-start:${atcKey}`,
+    ];
+
+    try {
+      // 1. Initial reminder: pings @Arena, uses signal color, saves reminded start.
+      calls = [];
+      answers = [{ status: 200, json: { id: "r1" } }, { status: 200, json: {} }];
+      assert.equal(await d.remindRound(cfKey, [makeRound(cfKey, "Codeforces", "CF Round", initialStart)]), true);
+      assert.equal(calls[0].path, "/channels/ch-contests/messages");
+      const firstBody = calls[0].body as PostedBody;
+      assert.deepEqual(firstBody.allowed_mentions?.roles, ["role-arena"]);
+      assert.equal(firstBody.embeds?.[0]?.color, d.COLOR.signal);
+      assert.equal(firstBody.embeds?.[0]?.title, "🚨 Starting in 30 minutes on Codeforces");
+      assert.equal(await getKv(`discord:contest:reminded-start:${cfKey}`), String(initialStart));
+
+      // 2. Delayed by +15m: quiet amber update, no @Arena ping, updates reminded start.
+      calls = [];
+      answers = [{ status: 200, json: { id: "r2" } }, { status: 200, json: {} }];
+      assert.equal(await d.remindRound(cfKey, [makeRound(cfKey, "Codeforces", "CF Round", delayedStart)]), true);
+      const secondBody = calls[0].body as PostedBody;
+      assert.deepEqual(secondBody.allowed_mentions?.roles, []);
+      assert.equal(secondBody.embeds?.[0]?.color, d.COLOR.amber);
+      assert.equal(secondBody.embeds?.[0]?.title, "⏳ Delayed by 15 minutes on Codeforces");
+      assert.equal(secondBody.content, "A round on Codeforces got delayed by 15 minutes.");
+      assert.equal(await getKv(`discord:contest:reminded-start:${cfKey}`), String(delayedStart));
+
+      // 3. Delayed CF round landing on a fresh AtCoder round: keeps initial reminder + @Arena ping and records both keys.
+      calls = [];
+      answers = [{ status: 200, json: { id: "r3" } }, { status: 200, json: {} }];
+      assert.equal(
+        await d.remindRound(cfKey, [
+          makeRound(cfKey, "Codeforces", "CF Round", collidedStart),
+          makeRound(atcKey, "AtCoder", "ABC", collidedStart),
+        ]),
+        true,
+      );
+      const thirdBody = calls[0].body as PostedBody;
+      assert.deepEqual(thirdBody.allowed_mentions?.roles, ["role-arena"]);
+      assert.equal(thirdBody.embeds?.[0]?.color, d.COLOR.signal);
+      assert.equal(thirdBody.embeds?.[0]?.title, "🚨 Starting in 1 hour on Codeforces & AtCoder");
+      assert.equal(await getKv(`discord:contest:reminded-start:${cfKey}`), String(collidedStart));
+      assert.equal(await getKv(`discord:contest:reminded-start:${atcKey}`), String(collidedStart));
+    } finally {
+      await db.delete(kv).where(inArray(kv.key, cleanupKeys));
+    }
+  });
 });
 
 after(async () => {

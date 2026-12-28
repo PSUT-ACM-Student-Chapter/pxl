@@ -4,7 +4,7 @@ import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
-import { ammanClock, DIGEST_HOUR, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
+import { ammanClock, DIGEST_HOUR, length, newRounds, reminderCopy, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
 import { getKv, setKv } from "./kv";
 import { addDaysKey, ammanMidnight, DAILY_TIER_NAMES, dailyNumber, dailyWindow, dayKey } from "./scoring";
@@ -824,17 +824,30 @@ export async function remindRound(key: string, preloaded?: Round[]): Promise<boo
   const round = rounds.find((r) => r.key === key)!;
   const together = rounds.filter((r) => r.start === round.start);
   if (!(await claim(`contest:hour:${round.start}`))) return false;
+  const startKeys = together.map((r) => `discord:contest:reminded-start:${r.key}`);
+  const prevRows = await db.select().from(kv).where(inArray(kv.key, startKeys));
+  const prevByKey = new Map(prevRows.map((row) => [row.key, row.value]));
+  const prevStarts = startKeys.map((k) => {
+    const raw = prevByKey.get(k);
+    if (raw == null || raw === "") return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed !== round.start ? parsed : null;
+  });
+  const firstPrev = prevStarts[0] ?? null;
+  const previousStart = firstPrev !== null && prevStarts.every((s) => s === firstPrev) ? firstPrev : null;
+  for (const k of startKeys) await setKv(k, String(round.start));
   const sites = [...new Set(together.map((r) => r.site))].join(" & ");
+  const copy = reminderCopy({ sites, start: round.start, now, previousStart, plural: together.length > 1 });
   const embed: Embed = {
-    title: `🚨 Starting in 1 hour on ${sites}`,
+    title: copy.title,
     url: together.length === 1 ? round.url : `${SITE}/contests`,
-    color: COLOR.signal,
+    color: copy.kind === "initial" ? COLOR.signal : COLOR.amber,
     description: [...together.map((r) => `**[${md(r.name)}](${r.url})** · ${length(r.durationSec)}`), "", `Starts ${stamp(round.start, "t")} (${stamp(round.start, "R")})`].join("\n"),
     footer: { text: "Not registered yet? There's still time. Good luck!" },
   };
   const live = liveButton(together);
   const buttons = [...roundButtons(together).slice(0, 4 - live.length), ...live];
-  await postToDiscord("contests", { content: "A round starts in 1 hour!", embeds: [embed], components: [{ type: 1, components: buttons }] }, "contestHour");
+  await postToDiscord("contests", { content: copy.content, embeds: [embed], components: [{ type: 1, components: buttons }] }, copy.ping ? "contestHour" : undefined);
   return true;
 }
 

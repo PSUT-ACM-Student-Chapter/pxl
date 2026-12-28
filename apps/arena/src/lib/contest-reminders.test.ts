@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ammanClock, length, newRounds, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
+import { ammanClock, formatRemaining, formatShift, length, newRounds, reminderCopy, reminderPlan, RESCHEDULE_RESET_MS, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 
 const NOW = Date.parse("2026-10-26T12:00:00Z");
 const H = 3600_000;
@@ -64,4 +64,90 @@ test("lengths read naturally", () => {
   assert.equal(length(7200), "2h");
   assert.equal(length(8100), "2h 15m");
   assert.equal(length(14 * 86400), "14 days");
+});
+
+const M = 60_000;
+
+test("formatRemaining handles 1-hour jitter, minutes, sub-minute, and fallback", () => {
+  assert.equal(formatRemaining(62 * M), "1 hour");
+  assert.equal(formatRemaining(60 * M), "1 hour");
+  assert.equal(formatRemaining(58 * M), "1 hour");
+  assert.equal(formatRemaining(55 * M), "1 hour");
+  assert.equal(formatRemaining(45 * M), "45 minutes");
+  assert.equal(formatRemaining(1 * M), "1 minute");
+  assert.equal(formatRemaining(20_000), "less than a minute");
+  assert.equal(formatRemaining(0), "less than a minute");
+  assert.equal(formatRemaining(90 * M), "1h 30m");
+});
+
+test("formatShift handles minutes and hours without negative signs", () => {
+  assert.equal(formatShift(10 * M), "10 minutes");
+  assert.equal(formatShift(1 * M), "1 minute");
+  assert.equal(formatShift(75 * M), "1h 15m");
+  assert.equal(formatShift(-15 * M), "15 minutes");
+});
+
+test("reminderCopy builds initial reminders for on-time, late cron, and plural rounds", () => {
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: NOW + 60 * M, now: NOW, plural: false }), {
+    kind: "initial",
+    title: "🚨 Starting in 1 hour on Codeforces",
+    content: "A round starts in 1 hour!",
+    ping: true,
+  });
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: NOW + 35 * M, now: NOW, plural: false }), {
+    kind: "initial",
+    title: "🚨 Starting in 35 minutes on Codeforces",
+    content: "A round starts in 35 minutes!",
+    ping: true,
+  });
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: NOW + 60 * M, now: NOW, plural: true }), {
+    kind: "initial",
+    title: "🚨 Starting in 1 hour on Codeforces",
+    content: "Rounds start in 1 hour!",
+    ping: true,
+  });
+});
+
+test("reminderCopy marks delayed rounds without re-pinging", () => {
+  const prev = NOW + 10 * M;
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: prev + 10 * M, now: NOW, previousStart: prev, plural: false }), {
+    kind: "delayed",
+    title: "⏳ Delayed by 10 minutes on Codeforces",
+    content: "A round on Codeforces got delayed by 10 minutes.",
+    ping: false,
+  });
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: prev + 1 * M, now: NOW, previousStart: prev, plural: true }), {
+    kind: "delayed",
+    title: "⏳ Delayed by 1 minute on Codeforces",
+    content: "Rounds on Codeforces got delayed by 1 minute.",
+    ping: false,
+  });
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: prev + 75 * M, now: NOW, previousStart: prev, plural: false }), {
+    kind: "delayed",
+    title: "⏳ Delayed by 1h 15m on Codeforces",
+    content: "A round on Codeforces got delayed by 1h 15m.",
+    ping: false,
+  });
+});
+
+test("reminderCopy marks moved-earlier rounds without negative sign or ping", () => {
+  const prev = NOW + 45 * M;
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start: prev - 15 * M, now: NOW, previousStart: prev, plural: false }), {
+    kind: "moved_earlier",
+    title: "⏰ Moved 15 minutes earlier on Codeforces",
+    content: "A round on Codeforces moved 15 minutes earlier.",
+    ping: false,
+  });
+});
+
+test("reminderCopy resets to an initial reminder after a large postponement (> 3h)", () => {
+  const prev = NOW - 24 * H;
+  const start = NOW + 60 * M;
+  assert.ok(Math.abs(start - prev) > RESCHEDULE_RESET_MS);
+  assert.deepEqual(reminderCopy({ sites: "Codeforces", start, now: NOW, previousStart: prev, plural: false }), {
+    kind: "initial",
+    title: "🚨 Starting in 1 hour on Codeforces",
+    content: "A round starts in 1 hour!",
+    ping: true,
+  });
 });

@@ -15,6 +15,76 @@ export const DIGEST_HOUR = 3;
 /** How long before a round the reminder goes out. */
 export const REMIND_BEFORE = HOUR;
 
+/** Postponements larger than this (e.g. moved to another day) reset to a fresh initial reminder. */
+export const RESCHEDULE_RESET_MS = 3 * HOUR;
+
+/** Human-readable remaining time for an initial reminder title/content (never "0 minutes"). */
+export function formatRemaining(ms: number): string {
+  if (ms < 60_000) return "less than a minute";
+  const mins = Math.round(ms / 60_000);
+  if (mins >= 55 && mins <= 65) return "1 hour";
+  if (mins === 1) return "1 minute";
+  if (mins < 60) return `${mins} minutes`;
+  return length(mins * 60);
+}
+
+/** Human-readable shift duration for delayed / moved-earlier announcements. */
+export function formatShift(deltaMs: number): string {
+  const mins = Math.max(1, Math.round(Math.abs(deltaMs) / 60_000));
+  if (mins === 1) return "1 minute";
+  if (mins < 60) return `${mins} minutes`;
+  return length(mins * 60);
+}
+
+export type ReminderCopy = {
+  kind: "initial" | "delayed" | "moved_earlier";
+  title: string;
+  content: string;
+  ping: boolean;
+};
+
+/** Build title, content, and ping flag for a contest reminder or reschedule update. */
+export function reminderCopy(opts: {
+  sites: string;
+  start: number;
+  now: number;
+  previousStart?: number | null;
+  plural: boolean;
+}): ReminderCopy {
+  const { sites, start, now, previousStart, plural } = opts;
+  if (
+    previousStart != null &&
+    Number.isFinite(previousStart) &&
+    previousStart !== start &&
+    Math.abs(start - previousStart) <= RESCHEDULE_RESET_MS
+  ) {
+    const delta = start - previousStart;
+    const by = formatShift(delta);
+    const subject = plural ? "Rounds" : "A round";
+    if (delta > 0) {
+      return {
+        kind: "delayed",
+        title: `⏳ Delayed by ${by} on ${sites}`,
+        content: `${subject} on ${sites} got delayed by ${by}.`,
+        ping: false,
+      };
+    }
+    return {
+      kind: "moved_earlier",
+      title: `⏰ Moved ${by} earlier on ${sites}`,
+      content: `${subject} on ${sites} moved ${by} earlier.`,
+      ping: false,
+    };
+  }
+  const inText = formatRemaining(start - now);
+  return {
+    kind: "initial",
+    title: `🚨 Starting in ${inText} on ${sites}`,
+    content: `${plural ? "Rounds start" : "A round starts"} in ${inText}!`,
+    ping: true,
+  };
+}
+
 /**
  * What a round's reminder should do now: sleep until an hour before (the
  * round may have moved since it last looked), post, or stop (the round is
