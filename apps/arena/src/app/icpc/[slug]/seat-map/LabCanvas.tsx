@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   defaultCanvasItemSize,
   evaluateTeamSeatFit,
+  getLabDefaultSeatSize,
+  getLabRowStampGap,
   getSeatChairCount,
   inferLandmarkType,
   moveCanvasItems,
@@ -1047,28 +1049,38 @@ export function LabCanvas({
           ))}
 
           {/* Ghost preview for Row Stamp tool */}
-          {isPlaceTool && tool === "row" && hoverWorld && (
-            <div className="pointer-events-none">
-              {Array.from({ length: rowStampCount }).map((_, idx) => {
-                const dims = defaultCanvasItemSize("seat");
-                const gx =
-                  rowStampDirection === "horizontal"
-                    ? hoverWorld.x + idx * (dims.w + 20)
-                    : hoverWorld.x;
-                const gy =
-                  rowStampDirection === "vertical"
-                    ? hoverWorld.y + idx * (dims.h + 20)
-                    : hoverWorld.y;
-                return (
-                  <div
-                    key={idx}
-                    style={{ left: gx, top: gy, width: dims.w, height: dims.h }}
-                    className="absolute rounded-md border-2 border-dashed border-acm bg-acm/15"
-                  />
-                );
-              })}
-            </div>
-          )}
+          {isPlaceTool && tool === "row" && hoverWorld && (() => {
+            const dims = getLabDefaultSeatSize(lab);
+            const gap = getLabRowStampGap(lab);
+            return (
+              <div className="pointer-events-none">
+                {Array.from({ length: rowStampCount }).map((_, idx) => {
+                  const rawGx =
+                    rowStampDirection === "horizontal"
+                      ? hoverWorld.x + idx * (dims.w + gap)
+                      : hoverWorld.x;
+                  const rawGy =
+                    rowStampDirection === "vertical"
+                      ? hoverWorld.y + idx * (dims.h + gap)
+                      : hoverWorld.y;
+                  const gx = Math.max(0, Math.min(canvasW - dims.w, Math.round(rawGx)));
+                  const gy = Math.max(0, Math.min(canvasH - dims.h, Math.round(rawGy)));
+                  const clamped = gx !== Math.round(rawGx) || gy !== Math.round(rawGy);
+                  return (
+                    <div
+                      key={idx}
+                      style={{ left: gx, top: gy, width: dims.w, height: dims.h }}
+                      className={`absolute rounded-md border-2 border-dashed ${
+                        clamped
+                          ? "border-signal bg-signal/15"
+                          : "border-acm bg-acm/15"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {/* Live Click-Drag Draw Box Preview */}
           {drawBox && (

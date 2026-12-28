@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useTransition } from "react";
 import {
   alignCanvasItems,
+  batchUpdateCanvasItems,
+  countItemsOutsideBounds,
   createCanvasSeatRow,
   DEFAULT_CANVAS_GRID,
   DEFAULT_CANVAS_HEIGHT,
@@ -12,14 +14,31 @@ import {
   duplicateCanvasItems,
   ensureCanvasLab,
   extractLabCode,
+  fitCanvasToContent,
   generateCanvasShapePreset,
   generatePresetGridSeats,
+  getLabDefaultDeskSize,
+  getLabDefaultSeatSize,
+  getLabRowStampGap,
   getSeatChairCount,
   matchTeamsToBlueprint,
   MAX_BLUEPRINT_LABS,
+  MAX_CANVAS_HEIGHT,
+  MAX_CANVAS_WIDTH,
+  MAX_DEFAULT_DESK_HEIGHT,
+  MAX_DEFAULT_DESK_WIDTH,
+  MAX_DEFAULT_SEAT_HEIGHT,
+  MAX_DEFAULT_SEAT_WIDTH,
   MAX_FLOORPLAN_DATA_URL_CHARS,
+  MAX_ROW_STAMP_GAP,
   MAX_SEAT_CHAIRS,
   MAX_SEATS_PER_LAB,
+  MIN_CANVAS_HEIGHT,
+  MIN_CANVAS_WIDTH,
+  MIN_DESK_HEIGHT,
+  MIN_DESK_WIDTH,
+  MIN_SEAT_HEIGHT,
+  MIN_SEAT_WIDTH,
   moveCanvasItems,
   nextUniqueSeatLabel,
   normalizeRotation,
@@ -27,7 +46,10 @@ import {
   planAutoFillSeats,
   renumberLabSeats,
   resizeCanvasItem,
+  ROOM_SIZE_PRESETS,
+  SEAT_SIZE_PRESETS,
   summarizeLabBlueprint,
+  type BatchCanvasItemPatch,
   type BlueprintSeat,
   type CanvasAlignAxis,
   type CanvasShapePreset,
@@ -57,6 +79,7 @@ import {
   saveContestMapAsTemplateAction,
   saveLabBlueprintsAction,
 } from "./actions";
+import { ClampedNumberInput } from "./ClampedNumberInput";
 import { downloadLabPng } from "./export-png";
 import { LabCanvas, type CanvasLiveBalloon, type CanvasTool } from "./LabCanvas";
 import { ToolIcon } from "./SeatMapIcons";
@@ -617,6 +640,102 @@ export function SeatMapClient({
     updateActiveLab,
   ]);
 
+  const [batchWInput, setBatchWInput] = useState("");
+  const [batchHInput, setBatchHInput] = useState("");
+
+  // Clear batch W/H draft inputs whenever switching labs or leaving multi-select
+  useEffect(() => {
+    if (selectedIds.size >= 2) return;
+    const id = setTimeout(() => {
+      setBatchWInput("");
+      setBatchHInput("");
+    }, 0);
+    return () => clearTimeout(id);
+  }, [activeLabId, selectedIds.size]);
+
+  const activeSeatDefaults = useMemo(
+    () => (activeLab ? getLabDefaultSeatSize(activeLab) : { w: 100, h: 72 }),
+    [activeLab],
+  );
+  const activeDeskDefaults = useMemo(
+    () => (activeLab ? getLabDefaultDeskSize(activeLab) : { w: 120, h: 60 }),
+    [activeLab],
+  );
+  const activeRowStampGap = useMemo(
+    () => (activeLab ? getLabRowStampGap(activeLab) : 20),
+    [activeLab],
+  );
+
+  const handleRowStampGapChange = useCallback(
+    (nextGap: number) => {
+      const clamped = Math.max(0, Math.min(MAX_ROW_STAMP_GAP, Math.round(nextGap)));
+      updateActiveLab((lab) => ({ ...lab, rowStampGap: clamped }), "room:row-gap");
+    },
+    [updateActiveLab],
+  );
+
+  const handleApplyRoomSize = useCallback(
+    (nextW: number, nextH: number) => {
+      if (!activeLab) return;
+      const curW = activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH;
+      const curH = activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT;
+      const w = Math.max(MIN_CANVAS_WIDTH, Math.min(MAX_CANVAS_WIDTH, Math.round(nextW)));
+      const h = Math.max(MIN_CANVAS_HEIGHT, Math.min(MAX_CANVAS_HEIGHT, Math.round(nextH)));
+      if (w === curW && h === curH) return;
+      const clipped = countItemsOutsideBounds(activeLab, w, h);
+      updateActiveLab((lab) => ensureCanvasLab({ ...lab, canvasWidth: w, canvasHeight: h }));
+      const notes: string[] = [];
+      if (clipped > 0) {
+        notes.push(`${clipped} item${clipped === 1 ? "" : "s"} shifted inside bounds`);
+      }
+      if (activeLab.floorPlanDataUrl) {
+        notes.push("background floor plan may need realignment");
+      }
+      if (notes.length > 0) {
+        setFlash({
+          kind: "ok",
+          text: `Resized room to ${w}×${h} px (${notes.join("; ")} — Ctrl+Z to undo).`,
+        });
+      }
+    },
+    [activeLab, updateActiveLab],
+  );
+
+  const handleFitRoomToContent = useCallback(() => {
+    if (!activeLab || activeLab.seats.length === 0) {
+      setFlash({ kind: "err", text: "Place at least one item before fitting the room." });
+      return;
+    }
+    const fitted = fitCanvasToContent(activeLab);
+    if (fitted === activeLab) {
+      setFlash({ kind: "ok", text: "Room is already fitted to its items." });
+      return;
+    }
+    updateActiveLab(() => fitted);
+    setFlash({
+      kind: "ok",
+      text: activeLab.floorPlanDataUrl
+        ? `Fitted room to ${fitted.canvasWidth}×${fitted.canvasHeight} px (background floor plan may need realignment — Ctrl+Z to undo).`
+        : `Fitted room to ${fitted.canvasWidth}×${fitted.canvasHeight} px around ${fitted.seats.length} item${fitted.seats.length === 1 ? "" : "s"}.`,
+    });
+  }, [activeLab, updateActiveLab]);
+
+  const handleBatchUpdate = useCallback(
+    (patch: BatchCanvasItemPatch, summaryLabel?: string) => {
+      if (!activeLab || selectedIds.size < 2) return;
+      const nextSeats = batchUpdateCanvasItems(activeLab.seats, selectedIds, patch, {
+        width: activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
+        height: activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
+      });
+      if (nextSeats === activeLab.seats) return;
+      updateActiveLab((lab) => ({ ...lab, seats: nextSeats }));
+      if (summaryLabel) {
+        setFlash({ kind: "ok", text: summaryLabel });
+      }
+    },
+    [activeLab, selectedIds, updateActiveLab],
+  );
+
   // Place item(s) on canvas click or click-drag box
   const handlePlaceAt = useCallback(
     (worldX: number, worldY: number, box?: { w: number; h: number }) => {
@@ -624,6 +743,17 @@ export function SeatMapClient({
       const canvasW = activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH;
       const canvasH = activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT;
       const defaultChairs = activeLab.occupancyMode === "individual" ? 1 : 3;
+      const rawSeatDims = getLabDefaultSeatSize(activeLab);
+      const seatDims = {
+        w: Math.min(rawSeatDims.w, canvasW),
+        h: Math.min(rawSeatDims.h, canvasH),
+      };
+      const rawDeskDims = getLabDefaultDeskSize(activeLab);
+      const deskDims = {
+        w: Math.min(rawDeskDims.w, canvasW),
+        h: Math.min(rawDeskDims.h, canvasH),
+      };
+      const rowGap = getLabRowStampGap(activeLab);
 
       if (tool === "row") {
         const created = createCanvasSeatRow({
@@ -634,6 +764,9 @@ export function SeatMapClient({
           direction: rowStampDirection,
           canvasWidth: canvasW,
           canvasHeight: canvasH,
+          gap: rowGap,
+          seatWidth: seatDims.w,
+          seatHeight: seatDims.h,
           prefix: activeLab.seatPrefix ?? `${extractLabCode(activeLab.name)}-`,
           seatCount: defaultChairs,
           idSeed: makeUid(),
@@ -655,7 +788,7 @@ export function SeatMapClient({
       const uid = makeUid();
       let newItem: BlueprintSeat | null = null;
       if (tool === "seat" || tool === "blocked") {
-        const dims = defaultCanvasItemSize("seat");
+        const dims = seatDims;
         const x = Math.max(0, Math.min(canvasW - dims.w, worldX - Math.round(dims.w / 2)));
         const y = Math.max(0, Math.min(canvasH - dims.h, worldY - Math.round(dims.h / 2)));
         newItem = {
@@ -677,7 +810,7 @@ export function SeatMapClient({
           ...(tool === "blocked" ? { blocked: true } : {}),
         };
       } else if (tool === "desk") {
-        const dims = box ?? defaultCanvasItemSize("desk");
+        const dims = box ?? deskDims;
         const x = box
           ? Math.max(0, Math.min(canvasW - dims.w, worldX))
           : Math.max(0, Math.min(canvasW - dims.w, worldX - Math.round(dims.w / 2)));
@@ -993,6 +1126,33 @@ export function SeatMapClient({
     if (!activeLab || selectedIds.size === 0) return [];
     return activeLab.seats.filter((s) => selectedIds.has(s.id));
   }, [activeLab, selectedIds]);
+
+  const selectedSeatCount = useMemo(
+    () => selectedItems.filter((s) => s.kind === "seat").length,
+    [selectedItems],
+  );
+  const parsedBatchW = batchWInput.trim() ? Number(batchWInput) : undefined;
+  const parsedBatchH = batchHInput.trim() ? Number(batchHInput) : undefined;
+  const canApplyBatchSize =
+    (parsedBatchW !== undefined && Number.isFinite(parsedBatchW) && parsedBatchW > 0) ||
+    (parsedBatchH !== undefined && Number.isFinite(parsedBatchH) && parsedBatchH > 0);
+  const batchPlaceholderDims = selectedSeatCount > 0 ? activeSeatDefaults : activeDeskDefaults;
+  const applyBatchDims = () => {
+    if (!canApplyBatchSize) return;
+    handleBatchUpdate(
+      {
+        ...(parsedBatchW !== undefined && Number.isFinite(parsedBatchW) && parsedBatchW > 0
+          ? { w: parsedBatchW }
+          : {}),
+        ...(parsedBatchH !== undefined && Number.isFinite(parsedBatchH) && parsedBatchH > 0
+          ? { h: parsedBatchH }
+          : {}),
+      },
+      `Resized ${selectedItems.length} selected items.`,
+    );
+    setBatchWInput("");
+    setBatchHInput("");
+  };
 
   const singleSelected = selectedItems.length === 1 ? selectedItems[0] : null;
   const singleSelectedTeam =
@@ -1857,16 +2017,28 @@ export function SeatMapClient({
 
               {/* Row Stamp inline options when Row tool is active */}
               {tool === "row" && (
-                <div className="ml-1 flex items-center gap-1.5 border-2 border-acm/60 bg-acm/10 px-2 py-1 font-mono text-xs">
+                <div className="ml-1 flex flex-wrap items-center gap-1.5 border-2 border-acm/60 bg-acm/10 px-2 py-1 font-mono text-xs">
                   <span className="font-bold text-acm">Count:</span>
                   <input
                     type="number"
+                    aria-label="Row stamp seat count"
                     min={2}
                     max={20}
                     value={rowStampCount}
                     onChange={(e) =>
                       setRowStampCount(Math.max(2, Math.min(20, Number(e.target.value) || 4)))
                     }
+                    className="w-12 border border-line/50 bg-surface px-1 py-0.5 text-center text-ink"
+                  />
+                  <span className="font-bold text-acm">Gap:</span>
+                  <ClampedNumberInput
+                    resetKey={`${activeLab.id}:toolbar-gap`}
+                    value={activeRowStampGap}
+                    min={0}
+                    max={MAX_ROW_STAMP_GAP}
+                    step={4}
+                    onCommit={handleRowStampGapChange}
+                    ariaLabel="Row stamp spacing in pixels"
                     className="w-12 border border-line/50 bg-surface px-1 py-0.5 text-center text-ink"
                   />
                   <button
@@ -2125,118 +2297,259 @@ export function SeatMapClient({
             </div>
           )}
 
-          {/* Collapsible Drawer: Room Size, Background Image & Templates */}
+          {/* Collapsible Drawer: Room Size, Station/Desk Defaults, Background Image & Templates */}
           {editSubMode === "layout" && extrasOpen === "room" && (
-            <div className="flex flex-wrap items-end gap-4 font-mono text-xs">
-              {isFullscreen && (
-                <>
-                  <label className="space-y-1">
-                    <span className="block text-[10px] font-bold uppercase text-ink/70">Lab Name</span>
-                    <input
-                      type="text"
-                      value={activeLab.name}
-                      onChange={(e) => {
-                        const val = e.target.value.slice(0, 60);
-                        updateActiveLab((lab) => ({ ...lab, name: val }), "room:name");
-                      }}
-                      className="w-36 border-2 border-line/50 bg-surface px-2 py-1 font-bold text-title"
-                      placeholder="Lab name"
-                    />
-                  </label>
-                  <div className="space-y-1">
-                    <span className="block text-[10px] font-bold uppercase text-ink/70">Occupancy</span>
-                    <div className="flex border-2 border-line/50 bg-surface text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateActiveLab((lab) => ({ ...lab, occupancyMode: "team" as LabOccupancyMode }))
-                        }
-                        className={`px-2 py-1 font-bold ${
-                          activeLab.occupancyMode !== "individual"
-                            ? "bg-acm text-white"
-                            : "text-ink/70 hover:bg-panel"
-                        }`}
-                      >
-                        👥 Teams
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateActiveLab((lab) => ({
-                            ...lab,
-                            occupancyMode: "individual" as LabOccupancyMode,
-                          }))
-                        }
-                        className={`px-2 py-1 font-bold ${
-                          activeLab.occupancyMode === "individual"
-                            ? "bg-acm text-white"
-                            : "text-ink/70 hover:bg-panel"
-                        }`}
-                      >
-                        👤 Solo
-                      </button>
+            <div className="space-y-3 font-mono text-xs">
+              {/* Row 1: Room Size Presets + Custom Dimensions + Fit to Content */}
+              <div className="flex flex-wrap items-end gap-3">
+                {isFullscreen && (
+                  <>
+                    <label className="space-y-1">
+                      <span className="block text-[10px] font-bold uppercase text-ink/70">Lab Name</span>
+                      <input
+                        type="text"
+                        value={activeLab.name}
+                        onChange={(e) => {
+                          const val = e.target.value.slice(0, 60);
+                          updateActiveLab((lab) => ({ ...lab, name: val }), "room:name");
+                        }}
+                        className="w-36 border-2 border-line/50 bg-surface px-2 py-1 font-bold text-title"
+                        placeholder="Lab name"
+                      />
+                    </label>
+                    <div className="space-y-1">
+                      <span className="block text-[10px] font-bold uppercase text-ink/70">Occupancy</span>
+                      <div className="flex border-2 border-line/50 bg-surface text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveLab((lab) => ({ ...lab, occupancyMode: "team" as LabOccupancyMode }))
+                          }
+                          className={`px-2 py-1 font-bold ${
+                            activeLab.occupancyMode !== "individual"
+                              ? "bg-acm text-white"
+                              : "text-ink/70 hover:bg-panel"
+                          }`}
+                        >
+                          👥 Teams
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateActiveLab((lab) => ({
+                              ...lab,
+                              occupancyMode: "individual" as LabOccupancyMode,
+                            }))
+                          }
+                          className={`px-2 py-1 font-bold ${
+                            activeLab.occupancyMode === "individual"
+                              ? "bg-acm text-white"
+                              : "text-ink/70 hover:bg-panel"
+                          }`}
+                        >
+                          👤 Solo
+                        </button>
+                      </div>
                     </div>
+                  </>
+                )}
+
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Room Size</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {ROOM_SIZE_PRESETS.map((preset) => {
+                      const active =
+                        (activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH) === preset.width &&
+                        (activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT) === preset.height;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleApplyRoomSize(preset.width, preset.height)}
+                          title={`${preset.label} (${preset.width} × ${preset.height} px)`}
+                          className={`border px-2 py-1 text-[11px] font-bold ${
+                            active
+                              ? "border-acm bg-acm text-white"
+                              : "border-line/40 bg-surface text-ink/85 hover:border-line"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={handleFitRoomToContent}
+                      disabled={activeLab.seats.length === 0}
+                      title="Trim or expand room tightly around placed items"
+                      className="border border-dashed border-line/60 bg-surface px-2 py-1 text-[11px] font-bold text-ink/85 disabled:opacity-40 hover:border-acm hover:text-acm"
+                    >
+                      ⊞ Fit to Items
+                    </button>
                   </div>
-                </>
+                </div>
+
+                <label className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Width (px)</span>
+                  <ClampedNumberInput
+                    resetKey={`${activeLab.id}:w`}
+                    value={activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH}
+                    min={MIN_CANVAS_WIDTH}
+                    max={MAX_CANVAS_WIDTH}
+                    step={100}
+                    commitInRangeOnChange={false}
+                    onCommit={(next) =>
+                      handleApplyRoomSize(next, activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT)
+                    }
+                    ariaLabel="Room canvas width in pixels"
+                    className="w-20 border-2 border-line/50 bg-surface px-2 py-1"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Height (px)</span>
+                  <ClampedNumberInput
+                    resetKey={`${activeLab.id}:h`}
+                    value={activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT}
+                    min={MIN_CANVAS_HEIGHT}
+                    max={MAX_CANVAS_HEIGHT}
+                    step={100}
+                    commitInRangeOnChange={false}
+                    onCommit={(next) =>
+                      handleApplyRoomSize(activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH, next)
+                    }
+                    ariaLabel="Room canvas height in pixels"
+                    className="w-20 border-2 border-line/50 bg-surface px-2 py-1"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Seat Prefix</span>
+                  <input
+                    type="text"
+                    maxLength={16}
+                    value={activeLab.seatPrefix ?? ""}
+                    onChange={(e) =>
+                      updateActiveLab(
+                        (lab) => ({ ...lab, seatPrefix: e.target.value.slice(0, 16) || undefined }),
+                        "room:prefix",
+                      )
+                    }
+                    placeholder="e.g. 301-"
+                    className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
+                  />
+                </label>
+              </div>
+              {activeLab.floorPlanDataUrl && (
+                <p className="text-[11px] text-ink/65">
+                  Note: this lab has a background floor plan image — changing room size may shift traced alignment (Ctrl+Z to undo).
+                </p>
               )}
-              <label className="space-y-1">
-                <span className="block text-[10px] font-bold uppercase text-ink/70">Canvas Width (px)</span>
-                <input
-                  type="number"
-                  step={100}
-                  min={400}
-                  max={3600}
-                  value={activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH}
-                  onChange={(e) =>
-                    updateActiveLab(
-                      (lab) =>
-                        ensureCanvasLab({
-                          ...lab,
-                          canvasWidth: Math.max(400, Math.min(3600, Number(e.target.value) || DEFAULT_CANVAS_WIDTH)),
-                        }),
-                      "room:width",
-                    )
-                  }
-                  className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="block text-[10px] font-bold uppercase text-ink/70">Canvas Height (px)</span>
-                <input
-                  type="number"
-                  step={100}
-                  min={300}
-                  max={2400}
-                  value={activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT}
-                  onChange={(e) =>
-                    updateActiveLab(
-                      (lab) =>
-                        ensureCanvasLab({
-                          ...lab,
-                          canvasHeight: Math.max(300, Math.min(2400, Number(e.target.value) || DEFAULT_CANVAS_HEIGHT)),
-                        }),
-                      "room:height",
-                    )
-                  }
-                  className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="block text-[10px] font-bold uppercase text-ink/70">Seat Prefix</span>
-                <input
-                  type="text"
-                  maxLength={16}
-                  value={activeLab.seatPrefix ?? ""}
-                  onChange={(e) =>
-                    updateActiveLab(
-                      (lab) => ({ ...lab, seatPrefix: e.target.value.slice(0, 16) || undefined }),
-                      "room:prefix",
-                    )
-                  }
-                  placeholder="e.g. 301-"
-                  className="w-24 border-2 border-line/50 bg-surface px-2 py-1"
-                />
-              </label>
+
+              {/* Row 2: Per-Lab Default PC & Desk Dimensions + Row Gap */}
+              <div className="flex flex-wrap items-end gap-3 border-t border-line/20 pt-2.5">
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Default PC Size</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {SEAT_SIZE_PRESETS.map((preset) => {
+                      const active = activeSeatDefaults.w === preset.w && activeSeatDefaults.h === preset.h;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            if (active) return;
+                            updateActiveLab((lab) => ({
+                              ...lab,
+                              defaultSeatWidth: preset.w,
+                              defaultSeatHeight: preset.h,
+                            }));
+                          }}
+                          title={`${preset.label} (${preset.w} × ${preset.h} px)`}
+                          className={`border px-2 py-1 text-[11px] font-bold ${
+                            active
+                              ? "border-acm bg-acm text-white"
+                              : "border-line/40 bg-surface text-ink/85 hover:border-line"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">PC W × H</span>
+                  <div className="flex items-center gap-1">
+                    <ClampedNumberInput
+                      resetKey={`${activeLab.id}:sw`}
+                      value={activeSeatDefaults.w}
+                      min={MIN_SEAT_WIDTH}
+                      max={MAX_DEFAULT_SEAT_WIDTH}
+                      step={4}
+                      onCommit={(w) => updateActiveLab((lab) => ({ ...lab, defaultSeatWidth: w }), "room:seat-w")}
+                      ariaLabel="Default PC width in pixels"
+                      className="w-16 border-2 border-line/50 bg-surface px-1.5 py-1 text-center"
+                    />
+                    <span className="text-ink/50" aria-hidden>×</span>
+                    <ClampedNumberInput
+                      resetKey={`${activeLab.id}:sh`}
+                      value={activeSeatDefaults.h}
+                      min={MIN_SEAT_HEIGHT}
+                      max={MAX_DEFAULT_SEAT_HEIGHT}
+                      step={4}
+                      onCommit={(h) => updateActiveLab((lab) => ({ ...lab, defaultSeatHeight: h }), "room:seat-h")}
+                      ariaLabel="Default PC height in pixels"
+                      className="w-16 border-2 border-line/50 bg-surface px-1.5 py-1 text-center"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Desk W × H</span>
+                  <div className="flex items-center gap-1">
+                    <ClampedNumberInput
+                      resetKey={`${activeLab.id}:dw`}
+                      value={activeDeskDefaults.w}
+                      min={MIN_DESK_WIDTH}
+                      max={MAX_DEFAULT_DESK_WIDTH}
+                      step={10}
+                      onCommit={(w) => updateActiveLab((lab) => ({ ...lab, defaultDeskWidth: w }), "room:desk-w")}
+                      ariaLabel="Default desk width in pixels"
+                      className="w-16 border-2 border-line/50 bg-surface px-1.5 py-1 text-center"
+                    />
+                    <span className="text-ink/50" aria-hidden>×</span>
+                    <ClampedNumberInput
+                      resetKey={`${activeLab.id}:dh`}
+                      value={activeDeskDefaults.h}
+                      min={MIN_DESK_HEIGHT}
+                      max={MAX_DEFAULT_DESK_HEIGHT}
+                      step={10}
+                      onCommit={(h) => updateActiveLab((lab) => ({ ...lab, defaultDeskHeight: h }), "room:desk-h")}
+                      ariaLabel="Default desk height in pixels"
+                      className="w-16 border-2 border-line/50 bg-surface px-1.5 py-1 text-center"
+                    />
+                  </div>
+                </div>
+
+                <label className="space-y-1">
+                  <span className="block text-[10px] font-bold uppercase text-ink/70">Row Gap (px)</span>
+                  <ClampedNumberInput
+                    resetKey={`${activeLab.id}:room-gap`}
+                    value={activeRowStampGap}
+                    min={0}
+                    max={MAX_ROW_STAMP_GAP}
+                    step={4}
+                    onCommit={handleRowStampGapChange}
+                    ariaLabel="Default row stamp gap in pixels"
+                    className="w-16 border-2 border-line/50 bg-surface px-1.5 py-1 text-center"
+                  />
+                </label>
+              </div>
+
+              {/* Row 3: Background Image & Templates */}
+              <div className="flex flex-wrap items-end gap-4 border-t border-line/20 pt-2.5">
 
               {/* Optional background floor plan image for tracing */}
               <div className="space-y-1">
@@ -2337,6 +2650,7 @@ export function SeatMapClient({
                   )}
                 </div>
               )}
+              </div>
             </div>
           )}
 
@@ -2593,6 +2907,7 @@ export function SeatMapClient({
         {/* Fullscreen Moveable / Edge-Snappable Tool Dock (Layout Edit Mode) */}
         {isFullscreen && isEditingLayout && activeLab && (
           <ToolDock
+            labId={activeLab.id}
             tools={TOOL_BUTTONS}
             activeTool={tool}
             onSelectTool={setTool}
@@ -2600,8 +2915,10 @@ export function SeatMapClient({
             onChangePrefs={setDockPrefs}
             containerRef={studioStageRef}
             rowStampCount={rowStampCount}
+            rowStampGap={activeRowStampGap}
             rowStampDirection={rowStampDirection}
             onChangeRowStampCount={setRowStampCount}
+            onChangeRowStampGap={handleRowStampGapChange}
             onToggleRowStampDirection={() =>
               setRowStampDirection((d) => (d === "horizontal" ? "vertical" : "horizontal"))
             }
@@ -2679,78 +2996,223 @@ export function SeatMapClient({
             </div>
           )}
 
-          {/* 1) Edit Layout — Multi-Selection Actions */}
-          {isEditingLayout && selectedItems.length > 1 && (
+          {/* 1) Edit Layout — Multi-Selection Batch Actions */}
+          {isEditingLayout && selectedItems.length > 1 && activeLab && (
             <div className="space-y-3 border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
-              <div className="flex items-center justify-between">
-                <h2 className="font-pixel text-[10px] text-title">
-                  {selectedItems.length} ITEMS SELECTED
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds(new Set())}
-                  className="font-mono text-xs text-ink/60 hover:text-ink"
-                >
-                  Clear
-                </button>
-              </div>
+                <div className="flex items-center justify-between">
+                  <h2 className="font-pixel text-[10px] text-title">
+                    {selectedItems.length} ITEMS SELECTED
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="font-mono text-xs text-ink/60 hover:text-ink"
+                  >
+                    Clear
+                  </button>
+                </div>
 
-              <p className="font-mono text-[11px] text-ink/70">
-                Use the alignment bar above the canvas to align or space items evenly.
-              </p>
+                {/* Batch Resize */}
+                <div className="space-y-1.5 border-t border-line/20 pt-2 font-mono text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase text-ink/70">Batch Size (px)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleBatchUpdate(
+                          { resetToDefaults: { seat: activeSeatDefaults, desk: activeDeskDefaults } },
+                          `Reset size on ${selectedItems.length} items to lab default.`,
+                        );
+                        setBatchWInput("");
+                        setBatchHInput("");
+                      }}
+                      className="text-[10px] text-acm underline hover:opacity-80"
+                    >
+                      Reset Default
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="flex flex-1 items-center justify-between gap-1 border border-line/40 bg-panel px-2 py-1">
+                      <span className="text-[10px] font-bold text-ink/65">W</span>
+                      <input
+                        type="number"
+                        aria-label="Batch width in pixels"
+                        min={20}
+                        max={1200}
+                        step={4}
+                        value={batchWInput}
+                        onChange={(e) => setBatchWInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            applyBatchDims();
+                          }
+                        }}
+                        placeholder={String(batchPlaceholderDims.w)}
+                        className="w-12 bg-transparent text-right font-bold text-title outline-none"
+                      />
+                    </label>
+                    <label className="flex flex-1 items-center justify-between gap-1 border border-line/40 bg-panel px-2 py-1">
+                      <span className="text-[10px] font-bold text-ink/65">H</span>
+                      <input
+                        type="number"
+                        aria-label="Batch height in pixels"
+                        min={20}
+                        max={1200}
+                        step={4}
+                        value={batchHInput}
+                        onChange={(e) => setBatchHInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            applyBatchDims();
+                          }
+                        }}
+                        placeholder={String(batchPlaceholderDims.h)}
+                        className="w-12 bg-transparent text-right font-bold text-title outline-none"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={!canApplyBatchSize}
+                      onClick={applyBatchDims}
+                      className="border border-line/50 bg-panel px-2 py-1 text-[11px] font-bold text-title disabled:opacity-40 hover:border-acm"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                  {selectedSeatCount > 0 && (
+                    <div className="grid grid-cols-3 gap-1 text-[10px]">
+                      {SEAT_SIZE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            handleBatchUpdate(
+                              { w: preset.w, h: preset.h, onlyKind: "seat" },
+                              `Applied ${preset.label} (${preset.w}×${preset.h}) to ${selectedSeatCount} PC${selectedSeatCount === 1 ? "" : "s"}.`,
+                            );
+                            setBatchWInput("");
+                            setBatchHInput("");
+                          }}
+                          title={`Set selected PC seats to ${preset.w} × ${preset.h} px`}
+                          className="border border-line/40 bg-panel py-0.5 hover:border-acm"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-              <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-xs">
-                <button
-                  type="button"
-                  onClick={() => handleRotateSelected(90)}
-                  className="btn btn-ghost py-1 text-xs"
-                >
-                  ↻ ROTATE 90°
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!activeLab) return;
-                    const res = duplicateCanvasItems(
-                      activeLab.seats,
-                      selectedIds,
-                      {
-                        width: activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
-                        height: activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
-                      },
-                      activeLab.gridSize ?? DEFAULT_CANVAS_GRID,
-                      activeLab.seatPrefix,
-                      makeUid(),
-                    );
-                    updateActiveLab((lab) => ({ ...lab, seats: res.seats }));
-                    setSelectedIds(new Set(res.createdIds));
-                  }}
-                  className="btn btn-ghost py-1 text-xs"
-                >
-                  ⧉ DUPLICATE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRenumber(true)}
-                  className="btn btn-ghost col-span-2 py-1 text-xs"
-                >
-                  # AUTO-NUMBER SELECTED
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateActiveLab((lab) => ({
-                      ...lab,
-                      seats: lab.seats.filter((s) => !selectedIds.has(s.id)),
-                    }));
-                    setSelectedIds(new Set());
-                  }}
-                  className="btn col-span-2 border-signal bg-signal/15 py-1 text-xs font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/25"
-                >
-                  🗑 DELETE SELECTED ({selectedItems.length})
-                </button>
+                {/* Batch PC Chair Count & Buffer Status (only when PC seats are selected) */}
+                {selectedSeatCount > 0 && (
+                  <div className="space-y-2 border-t border-line/20 pt-2 font-mono text-xs">
+                    {activeLab.occupancyMode !== "individual" && (
+                      <div className="space-y-1">
+                        <span className="block text-[10px] font-bold uppercase text-ink/70">
+                          Chairs at PC ({selectedSeatCount} seat{selectedSeatCount === 1 ? "" : "s"})
+                        </span>
+                        <div className="grid grid-cols-4 gap-1 text-[11px]">
+                          {([1, 2, 3, 4] as const).map((chairs) => (
+                            <button
+                              key={chairs}
+                              type="button"
+                              onClick={() =>
+                                handleBatchUpdate(
+                                  { seatCount: chairs },
+                                  `Set ${selectedSeatCount} PC${selectedSeatCount === 1 ? "" : "s"} to ${chairs} chair${chairs === 1 ? "" : "s"}.`,
+                                )
+                              }
+                              className="border border-line/40 bg-panel py-1 font-bold text-ink hover:border-acm hover:text-title"
+                            >
+                              {chairs}p
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleBatchUpdate(
+                            { blocked: false },
+                            `Marked ${selectedSeatCount} PC${selectedSeatCount === 1 ? "" : "s"} as active.`,
+                          )
+                        }
+                        className="border border-line/40 bg-panel py-1 font-bold text-ink hover:border-acm"
+                      >
+                        ✓ Set Active
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleBatchUpdate(
+                            { blocked: true },
+                            `Marked ${selectedSeatCount} PC${selectedSeatCount === 1 ? "" : "s"} as buffer.`,
+                          )
+                        }
+                        className="border border-signal/50 bg-signal/10 py-1 font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/20"
+                      >
+                        ⊘ Set Buffer
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 border-t border-line/20 pt-2 font-mono text-xs">
+                  <button
+                    type="button"
+                    onClick={() => handleRotateSelected(90)}
+                    className="btn btn-ghost py-1 text-xs"
+                  >
+                    ↻ ROTATE 90°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = duplicateCanvasItems(
+                        activeLab.seats,
+                        selectedIds,
+                        {
+                          width: activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
+                          height: activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
+                        },
+                        activeLab.gridSize ?? DEFAULT_CANVAS_GRID,
+                        activeLab.seatPrefix,
+                        makeUid(),
+                      );
+                      updateActiveLab((lab) => ({ ...lab, seats: res.seats }));
+                      setSelectedIds(new Set(res.createdIds));
+                    }}
+                    className="btn btn-ghost py-1 text-xs"
+                  >
+                    ⧉ DUPLICATE
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRenumber(true)}
+                    className="btn btn-ghost col-span-2 py-1 text-xs"
+                  >
+                    # AUTO-NUMBER SELECTED
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateActiveLab((lab) => ({
+                        ...lab,
+                        seats: lab.seats.filter((s) => !selectedIds.has(s.id)),
+                      }));
+                      setSelectedIds(new Set());
+                    }}
+                    className="btn col-span-2 border-signal bg-signal/15 py-1 text-xs font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/25"
+                  >
+                    🗑 DELETE SELECTED ({selectedItems.length})
+                  </button>
+                </div>
               </div>
-            </div>
           )}
 
           {/* 2) Edit Layout — Single Item Inspector */}
@@ -2851,24 +3313,18 @@ export function SeatMapClient({
                   <button
                     type="button"
                     onClick={() => {
-                      const def = defaultCanvasItemSize(
-                        singleSelected.kind,
-                        singleSelected.orientation,
-                        singleSelected.landmarkType,
+                      const nextSeats = batchUpdateCanvasItems(
+                        activeLab.seats,
+                        new Set([singleSelected.id]),
+                        { resetToDefaults: { seat: activeSeatDefaults, desk: activeDeskDefaults } },
+                        {
+                          width: activeLab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
+                          height: activeLab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
+                        },
                       );
-                      updateActiveLab((lab) => ({
-                        ...lab,
-                        seats: resizeCanvasItem(
-                          lab.seats,
-                          singleSelected.id,
-                          def.w,
-                          def.h,
-                          {
-                            width: lab.canvasWidth ?? DEFAULT_CANVAS_WIDTH,
-                            height: lab.canvasHeight ?? DEFAULT_CANVAS_HEIGHT,
-                          },
-                        ),
-                      }));
+                      if (nextSeats !== activeLab.seats) {
+                        updateActiveLab((lab) => ({ ...lab, seats: nextSeats }));
+                      }
                     }}
                     className="text-[10px] text-acm underline hover:opacity-80"
                   >
