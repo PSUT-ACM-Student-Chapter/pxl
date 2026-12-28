@@ -32,11 +32,11 @@ test("explainExperimentReason translates experiment decisions cleanly", () => {
   );
   assert.equal(
     explainExperimentReason({ reason: "outside_rollout", source: "arena", status: "running" }),
-    "In holdout (outside rollout %)",
+    "Holdout (outside rollout %)",
   );
   assert.equal(
     explainExperimentReason({ reason: "posthog_flag", source: "posthog", status: "running" }),
-    "Assigned via PostHog flag",
+    "Assigned by PostHog Flags",
   );
 });
 
