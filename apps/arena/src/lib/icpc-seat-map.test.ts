@@ -2,18 +2,24 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   alignCanvasItems,
+  batchUpdateCanvasItems,
   buildDefaultBlueprintsFromTeams,
   buildDefaultTemplateBlueprints,
   checkSeatAssignableInBlueprints,
+  countItemsOutsideBounds,
   createCanvasSeatRow,
   duplicateCanvasItems,
   ensureCanvasLab,
   evaluateTeamSeatFit,
   extractLabCode,
+  fitCanvasToContent,
   generateCanvasShapePreset,
   generateGridSeats,
   generatePresetGridSeats,
   getActiveBlueprintSeats,
+  getLabDefaultDeskSize,
+  getLabDefaultSeatSize,
+  getLabRowStampGap,
   getSeatChairCount,
   isSafeFloorPlanDataUrl,
   isValidSeatMapTemplateId,
@@ -654,5 +660,243 @@ describe("icpc-seat-map", () => {
       ]);
       assert.equal(validated.ok, true, `${shape} preset must pass validateLabBlueprints`);
     }
+  });
+
+  it("validates and clamps per-lab default seat/desk dimensions and rowStampGap without breaking legacy blueprints", () => {
+    const validated = validateLabBlueprints([
+      {
+        id: "lab-sized",
+        name: "Lab 305",
+        mode: "canvas",
+        rows: 4,
+        cols: 6,
+        canvasWidth: 1600,
+        canvasHeight: 800,
+        defaultSeatWidth: 140,
+        defaultSeatHeight: 80,
+        defaultDeskWidth: 200,
+        defaultDeskHeight: 90,
+        rowStampGap: 36,
+        floorPlanDataUrl: null,
+        seats: [],
+      },
+      {
+        id: "lab-malformed",
+        name: "Lab Legacy",
+        mode: "canvas",
+        rows: 4,
+        cols: 6,
+        defaultSeatWidth: null,
+        defaultSeatHeight: "80",
+        defaultDeskWidth: 9999,
+        defaultDeskHeight: 5,
+        rowStampGap: -20,
+        floorPlanDataUrl: null,
+        seats: [],
+      },
+    ]);
+    assert.equal(validated.ok, true);
+    if (!validated.ok) return;
+
+    const sized = validated.blueprints[0];
+    assert.deepEqual(getLabDefaultSeatSize(sized), { w: 140, h: 80 });
+    assert.deepEqual(getLabDefaultDeskSize(sized), { w: 200, h: 90 });
+    assert.equal(getLabRowStampGap(sized), 36);
+
+    const malformed = validated.blueprints[1];
+    assert.equal(malformed.defaultSeatWidth, undefined);
+    assert.equal(malformed.defaultSeatHeight, undefined);
+    assert.deepEqual(getLabDefaultSeatSize(malformed), { w: 100, h: 72 });
+    assert.deepEqual(getLabDefaultDeskSize(malformed), { w: 480, h: 24 });
+    assert.equal(getLabRowStampGap(malformed), 0);
+  });
+
+  it("stamps rows with custom seat dimensions and gap", () => {
+    const row = createCanvasSeatRow({
+      existingSeats: [],
+      startX: 40,
+      startY: 60,
+      count: 3,
+      direction: "horizontal",
+      canvasWidth: 1200,
+      canvasHeight: 800,
+      seatWidth: 140,
+      seatHeight: 80,
+      gap: 30,
+      prefix: "305-",
+      idSeed: "r1",
+    });
+    assert.equal(row.length, 3);
+    assert.equal(row[0].w, 140);
+    assert.equal(row[0].h, 80);
+    assert.equal(row[0].x, 40);
+    assert.equal(row[1].x, 40 + 140 + 30);
+    assert.equal(row[2].x, 40 + 2 * (140 + 30));
+    // Wall clamping with custom seat dimensions and gap keeps all stamped seats inside canvas bounds
+    const wallRow = createCanvasSeatRow({
+      existingSeats: [],
+      startX: 1000,
+      startY: 60,
+      count: 3,
+      direction: "horizontal",
+      canvasWidth: 1200,
+      canvasHeight: 800,
+      seatWidth: 140,
+      seatHeight: 80,
+      gap: 30,
+      prefix: "305-",
+      idSeed: "r2",
+    });
+    assert.equal(wallRow[0].x, 1000);
+    assert.equal(wallRow[1].x, 1060); // clamped to 1200 - 140
+    assert.equal(wallRow[2].x, 1060);
+  });
+
+  it("batch-updates size, chairs, buffer status, and default resets while clamping to bounds and protecting non-seats", () => {
+    const seats = [
+      { id: "s1", label: "PC-01", kind: "seat" as const, row: 0, col: 0, xPct: 10, yPct: 10, x: 100, y: 100, w: 100, h: 72, seatCount: 1 },
+      { id: "s2", label: "PC-02", kind: "seat" as const, row: 0, col: 1, xPct: 90, yPct: 10, x: 740, y: 100, w: 100, h: 72, seatCount: 1 },
+      { id: "d1", label: "Desk", kind: "desk" as const, row: 0, col: 2, xPct: 50, yPct: 50, x: 300, y: 300, w: 120, h: 60 },
+    ];
+    const selected = new Set(["s1", "s2", "d1"]);
+
+    // Expanding s2 near the 800px right edge shifts x inward so s2 stays inside canvas bounds;
+    // seatCount & blocked only apply to seats, never desks.
+    const resized = batchUpdateCanvasItems(
+      seats,
+      selected,
+      { w: 140, h: 80, seatCount: 3, blocked: true },
+      { width: 800, height: 600 },
+    );
+    assert.equal(resized[0].w, 140);
+    assert.equal(resized[0].h, 80);
+    assert.equal(resized[0].seatCount, 3);
+    assert.equal(resized[0].blocked, true);
+
+    assert.equal(resized[1].w, 140);
+    assert.equal(resized[1].x, 660); // 800 - 140
+    assert.equal(resized[1].blocked, true);
+
+    assert.equal(resized[2].w, 140);
+    assert.equal(resized[2].h, 80);
+    assert.equal(resized[2].seatCount, undefined);
+    assert.equal(resized[2].blocked, undefined);
+
+    // Reset to lab defaults restores seats and desks to their own defaults
+    const reset = batchUpdateCanvasItems(
+      resized,
+      selected,
+      { resetToDefaults: { seat: { w: 80, h: 56 }, desk: { w: 160, h: 50 } }, blocked: false },
+      { width: 800, height: 600 },
+    );
+    assert.equal(reset[0].w, 80);
+    assert.equal(reset[0].h, 56);
+    assert.equal(reset[0].blocked, undefined);
+    assert.equal(reset[2].w, 160);
+    assert.equal(reset[2].h, 50);
+
+    // Partial single-axis resize (w-only) preserves heterogeneous heights on seats vs desks
+    const widthOnly = batchUpdateCanvasItems(
+      reset,
+      selected,
+      { w: 132 },
+      { width: 800, height: 600 },
+    );
+    assert.equal(widthOnly[0].w, 132);
+    assert.equal(widthOnly[0].h, 56);
+    assert.equal(widthOnly[2].w, 132);
+    assert.equal(widthOnly[2].h, 50);
+
+    // Per-kind minimum clamping & malformed NaN/out-of-range inputs
+    const clampedMin = batchUpdateCanvasItems(
+      widthOnly,
+      selected,
+      { w: -10, h: 0, seatCount: 99 },
+      { width: 800, height: 600 },
+    );
+    assert.equal(clampedMin[0].w, 64); // MIN_SEAT_WIDTH
+    assert.equal(clampedMin[0].h, 48); // MIN_SEAT_HEIGHT
+    assert.equal(clampedMin[0].seatCount, 6); // MAX_SEAT_CHAIRS
+    assert.equal(clampedMin[2].w, 20); // non-seat min
+    assert.equal(clampedMin[2].h, 20);
+    const nanPatch = batchUpdateCanvasItems(
+      clampedMin,
+      selected,
+      { w: Number.NaN, h: Number.POSITIVE_INFINITY },
+      { width: 800, height: 600 },
+    );
+    assert.equal(nanPatch, clampedMin);
+
+    // onlyKind restricts size changes to seats while leaving desks intact; repeated no-op returns original reference
+    const seatsOnly = batchUpdateCanvasItems(
+      reset,
+      selected,
+      { w: 120, h: 76, onlyKind: "seat" },
+      { width: 800, height: 600 },
+    );
+    assert.equal(seatsOnly[0].w, 120);
+    assert.equal(seatsOnly[2].w, 160);
+    const noop = batchUpdateCanvasItems(
+      seatsOnly,
+      selected,
+      { w: 120, h: 76, onlyKind: "seat" },
+      { width: 800, height: 600 },
+    );
+    assert.equal(noop, seatsOnly);
+  });
+
+  it("fits canvas room dimensions tightly around placed items, handles near-max bounds without crushing, and counts items outside proposed bounds", () => {
+    const lab: LabBlueprint = {
+      id: "lab-fit",
+      name: "Lab Fit",
+      mode: "canvas",
+      rows: 4,
+      cols: 6,
+      canvasWidth: 2000,
+      canvasHeight: 1200,
+      gridSize: 20,
+      floorPlanDataUrl: null,
+      seats: [
+        { id: "s1", label: "PC-01", kind: "seat", row: 0, col: 0, xPct: 25, yPct: 25, x: 500, y: 400, w: 100, h: 72 },
+        { id: "s2", label: "PC-02", kind: "seat", row: 0, col: 1, xPct: 50, yPct: 50, x: 900, y: 620, w: 100, h: 72 },
+      ],
+    };
+
+    assert.equal(countItemsOutsideBounds(lab, 900, 600), 1);
+    assert.equal(countItemsOutsideBounds(lab, 1200, 800), 0);
+
+    const fitted = fitCanvasToContent(lab, 80);
+    // Content spans 500..1000 (w=500) and 400..692 (h=292); with 80px padding => 660 × 460 (grid-snapped)
+    assert.equal(fitted.canvasWidth, 660);
+    assert.equal(fitted.canvasHeight, 460);
+    assert.equal(fitted.seats[0].id, "s1");
+    assert.equal(fitted.seats[0].x, 80);
+    assert.equal(fitted.seats[0].y, 80);
+    assert.equal(fitted.seats[1].x, 480);
+    assert.equal(fitted.seats[1].y, 300);
+
+    // Re-fitting an already fitted lab returns the exact same reference (no redundant undo step)
+    assert.equal(fitCanvasToContent(fitted, 80), fitted);
+
+    // Content spanning 3560px near MAX_CANVAS_WIDTH (3600) centers with 20px margin instead of crushing right item
+    const hugeLab: LabBlueprint = {
+      ...lab,
+      canvasWidth: 3600,
+      seats: [
+        { id: "h1", label: "PC-01", kind: "seat", row: 0, col: 0, xPct: 1, yPct: 10, x: 0, y: 100, w: 100, h: 72 },
+        { id: "h2", label: "PC-02", kind: "seat", row: 0, col: 1, xPct: 98, yPct: 10, x: 3460, y: 100, w: 100, h: 72 },
+      ],
+    };
+    const fittedHuge = fitCanvasToContent(hugeLab, 80);
+    assert.equal(fittedHuge.canvasWidth, 3600);
+    assert.equal(fittedHuge.seats[0].x, 20);
+    assert.equal(fittedHuge.seats[1].x, 3480);
+    assert.equal(fittedHuge.seats[1].x! - fittedHuge.seats[0].x!, 3460);
+
+    // Empty lab is returned unchanged
+    const empty = ensureCanvasLab({ ...lab, seats: [] });
+    const fittedEmpty = fitCanvasToContent(empty);
+    assert.equal(fittedEmpty.canvasWidth, empty.canvasWidth);
+    assert.equal(fittedEmpty.canvasHeight, empty.canvasHeight);
   });
 });

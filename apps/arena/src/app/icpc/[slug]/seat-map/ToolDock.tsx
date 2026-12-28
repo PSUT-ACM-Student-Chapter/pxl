@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { MAX_ROW_STAMP_GAP } from "@/lib/icpc-seat-map";
 import {
   clampFloatingDockPos,
   DOCK_EDGE_MARGIN_PX,
@@ -10,6 +11,7 @@ import {
   type ToolDockMode,
   type ToolDockPrefs,
 } from "@/lib/seat-map-dock";
+import { ClampedNumberInput } from "./ClampedNumberInput";
 import type { CanvasTool } from "./LabCanvas";
 import { ToolIcon } from "./SeatMapIcons";
 
@@ -45,6 +47,7 @@ const DRAG_SLOP_PX = 4;
  * compact icon-only toggle, and inline Row Stamp controls without leaking events to the canvas.
  */
 export function ToolDock({
+  labId,
   tools,
   activeTool,
   onSelectTool,
@@ -52,10 +55,13 @@ export function ToolDock({
   onChangePrefs,
   containerRef,
   rowStampCount,
+  rowStampGap,
   rowStampDirection,
   onChangeRowStampCount,
+  onChangeRowStampGap,
   onToggleRowStampDirection,
 }: {
+  labId: string;
   tools: readonly ToolButtonMeta[];
   activeTool: CanvasTool;
   onSelectTool: (tool: CanvasTool) => void;
@@ -63,8 +69,10 @@ export function ToolDock({
   onChangePrefs: (updater: (prev: ToolDockPrefs) => ToolDockPrefs) => void;
   containerRef: React.RefObject<HTMLDivElement | null>;
   rowStampCount: number;
+  rowStampGap: number;
   rowStampDirection: "horizontal" | "vertical";
   onChangeRowStampCount: (count: number) => void;
+  onChangeRowStampGap: (gap: number) => void;
   onToggleRowStampDirection: () => void;
 }) {
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -403,6 +411,19 @@ export function ToolDock({
                 onChange={(e) =>
                   onChangeRowStampCount(Math.max(2, Math.min(20, Number(e.target.value) || 4)))
                 }
+                className="w-11 rounded border border-line/50 bg-surface px-1 py-0.5 text-center text-ink"
+              />
+            </label>
+            <label className="flex items-center gap-1" title="Spacing between stamped seats (px)">
+              <span className="font-bold text-acm">{prefs.compact ? "↔" : "Gap"}</span>
+              <ClampedNumberInput
+                resetKey={`${labId}:dock-gap`}
+                value={rowStampGap}
+                min={0}
+                max={MAX_ROW_STAMP_GAP}
+                step={4}
+                onCommit={onChangeRowStampGap}
+                ariaLabel="Row stamp spacing in pixels"
                 className="w-11 rounded border border-line/50 bg-surface px-1 py-0.5 text-center text-ink"
               />
             </label>
