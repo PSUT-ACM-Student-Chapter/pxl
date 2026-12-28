@@ -155,10 +155,10 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "discord", label: "DISCORD", icon: "◆", hint: "the PXL bot, channels and commands" },
   ],
   policy: [
-    { id: "features", label: "FEATURES", icon: "◈", hint: "turn features live, read-only, targeted, or off" },
-    { id: "experiments", label: "EXPERIMENTS", icon: "⚗", hint: "A/B tests, rollout percentages, targeting and PostHog flags" },
-    { id: "roles", label: "ROLES", icon: "⚿", hint: "manage roles and their permissions" },
-    { id: "inspector", label: "INSPECTOR", icon: "⌕", hint: "check what a member or role can see" },
+    { id: "features", label: "FEATURES", icon: "◈", hint: "toggle features, audiences, schedules, and exceptions" },
+    { id: "experiments", label: "EXPERIMENTS", icon: "⚗", hint: "A/B rollouts, traffic splits, user counts, and staff previews" },
+    { id: "roles", label: "ROLES", icon: "⚿", hint: "roles, permissions, and compare matrix" },
+    { id: "inspector", label: "CHECK ACCESS", icon: "⌕", hint: "see what any member or role can access" },
   ],
   system: [
     { id: "data", label: "SYNC & DATA", icon: "↻", hint: "sync, season, backups, CSV export" },

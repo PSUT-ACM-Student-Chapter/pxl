@@ -17,7 +17,7 @@ import {
 } from "@/lib/policy";
 import { isReviewsFeatureKey, ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
 import { forceSyncPolicyFromArena } from "@/lib/policy-sync";
-import { isFeatureMode, type AudienceRule, type OverrideEffect } from "@pxl/policy";
+import { isFeatureMode, parseAmmanDatetimeLocal, type AudienceRule, type OverrideEffect } from "@pxl/policy";
 import { setUndoToast } from "@/lib/undo-toast";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -28,12 +28,6 @@ function str(form: FormData, key: string): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-function parseDate(raw: string): Date | null {
-  if (!raw) return null;
-  const d = new Date(raw);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
 export async function saveRoleAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
   if (await isCentralPolicyActive()) return;
@@ -42,7 +36,8 @@ export async function saveRoleAction(form: FormData) {
   const description = str(form, "description").slice(0, 200) || null;
   const colorRaw = str(form, "color");
   const color = VALID_COLORS.has(colorRaw) ? colorRaw : "bg-panel text-ink";
-  const priority = Math.max(0, Math.min(999, Number.parseInt(str(form, "priority") || "10", 10) || 10));
+  const parsedPriority = Number.parseInt(str(form, "priority") || "10", 10);
+  const priority = Number.isNaN(parsedPriority) ? 10 : Math.max(0, Math.min(999, parsedPriority));
   const capabilities = form.getAll("capabilities").filter((v): v is string => typeof v === "string");
 
   if (!SLUG_RE.test(slug) || !name) return;
@@ -107,8 +102,12 @@ export async function saveFeaturePolicyAction(form: FormData) {
           ...(rolesList.length ? { roles: rolesList } : {}),
         };
 
-  const startsAt = parseDate(str(form, "startsAt"));
-  const endsAt = parseDate(str(form, "endsAt"));
+  const startsAtRaw = str(form, "startsAt");
+  const endsAtRaw = str(form, "endsAt");
+  const startsAt = parseAmmanDatetimeLocal(startsAtRaw);
+  const endsAt = parseAmmanDatetimeLocal(endsAtRaw);
+  if ((startsAtRaw && !startsAt) || (endsAtRaw && !endsAt)) return;
+  if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) return;
   const message = str(form, "message").slice(0, 280) || null;
 
   await saveFeaturePolicy({
@@ -142,8 +141,14 @@ export async function setActorOverrideAction(form: FormData) {
   const { admin } = await requireCapability("policy.manage");
   if (await isCentralPolicyActive()) return;
   const featureKey = str(form, "featureKey");
-  const actorTypeRaw = str(form, "actorType");
-  const actorId = str(form, "actorId");
+  const mergedActor = str(form, "actor");
+  let actorTypeRaw = str(form, "actorType");
+  let actorId = str(form, "actorId");
+  if (mergedActor.includes(":")) {
+    const idx = mergedActor.indexOf(":");
+    actorTypeRaw = mergedActor.slice(0, idx);
+    actorId = mergedActor.slice(idx + 1);
+  }
   const effectRaw = str(form, "effect");
   const note = str(form, "note").slice(0, 140) || null;
 

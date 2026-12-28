@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { db, featurePolicies, featureUserOverrides, kv, roles, userRoles, users } from "@/db";
 import { currentUser, requireUser, type User } from "./auth";
@@ -37,6 +37,7 @@ import {
   type PolicySnapshot,
   type RoleRecord,
 } from "@pxl/policy";
+import { resolveQuickFeatureMode } from "./policy-ui";
 import { isCurrentHead } from "./semesters";
 
 export type ArenaPolicy = PolicyEvaluator<ArenaCapability, ArenaFeatureKey>;
@@ -432,14 +433,43 @@ export async function guardFeatureWrite(key: ArenaFeatureKey): Promise<{ ok: tru
 // ---------------------------------------------------------------------------
 
 export async function rolesWithUsage() {
-  const [roleRows, counts] = await Promise.all([
+  const [roleRows, previewRows] = await Promise.all([
     db.select().from(roles).orderBy(desc(roles.priority), asc(roles.name)),
-    db.select({ slug: userRoles.roleSlug, n: count() }).from(userRoles).groupBy(userRoles.roleSlug),
+    db.execute<{
+      slug: string;
+      member_count: number;
+      name: string;
+      handle: string | null;
+    }>(sql`
+      with ranked as (
+        select
+          ${userRoles.roleSlug} as slug,
+          ${users.name} as name,
+          ${users.cfHandle} as handle,
+          count(*) over (partition by ${userRoles.roleSlug})::int as member_count,
+          row_number() over (partition by ${userRoles.roleSlug} order by ${users.name} asc, ${users.id} asc) as rn
+        from ${userRoles}
+        inner join ${users} on ${users.id} = ${userRoles.userId}
+      )
+      select slug, member_count, name, handle
+      from ranked
+      where rn <= 6
+      order by slug asc, rn asc
+    `),
   ]);
-  const countMap = new Map(counts.map((c) => [c.slug, c.n]));
+
+  const countMap = new Map<string, number>();
+  const previewMap = new Map<string, string[]>();
+  for (const row of previewRows) {
+    countMap.set(row.slug, Number(row.member_count) || 0);
+    const list = previewMap.get(row.slug) ?? [];
+    list.push(row.handle ?? row.name);
+    previewMap.set(row.slug, list);
+  }
   return roleRows.map((r) => ({
     ...r,
     memberCount: countMap.get(r.slug) ?? 0,
+    memberPreviews: previewMap.get(r.slug) ?? [],
   }));
 }
 
@@ -688,6 +718,72 @@ export async function saveFeaturePolicy(input: {
   return { ok: true };
 }
 
+/**
+ * Transactionally flip a feature's mode (`FOR UPDATE`) without clobbering concurrent edits
+ * to its audience, schedule, banner message, or nav visibility.
+ */
+export async function setFeaturePolicyMode(input: {
+  key: string;
+  mode: FeatureMode;
+  updatedBy: string;
+}): Promise<{ ok: true; resolvedMode: FeatureMode } | { ok: false; error: string }> {
+  if (!isCrossAppFeatureKey(input.key)) return { ok: false, error: "Unknown feature key." };
+  if (input.key === "reviews.submissions" && input.mode !== "enabled" && input.mode !== "disabled") {
+    return { ok: false, error: "Review submissions only support enabled or disabled modes." };
+  }
+  const def = CROSS_APP_FEATURES.find((f) => f.key === input.key);
+  const defaultAudience: AudienceRule =
+    input.key === "reviews.submissions"
+      ? {}
+      : def && "defaultAudience" in def && def.defaultAudience
+        ? normalizeAudienceRule(def.defaultAudience)
+        : {};
+  const defaultNav = def && "navVisible" in def ? def.navVisible !== false : true;
+
+  let resolvedMode: FeatureMode = input.mode;
+  await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(featurePolicies)
+      .where(eq(featurePolicies.key, input.key))
+      .for("update");
+
+    const audience =
+      input.key === "reviews.submissions"
+        ? {}
+        : existing
+          ? normalizeAudienceRule(existing.audience)
+          : defaultAudience;
+    resolvedMode = resolveQuickFeatureMode(input.mode, existing?.mode as FeatureMode | undefined, audience);
+
+    if (existing) {
+      await tx
+        .update(featurePolicies)
+        .set({
+          mode: resolvedMode,
+          updatedBy: input.updatedBy,
+          updatedAt: new Date(),
+        })
+        .where(eq(featurePolicies.key, input.key));
+    } else {
+      await tx.insert(featurePolicies).values({
+        key: input.key,
+        mode: resolvedMode,
+        audience,
+        startsAt: null,
+        endsAt: null,
+        message: null,
+        navVisible: defaultNav,
+        updatedBy: input.updatedBy,
+        updatedAt: new Date(),
+      });
+    }
+    await bumpPolicyVersion(tx);
+  });
+  invalidatePolicyCache();
+  return { ok: true, resolvedMode };
+}
+
 export async function resetFeaturePolicy(key: string) {
   await db.transaction(async (tx) => {
     await tx.delete(featurePolicies).where(eq(featurePolicies.key, key));
@@ -702,7 +798,13 @@ export async function setFeatureUserOverride(input: {
   effect: OverrideEffect;
   note: string | null;
   updatedBy: string;
-}) {
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isCrossAppFeatureKey(input.featureKey)) {
+    return { ok: false, error: "Unknown feature key." };
+  }
+  if (input.featureKey === "reviews.submissions") {
+    return { ok: false, error: "Per-user overrides are disabled for anonymous review submissions." };
+  }
   await db.transaction(async (tx) => {
     await tx
       .insert(featureUserOverrides)
@@ -726,6 +828,7 @@ export async function setFeatureUserOverride(input: {
     await bumpPolicyVersion(tx);
   });
   invalidatePolicyCache();
+  return { ok: true };
 }
 
 export async function removeFeatureUserOverride(userId: string, featureKey: string) {
