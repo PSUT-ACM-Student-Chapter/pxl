@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WidgetCard } from "@/components/charts/WidgetCard";
-import type { DashboardDetail, DashboardWidgetRecord } from "@/lib/dashboards";
+import type { DashboardDetail, DashboardDigestConfig, DashboardWidgetRecord } from "@/lib/dashboards";
 import {
   APP_FILTERS,
   DATE_RANGES,
@@ -15,6 +15,7 @@ import {
   type RatingTierFilter,
 } from "@/lib/datasets";
 import type { WidgetExecutionResult } from "@/lib/widget-executor";
+import { DigestSettingsModal } from "./DigestSettingsModal";
 import { VisualBuilderModal, type WidgetDraft } from "./VisualBuilderModal";
 
 export function DashboardViewClient({
@@ -23,12 +24,14 @@ export function DashboardViewClient({
   initialFilters,
   initialResults,
   canCreateDashboards,
+  canConfigureDigest = false,
 }: {
   dashboard: DashboardDetail;
   initialRange: DateRangeId;
   initialFilters: GlobalDashboardFilters;
   initialResults: WidgetExecutionResult[];
   canCreateDashboards: boolean;
+  canConfigureDigest?: boolean;
 }) {
   const router = useRouter();
   const abortRef = useRef<AbortController | null>(null);
@@ -36,6 +39,8 @@ export function DashboardViewClient({
   const [filters, setFilters] = useState<GlobalDashboardFilters>(initialFilters);
   const [visibility, setVisibility] = useState<"private" | "shared">(dashboard.visibility);
   const [widgets, setWidgets] = useState<DashboardWidgetRecord[]>(dashboard.widgets);
+  const [digestConfig, setDigestConfig] = useState<DashboardDigestConfig>(dashboard.digest);
+  const [digestModalOpen, setDigestModalOpen] = useState(false);
   const [resultsMap, setResultsMap] = useState<Record<string, WidgetExecutionResult>>(() =>
     Object.fromEntries(initialResults.map((r) => [r.widgetId, r])),
   );
@@ -311,7 +316,7 @@ export function DashboardViewClient({
     <div className="space-y-5">
       {/* Header & contextual actions */}
       <section className="panel p-4 sm:p-5">
-        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink/70">
               <Link href="/" className="font-medium text-acm-dark hover:underline">
@@ -331,7 +336,7 @@ export function DashboardViewClient({
             )}
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {dashboard.isStarter && canCreateDashboards && (
               <button
                 type="button"
@@ -354,6 +359,15 @@ export function DashboardViewClient({
                 >
                   + Add Widget
                 </button>
+                {canConfigureDigest && (
+                  <button
+                    type="button"
+                    onClick={() => setDigestModalOpen(true)}
+                    className="btn btn-ghost text-xs"
+                  >
+                    {digestConfig.digestEnabled ? "Discord Digest (On)" : "Discord Digest"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleToggleVisibility}
@@ -518,6 +532,16 @@ export function DashboardViewClient({
           filters={filters}
           onClose={() => setModalOpen(false)}
           onSave={handleSaveWidget}
+        />
+      )}
+
+      {canConfigureDigest && digestModalOpen && (
+        <DigestSettingsModal
+          open={digestModalOpen}
+          slug={dashboard.slug}
+          initial={digestConfig}
+          onClose={() => setDigestModalOpen(false)}
+          onUpdated={setDigestConfig}
         />
       )}
     </div>
