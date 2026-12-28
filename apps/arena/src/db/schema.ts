@@ -787,11 +787,20 @@ export const minidivProblems = pgTable(
     problemKey: text("problem_key").notNull(),
     problemName: text("problem_name").notNull(),
     problemRating: integer("problem_rating").notNull(),
+    vaultProblemId: uuid("vault_problem_id").references((): AnyPgColumn => problemVault.id, { onDelete: "set null" }),
+    manifestSha256: text("manifest_sha256"),
+    judgeSpecHash: text("judge_spec_hash"),
+    statementPdfHash: text("statement_pdf_hash"),
+    timeLimitMs: integer("time_limit_ms").notNull().default(2000),
+    memoryLimitMb: integer("memory_limit_mb").notNull().default(256),
   },
-  (t) => [primaryKey({ columns: [t.minidivId, t.letter] })],
+  (t) => [
+    primaryKey({ columns: [t.minidivId, t.letter] }),
+    index("minidiv_problems_vault_idx").on(t.vaultProblemId),
+  ],
 );
 
-/** Every judged submission on a Mini Div problem during the round. */
+/** Every judged Codeforces submission on a Mini Div problem during the round. */
 export const minidivEvents = pgTable(
   "minidiv_events",
   {
@@ -808,6 +817,36 @@ export const minidivEvents = pgTable(
     at: timestamp("at", { withTimezone: true }).notNull(),
   },
   (t) => [index("minidiv_events_idx").on(t.minidivId)],
+);
+
+/** Native Polygon submissions judged by pxl-worker for Polygon-backed Mini Divs. */
+export const minidivSubmissions = pgTable(
+  "minidiv_submissions",
+  {
+    id: text("id").primaryKey(), // ULID
+    minidivId: uuid("minidiv_id")
+      .notNull()
+      .references(() => minidivs.id, { onDelete: "cascade" }),
+    letter: text("letter").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    language: text("language", { enum: ["cpp", "java", "python"] }).notNull().default("cpp"),
+    sourceCode: text("source_code").notNull(),
+    verdict: text("verdict").notNull().default("PENDING"),
+    maxRuntimeMs: integer("max_runtime_ms"),
+    maxMemoryKb: integer("max_memory_kb"),
+    passedTests: integer("passed_tests").notNull().default(0),
+    totalTests: integer("total_tests").notNull().default(0),
+    compileOutput: text("compile_output"),
+    jobId: text("job_id"),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+    judgedAt: timestamp("judged_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("minidiv_subs_minidiv_idx").on(t.minidivId, t.submittedAt),
+    index("minidiv_subs_user_idx").on(t.minidivId, t.userId, t.submittedAt),
+  ],
 );
 
 // ---------------------------------------------------------------------------

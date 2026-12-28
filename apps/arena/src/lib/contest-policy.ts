@@ -1,6 +1,7 @@
 import "server-only";
 import type { User } from "./auth";
 import {
+  canUsePolygonFromPolicy,
   CONTEST_POLYGON_CAPABILITIES,
   resolveContestCapabilities,
   VAULT_DELETE_MANAGER_CAPABILITIES,
@@ -71,7 +72,9 @@ export async function getContestCapabilities(
 
   const canManageIcpc = policy.can("icpc.manage");
   const canCreateIcpc = Boolean(gates.icpcWritable && canManageIcpc);
-  const canCreateMinidiv = Boolean(gates.minidivWritable && user.cfHandle);
+  const canCreateMinidiv = Boolean(
+    gates.minidivWritable && (user.cfHandle || canUsePolygonFromPolicy(policy.can)),
+  );
   const canMakeTourney = !gates.tournamentsWritable
     ? false
     : policy.can("tournaments.manage")

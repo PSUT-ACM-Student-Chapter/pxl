@@ -42,6 +42,7 @@ import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { listUpcomingIcpcContestsForUser, type UpcomingIcpcContestForUser } from "@/lib/icpc-upcoming";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
 import { checkFeature, currentPolicy } from "@/lib/policy";
+import { listNativeVaultPolygonProblems } from "@/lib/problem-vault";
 import { roundAnalysis } from "@/lib/rated-rounds";
 import type { AnalysisWindow } from "@/lib/round-analysis";
 import { setLiveRoundHidden } from "../admin/actions";
@@ -155,6 +156,8 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
   const defaultOpenCreate = rawCreate === "1" || rawCreate === "icpc" || rawCreate === "tournament" || rawCreate === "minidiv";
   const defaultCreateKind: ContestKind | undefined =
     rawCreate === "icpc" || rawCreate === "tournament" || rawCreate === "minidiv" ? rawCreate : undefined;
+  const rawCreateSource = typeof sp.source === "string" ? sp.source.trim().toLowerCase() : "";
+  const defaultCreateSource = defaultOpenCreate && rawCreateSource === "polygon" ? ("polygon" as const) : undefined;
 
   const caps = await getContestCapabilities(user, policy, {
     icpcWritable: icpcGate.writable,
@@ -166,6 +169,9 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
     tournament: caps.canCreateTournament,
     icpc: caps.canCreateIcpc,
     canProctorIde: caps.canProctorIde,
+    canUsePolygon: caps.canUsePolygon,
+    canManageVault: caps.canManageVault,
+    hasCfHandle: Boolean(user?.cfHandle),
   };
 
   // Load only the data needed for the active tab (club snapshot uses a 20s TTL cache).
@@ -177,7 +183,8 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
     (icpcGate.visible || caps.canManageIcpc) &&
     (route.source === "all" || route.source === "psut") &&
     (route.kind === "all" || route.kind === "icpc");
-  const [clubData, seatMapTemplates, feedExtras, liveData, analysisData] = await Promise.all([
+  const needVaultPicker = caps.canCreateMinidiv && caps.canUsePolygon;
+  const [clubData, seatMapTemplates, vaultPolygonProblems, feedExtras, liveData, analysisData] = await Promise.all([
     needClubData
       ? listUnifiedClubContests({
           includeIcpc: icpcGate.visible || caps.canManageIcpc,
@@ -189,6 +196,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
         })
       : Promise.resolve([] as UnifiedClubContest[]),
     caps.canCreateIcpc ? listSeatMapTemplates().catch(() => []) : Promise.resolve([]),
+    needVaultPicker ? listNativeVaultPolygonProblems(80).catch(() => []) : Promise.resolve([]),
     needFeedExtras
       ? Promise.all([
           baseUrl(),
@@ -255,8 +263,10 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
                 permissions={creatorPermissions}
                 nowMs={now}
                 seatMapTemplates={seatMapTemplates}
+                vaultPolygonProblems={vaultPolygonProblems}
                 defaultOpen={defaultOpenCreate}
                 defaultKind={defaultCreateKind}
+                defaultSource={defaultCreateSource}
               />
             )}
           </>

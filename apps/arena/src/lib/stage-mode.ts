@@ -581,22 +581,25 @@ async function buildMinidivStageSnapshot(minidivId: string): Promise<CachedStage
     }
   }
 
+  const isPolygon = md.problemSource === "polygon";
   const joinPath = `/minidiv/${md.id}`;
   const rules = [
     {
       label: "Format",
       value: `Mini Div · ${md.problemCount} problems`,
-      detail: "ICPC-style speed round on Codeforces",
+      detail: isPolygon ? "ICPC-style speed round on PXL Native Judge" : "ICPC-style speed round on Codeforces",
     },
     {
       label: "Duration",
       value: formatDurationMinutes(md.durationMin),
-      detail: md.tag ? `Topic focus: ${md.tag}` : "Mixed Codeforces pool",
+      detail: isPolygon ? "Curated Problem Vault set" : md.tag ? `Topic focus: ${md.tag}` : "Mixed Codeforces pool",
     },
     {
       label: "Problem Picking",
       value: problemSourceBadge(md.problemSource).label,
-      detail: `Rating offset: ${md.ratingOffset >= 0 ? `+${md.ratingOffset}` : md.ratingOffset} from lobby avg`,
+      detail: isPolygon
+        ? "Polygon packages judged natively on pxl-worker"
+        : `Rating offset: ${md.ratingOffset >= 0 ? `+${md.ratingOffset}` : md.ratingOffset} from lobby avg`,
     },
     {
       label: "Venue & Mode",

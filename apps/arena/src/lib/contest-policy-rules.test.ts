@@ -50,7 +50,7 @@ describe("Unified contest & Problem Vault policy rules", () => {
     });
     assert.equal(caps.canUsePolygon, true);
     assert.equal(caps.canManageVault, false);
-    assert.equal(caps.canCreateMinidiv, false, "without CF handle, CF-only Mini Div creation remains gated");
+    assert.equal(caps.canCreateMinidiv, true, "Polygon-enabled host without CF handle can create a Polygon Mini Div");
     assert.equal(caps.hasOrganizerTools, false);
   });
 

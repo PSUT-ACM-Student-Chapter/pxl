@@ -2,6 +2,7 @@
 
 import { useId, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
+import { MinidivVaultPicker } from "@/components/MinidivVaultPicker";
 import { Badge, Button, Inset } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
 import {
@@ -14,6 +15,10 @@ import {
 } from "@/lib/contests-unified-rules";
 import { GIT_GUD_TAGS } from "@/lib/gitgud";
 import type { SeatMapTemplateMeta } from "@/lib/icpc-seat-map";
+import {
+  MINIDIV_POLYGON_MIN_PROBLEMS,
+  type MinidivVaultPickerItem,
+} from "@/lib/minidiv-polygon-rules";
 import { createUnifiedContestAction } from "./actions";
 
 export type UnifiedCreatorPermissions = {
@@ -21,6 +26,9 @@ export type UnifiedCreatorPermissions = {
   tournament: boolean;
   icpc: boolean;
   canProctorIde: boolean;
+  canUsePolygon?: boolean;
+  canManageVault?: boolean;
+  hasCfHandle?: boolean;
 };
 
 type KindMeta = {
@@ -49,6 +57,11 @@ const SOURCE_OPTIONS: readonly { id: ProblemSource; label: string }[] = [
   { id: "mixed", label: "Mixed" },
 ];
 
+const MINIDIV_SOURCE_OPTIONS: readonly { id: "codeforces" | "polygon"; label: string }[] = [
+  { id: "codeforces", label: "Codeforces" },
+  { id: "polygon", label: "Polygon (Vault)" },
+];
+
 function ammanInputValue(offsetMinutes: number, baseMs: number): string {
   const target = new Date(baseMs + offsetMinutes * 60_000);
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -75,26 +88,40 @@ export function UnifiedContestCreator({
   permissions,
   nowMs,
   seatMapTemplates = [],
+  vaultPolygonProblems = [],
   defaultOpen = false,
   defaultKind,
+  defaultSource,
 }: {
   permissions: UnifiedCreatorPermissions;
   nowMs: number;
   seatMapTemplates?: SeatMapTemplateMeta[];
+  vaultPolygonProblems?: MinidivVaultPickerItem[];
   defaultOpen?: boolean;
   defaultKind?: ContestKind;
+  defaultSource?: ProblemSource;
 }) {
   const router = useRouter();
   const formId = useId();
+  const canUsePolygon = Boolean(permissions.canUsePolygon);
+  const hasCfHandle = permissions.hasCfHandle !== false;
   const allowedKinds = KIND_OPTIONS.filter((k) => permissions[k.id]);
   const initialKind: ContestKind =
     (defaultKind && permissions[defaultKind] ? defaultKind : allowedKinds[0]?.id) ?? "minidiv";
   const initialDelivery = defaultDeliveryModeFor(initialKind);
+  const defaultSourceForKind = (k: ContestKind): ProblemSource => {
+    if (k === "minidiv") {
+      if (canUsePolygon && (!hasCfHandle || (k === initialKind && defaultSource === "polygon"))) return "polygon";
+      return "codeforces";
+    }
+    return defaultProblemSourceFor(k);
+  };
 
   const [open, setOpen] = useState(defaultOpen && allowedKinds.length > 0);
   const [kind, setKind] = useState<ContestKind>(initialKind);
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>(initialDelivery);
-  const [problemSource, setProblemSource] = useState<ProblemSource>(() => defaultProblemSourceFor(initialKind));
+  const [problemSource, setProblemSource] = useState<ProblemSource>(() => defaultSourceForKind(initialKind));
+  const [selectedVaultCount, setSelectedVaultCount] = useState<number>(0);
   const [tournamentFormat, setTournamentFormat] = useState<"knockout" | "swiss">("knockout");
   const [tournamentParticipantMode, setTournamentParticipantMode] = useState<"solo" | "team">("solo");
   const [minidivMode, setMinidivMode] = useState<"rating" | "letters">("rating");
@@ -120,6 +147,7 @@ export function UnifiedContestCreator({
 
   function openModal() {
     setError(null);
+    setSelectedVaultCount(0);
     setDefaultStart(ammanInputValue(kind === "minidiv" ? 15 : 60, nowMs));
     setOpen(true);
   }
@@ -127,7 +155,8 @@ export function UnifiedContestCreator({
   function handleSelectKind(next: ContestKind) {
     setKind(next);
     applyDeliveryDefaults(defaultDeliveryModeFor(next));
-    setProblemSource(defaultProblemSourceFor(next));
+    setProblemSource(defaultSourceForKind(next));
+    setSelectedVaultCount(0);
     setTournamentParticipantMode("solo");
     setIdeContestMode(false);
     setIdeStrictMode(false);
@@ -157,10 +186,15 @@ export function UnifiedContestCreator({
   const isOnsite = deliveryMode !== "online";
   const effectiveSource: ProblemSource =
     kind === "minidiv"
-      ? "codeforces"
+      ? canUsePolygon && (problemSource === "polygon" || !hasCfHandle)
+        ? "polygon"
+        : "codeforces"
       : kind === "tournament" && tournamentParticipantMode === "team" && problemSource === "codeforces"
         ? "polygon"
         : problemSource;
+  const isPolygonMinidiv = kind === "minidiv" && effectiveSource === "polygon";
+  const submitDisabled =
+    pending || (isPolygonMinidiv && selectedVaultCount < MINIDIV_POLYGON_MIN_PROBLEMS);
 
   return (
     <>
@@ -179,7 +213,7 @@ export function UnifiedContestCreator({
             <Button type="button" variant="ghost" size="sm" onClick={handleClose} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" form={formId} variant="primary" size="sm" disabled={pending}>
+            <Button type="submit" form={formId} variant="primary" size="sm" disabled={submitDisabled}>
               {pending ? "Creating…" : activeKindMeta.cta}
             </Button>
           </div>
@@ -282,9 +316,46 @@ export function UnifiedContestCreator({
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-semibold uppercase tracking-wide text-ink/70">Problems</legend>
               {kind === "minidiv" ? (
-                <div className="flex items-center gap-2 pt-0.5">
-                  <Badge tone="info">Codeforces</Badge>
-                </div>
+                canUsePolygon ? (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {MINIDIV_SOURCE_OPTIONS.map((opt) => {
+                        const disabled = opt.id === "codeforces" && !hasCfHandle;
+                        const active = effectiveSource === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => {
+                              setProblemSource(opt.id);
+                              if (opt.id !== "polygon") setSelectedVaultCount(0);
+                            }}
+                            aria-pressed={active}
+                            className={`min-h-8 rounded-[2px] border-2 px-2.5 py-1 text-xs font-semibold transition-colors ${toggleFocusCls} ${
+                              disabled
+                                ? "cursor-not-allowed border-line-soft bg-subtle text-ink/60"
+                                : active
+                                  ? "border-control bg-acm text-white"
+                                  : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!hasCfHandle && (
+                      <p className="text-xs text-ink/70">
+                        Codeforces Mini Divs require a linked CF handle in Profile — Polygon Vault rounds work without one.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <Badge tone="info">Codeforces</Badge>
+                  </div>
+                )
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {SOURCE_OPTIONS.map((opt) => {
@@ -301,7 +372,7 @@ export function UnifiedContestCreator({
                         aria-pressed={active}
                         className={`min-h-8 rounded-[2px] border-2 px-2.5 py-1 text-xs font-semibold transition-colors ${toggleFocusCls} ${
                           disabled
-                            ? "cursor-not-allowed border-line-soft bg-subtle text-ink/40 opacity-60"
+                            ? "cursor-not-allowed border-line-soft bg-subtle text-ink/60"
                             : active
                               ? "border-control bg-acm text-white"
                               : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
@@ -336,7 +407,9 @@ export function UnifiedContestCreator({
                     ? "PSUT Spring Regional Warmup"
                     : kind === "tournament"
                       ? "PSUT Knockout Cup"
-                      : "Friday Night Div. 2"
+                      : isPolygonMinidiv
+                        ? "PSUT Polygon Warmup"
+                        : "Friday Night Div. 2"
                 }
                 className={inputCls}
               />
@@ -356,7 +429,7 @@ export function UnifiedContestCreator({
           </div>
 
           {/* Format-specific compact essentials */}
-          {kind === "minidiv" && (
+          {kind === "minidiv" && !isPolygonMinidiv && (
             <div className="grid gap-3 sm:grid-cols-3">
               <label className={labelCls}>
                 <span>Problems</span>
@@ -387,6 +460,27 @@ export function UnifiedContestCreator({
                   <option value="letters">CF letter (A–E)</option>
                 </select>
               </label>
+            </div>
+          )}
+
+          {isPolygonMinidiv && (
+            <div className="space-y-3">
+              <div className="sm:max-w-xs">
+                <label className={labelCls}>
+                  <span>Duration</span>
+                  <select name="durationMin" defaultValue="90" className={inputCls}>
+                    <option value="60">60 min</option>
+                    <option value="90">90 min</option>
+                    <option value="120">120 min</option>
+                    <option value="150">150 min</option>
+                  </select>
+                </label>
+              </div>
+              <MinidivVaultPicker
+                problems={vaultPolygonProblems}
+                canManageVault={Boolean(permissions.canManageVault)}
+                onChange={(ids) => setSelectedVaultCount(ids.length)}
+              />
             </div>
           )}
 
@@ -495,153 +589,155 @@ export function UnifiedContestCreator({
             </div>
           )}
 
-          {/* Progressive disclosure: More options */}
-          <details className="rounded-[2px] border border-line-soft bg-subtle/60 px-3 py-2">
-            <summary
-              className={`cursor-pointer select-none text-xs font-semibold text-ink/80 ${toggleFocusCls}`}
-            >
-              More options (optional)
-            </summary>
-            <div className="mt-3 space-y-3">
-              {kind !== "minidiv" && (
-                <label className={labelCls}>
-                  <span>Short description</span>
-                  <input
-                    type="text"
-                    name="description"
-                    maxLength={240}
-                    placeholder="Optional note shown on the contest card"
-                    className={inputCls}
-                  />
-                </label>
-              )}
-
-              {kind === "minidiv" && minidivMode === "rating" && (
-                <div className="grid gap-3 sm:grid-cols-2">
+          {/* Progressive disclosure: More options (hidden when empty, e.g. Polygon Mini Div without IDE proctor) */}
+          {(!isPolygonMinidiv || permissions.canProctorIde) && (
+            <details className="rounded-[2px] border border-line-soft bg-subtle/60 px-3 py-2">
+              <summary
+                className={`cursor-pointer select-none text-xs font-semibold text-ink/80 ${toggleFocusCls}`}
+              >
+                More options (optional)
+              </summary>
+              <div className="mt-3 space-y-3">
+                {kind !== "minidiv" && (
                   <label className={labelCls}>
-                    <span>Difficulty offset (vs lobby average)</span>
-                    <select name="ratingOffset" defaultValue="100" className={inputCls}>
-                      <option value="-100">−100 (easier)</option>
-                      <option value="0">0 (at average)</option>
-                      <option value="100">+100 (standard)</option>
-                      <option value="200">+200 (harder)</option>
-                    </select>
-                  </label>
-                  <label className={labelCls}>
-                    <span>Topic (optional)</span>
-                    <select name="tag" defaultValue="" className={inputCls}>
-                      <option value="">Mixed topics</option>
-                      {GIT_GUD_TAGS.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              )}
-
-              {kind === "minidiv" && minidivMode === "letters" && (
-                <label className={labelCls}>
-                  <span>Division pool</span>
-                  <select name="letterDiv" defaultValue="any" className={inputCls}>
-                    <option value="any">Any Div. 1–4</option>
-                    <option value="div2">Div. 2</option>
-                    <option value="div3">Div. 3</option>
-                    <option value="div4">Div. 4</option>
-                  </select>
-                </label>
-              )}
-
-              {kind === "tournament" && (
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {tournamentFormat === "swiss" && (
-                    <label className={labelCls}>
-                      <span>Swiss rounds</span>
-                      <input type="number" name="swissRounds" min={2} max={7} defaultValue={4} className={inputCls} />
-                    </label>
-                  )}
-                  <label className={labelCls}>
-                    <span>Min CF rating</span>
-                    <input type="number" name="minRating" min={0} max={3500} placeholder="Any" className={inputCls} />
-                  </label>
-                  <label className={labelCls}>
-                    <span>Max CF rating</span>
-                    <input type="number" name="maxRating" min={0} max={3500} placeholder="Any" className={inputCls} />
-                  </label>
-                </div>
-              )}
-
-              {kind === "icpc" && (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className={labelCls}>
-                    <span>IDE policy</span>
-                    <select
-                      name="idePolicy"
-                      value={icpcIdePolicy}
-                      onChange={(e) => setIcpcIdePolicy(e.target.value === "open_ide" ? "open_ide" : "strict_ide")}
+                    <span>Short description</span>
+                    <input
+                      type="text"
+                      name="description"
+                      maxLength={240}
+                      placeholder="Optional note shown on the contest card"
                       className={inputCls}
-                    >
-                      <option value="strict_ide">Strict PXL IDE (lockdown)</option>
-                      <option value="open_ide">Open IDE (external editors OK)</option>
-                    </select>
+                    />
                   </label>
-                  {isOnsite && seatMapTemplates.length > 0 && (
+                )}
+
+                {kind === "minidiv" && !isPolygonMinidiv && minidivMode === "rating" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
                     <label className={labelCls}>
-                      <span>Lab seat map</span>
-                      <select name="seatMapTemplateId" defaultValue="" className={inputCls}>
-                        <option value="">Attach later</option>
-                        {seatMapTemplates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} ({t.totalPcs} PCs)
+                      <span>Difficulty offset (vs lobby average)</span>
+                      <select name="ratingOffset" defaultValue="100" className={inputCls}>
+                        <option value="-100">−100 (easier)</option>
+                        <option value="0">0 (at average)</option>
+                        <option value="100">+100 (standard)</option>
+                        <option value="200">+200 (harder)</option>
+                      </select>
+                    </label>
+                    <label className={labelCls}>
+                      <span>Topic (optional)</span>
+                      <select name="tag" defaultValue="" className={inputCls}>
+                        <option value="">Mixed topics</option>
+                        {GIT_GUD_TAGS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
                           </option>
                         ))}
                       </select>
                     </label>
-                  )}
-                  <input type="hidden" name="judgeBackend" value="native" />
-                  <input type="hidden" name="judgingMode" value="auto" />
-                  <input type="hidden" name="showSubmissionDetails" value="on" />
-                </div>
-              )}
+                  </div>
+                )}
 
-              {kind !== "icpc" && permissions.canProctorIde && (
-                <div className="flex flex-wrap gap-4 text-xs text-ink">
-                  <label className="inline-flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      name={kind === "minidiv" ? "enableIdeContestMode" : "ideContestMode"}
-                      value="on"
-                      checked={ideContestMode}
-                      onChange={(e) => {
-                        setIdeContestMode(e.target.checked);
-                        if (!e.target.checked) setIdeStrictMode(false);
-                      }}
-                    />
-                    <span>Enable PXL IDE Contest Mode</span>
+                {kind === "minidiv" && !isPolygonMinidiv && minidivMode === "letters" && (
+                  <label className={labelCls}>
+                    <span>Division pool</span>
+                    <select name="letterDiv" defaultValue="any" className={inputCls}>
+                      <option value="any">Any Div. 1–4</option>
+                      <option value="div2">Div. 2</option>
+                      <option value="div3">Div. 3</option>
+                      <option value="div4">Div. 4</option>
+                    </select>
                   </label>
-                  <label className="inline-flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      name={kind === "minidiv" ? "enableIdeStrictMode" : "ideStrictMode"}
-                      value="on"
-                      checked={ideStrictMode}
-                      disabled={!ideContestMode}
-                      onChange={(e) => setIdeStrictMode(e.target.checked)}
-                    />
-                    <span>Strict mode (focus/paste monitor)</span>
-                  </label>
-                </div>
-              )}
+                )}
 
-              {kind === "tournament" && (
-                <label className="inline-flex items-center gap-2 text-xs text-ink">
-                  <input type="checkbox" name="arenaRated" value="on" />
-                  <span>Count toward PXL Arena Rating</span>
-                </label>
-              )}
-            </div>
-          </details>
+                {kind === "tournament" && (
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    {tournamentFormat === "swiss" && (
+                      <label className={labelCls}>
+                        <span>Swiss rounds</span>
+                        <input type="number" name="swissRounds" min={2} max={7} defaultValue={4} className={inputCls} />
+                      </label>
+                    )}
+                    <label className={labelCls}>
+                      <span>Min CF rating</span>
+                      <input type="number" name="minRating" min={0} max={3500} placeholder="Any" className={inputCls} />
+                    </label>
+                    <label className={labelCls}>
+                      <span>Max CF rating</span>
+                      <input type="number" name="maxRating" min={0} max={3500} placeholder="Any" className={inputCls} />
+                    </label>
+                  </div>
+                )}
+
+                {kind === "icpc" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className={labelCls}>
+                      <span>IDE policy</span>
+                      <select
+                        name="idePolicy"
+                        value={icpcIdePolicy}
+                        onChange={(e) => setIcpcIdePolicy(e.target.value === "open_ide" ? "open_ide" : "strict_ide")}
+                        className={inputCls}
+                      >
+                        <option value="strict_ide">Strict PXL IDE (lockdown)</option>
+                        <option value="open_ide">Open IDE (external editors OK)</option>
+                      </select>
+                    </label>
+                    {isOnsite && seatMapTemplates.length > 0 && (
+                      <label className={labelCls}>
+                        <span>Lab seat map</span>
+                        <select name="seatMapTemplateId" defaultValue="" className={inputCls}>
+                          <option value="">Attach later</option>
+                          {seatMapTemplates.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.totalPcs} PCs)
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <input type="hidden" name="judgeBackend" value="native" />
+                    <input type="hidden" name="judgingMode" value="auto" />
+                    <input type="hidden" name="showSubmissionDetails" value="on" />
+                  </div>
+                )}
+
+                {kind !== "icpc" && permissions.canProctorIde && (
+                  <div className="flex flex-wrap gap-4 text-xs text-ink">
+                    <label className="inline-flex cursor-pointer items-center gap-2 pointer-coarse:min-h-11">
+                      <input
+                        type="checkbox"
+                        name={kind === "minidiv" ? "enableIdeContestMode" : "ideContestMode"}
+                        value="on"
+                        checked={ideContestMode}
+                        onChange={(e) => {
+                          setIdeContestMode(e.target.checked);
+                          if (!e.target.checked) setIdeStrictMode(false);
+                        }}
+                      />
+                      <span>Enable PXL IDE Contest Mode</span>
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-2 pointer-coarse:min-h-11">
+                      <input
+                        type="checkbox"
+                        name={kind === "minidiv" ? "enableIdeStrictMode" : "ideStrictMode"}
+                        value="on"
+                        checked={ideStrictMode}
+                        disabled={!ideContestMode}
+                        onChange={(e) => setIdeStrictMode(e.target.checked)}
+                      />
+                      <span>Strict mode (focus/paste monitor)</span>
+                    </label>
+                  </div>
+                )}
+
+                {kind === "tournament" && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink pointer-coarse:min-h-11">
+                    <input type="checkbox" name="arenaRated" value="on" />
+                    <span>Count toward PXL Arena Rating</span>
+                  </label>
+                )}
+              </div>
+            </details>
+          )}
 
           {error && (
             <Inset tone="danger" role="alert" className="text-xs font-medium text-signal">

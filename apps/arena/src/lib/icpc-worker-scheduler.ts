@@ -14,6 +14,7 @@ import {
   judgeJobs,
   judgeWorkers,
   kv,
+  minidivSubmissions,
   problemVault,
   tournamentMatchSubmissions,
   type NativeJudgementRunSummary,
@@ -1177,6 +1178,11 @@ async function revokeAndHandleStuckJob(
           .update(tournamentMatchSubmissions)
           .set({ verdict: "JUDGE_ERROR", judgedAt: now })
           .where(eq(tournamentMatchSubmissions.id, p.tournamentSubmissionId));
+      } else if (typeof p.minidivSubmissionId === "string" && p.minidivSubmissionId) {
+        await tx
+          .update(minidivSubmissions)
+          .set({ verdict: "JUDGE_ERROR", judgedAt: now })
+          .where(eq(minidivSubmissions.id, p.minidivSubmissionId));
       }
     }
 
@@ -1770,6 +1776,20 @@ export async function claimNextJudgeJob(
       ),
     ];
 
+    const mSubIds = [
+      ...new Set(
+        claimedBatch
+          .map(({ chosen }) => {
+            if (chosen.submissionId) return null;
+            const p = (chosen.payloadJson ?? {}) as Record<string, unknown>;
+            return typeof p.minidivSubmissionId === "string" && p.minidivSubmissionId
+              ? p.minidivSubmissionId
+              : null;
+          })
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+
     const shaLookups = new Set<string>();
     const vaultShaLookups = new Set<string>();
     const latestProblemLookups = new Set<string>();
@@ -1777,7 +1797,9 @@ export async function claimNextJudgeJob(
       const p = (chosen.payloadJson ?? {}) as Record<string, unknown>;
       const sha = typeof p.manifestSha256 === "string" ? p.manifestSha256 : null;
       if (!chosen.problemId) {
-        if (sha && typeof p.tournamentSubmissionId === "string") vaultShaLookups.add(sha);
+        if (sha && (typeof p.tournamentSubmissionId === "string" || typeof p.minidivSubmissionId === "string")) {
+          vaultShaLookups.add(sha);
+        }
         continue;
       }
       if (sha) shaLookups.add(sha);
@@ -1787,7 +1809,7 @@ export async function claimNextJudgeJob(
     const vaultShaList = [...vaultShaLookups];
     const latestProbList = [...latestProblemLookups];
 
-    const [canonicalEntries, subRows, tSubRows, shaRevRows, vaultRevRows, latestRevEntries] = await Promise.all([
+    const [canonicalEntries, subRows, tSubRows, mSubRows, shaRevRows, vaultRevRows, latestRevEntries] = await Promise.all([
       Promise.all(
         contestIdsForCanonical.map(async (cid) => [cid, await getCanonicalOrderProblemIds(cid).catch(() => new Set<string>())] as const),
       ),
@@ -1810,6 +1832,16 @@ export async function claimNextJudgeJob(
             })
             .from(tournamentMatchSubmissions)
             .where(inArray(tournamentMatchSubmissions.id, tSubIds))
+        : Promise.resolve([]),
+      mSubIds.length > 0
+        ? db
+            .select({
+              id: minidivSubmissions.id,
+              sourceCode: minidivSubmissions.sourceCode,
+              userId: minidivSubmissions.userId,
+            })
+            .from(minidivSubmissions)
+            .where(inArray(minidivSubmissions.id, mSubIds))
         : Promise.resolve([]),
       shaList.length > 0
         ? db
@@ -1850,6 +1882,7 @@ export async function claimNextJudgeJob(
     const canonicalByContest = new Map(canonicalEntries);
     const subById = new Map(subRows.map((r) => [r.id, r]));
     const tSubById = new Map(tSubRows.map((r) => [r.id, r]));
+    const mSubById = new Map(mSubRows.map((r) => [r.id, r]));
     const revByKey = new Map<string, { manifestJson: unknown; manifestSha256: string } | null>(latestRevEntries);
     for (const r of shaRevRows) {
       revByKey.set(`${r.problemId}|${r.manifestSha256}`, r);
@@ -1869,6 +1902,8 @@ export async function claimNextJudgeJob(
       const subRow = chosen.submissionId ? subById.get(chosen.submissionId) ?? null : null;
       const tSubId = typeof payload.tournamentSubmissionId === "string" ? payload.tournamentSubmissionId : null;
       const tSubRow = !subRow && tSubId ? tSubById.get(tSubId) ?? null : null;
+      const mSubId = typeof payload.minidivSubmissionId === "string" ? payload.minidivSubmissionId : null;
+      const mSubRow = !subRow && !tSubRow && mSubId ? mSubById.get(mSubId) ?? null : null;
       const revSha = typeof payload.manifestSha256 === "string" ? payload.manifestSha256 : null;
       const revRow = chosen.problemId
         ? revByKey.get(`${chosen.problemId}|${revSha ?? "latest"}`) ?? null
@@ -1876,7 +1911,7 @@ export async function claimNextJudgeJob(
           ? vaultBySha.get(revSha) ?? null
           : null;
 
-      const sourceCode: string | undefined = subRow?.sourceCode ?? tSubRow?.sourceCode;
+      const sourceCode: string | undefined = subRow?.sourceCode ?? tSubRow?.sourceCode ?? mSubRow?.sourceCode;
       const manifestJson: Record<string, unknown> | null = (revRow?.manifestJson as Record<string, unknown>) ?? null;
       if (revRow?.manifestSha256 && typeof payload.manifestSha256 !== "string") {
         payload.manifestSha256 = revRow.manifestSha256;
@@ -1890,7 +1925,7 @@ export async function claimNextJudgeJob(
         submissionId: chosen.submissionId,
         teamId: chosen.teamId,
         problemId: chosen.problemId,
-        submissionUserId: subRow?.userId ?? tSubRow?.userId ?? null,
+        submissionUserId: subRow?.userId ?? tSubRow?.userId ?? mSubRow?.userId ?? null,
         attemptEpoch: nextEpoch,
         workerId: worker.id,
         scopedContestId: principal.scopedContestId,
@@ -2481,6 +2516,74 @@ export async function completeJudgeJob(
         expectedTournamentProblemId,
         requireNative: true,
       }).catch((e) => console.error("[tournaments] native AC outcome commit failed:", e));
+    }
+    return { ok: true, status: "committed" };
+  }
+
+  // -------------------------------------------------------------------------
+  // Case 2c: Native Polygon Mini Div Submission
+  // -------------------------------------------------------------------------
+  if (typeof rawPayload.minidivSubmissionId === "string" && rawPayload.minidivSubmissionId) {
+    const mSubId = rawPayload.minidivSubmissionId;
+    const verdict = input.verdict.trim().toUpperCase().slice(0, 24) || "JUDGE_ERROR";
+    const runs = (input.runs ?? []).slice(0, MAX_RUNS_JSON_ITEMS);
+    const passedTests = runs.filter((r) => r.verdict.toUpperCase() === "AC").length;
+    const totalTests = runs.length;
+    const maxRuntimeMs = runs.reduce((acc, r) => Math.max(acc, Math.round(r.cpuMs ?? 0)), Math.round(input.rawCpuMs ?? 0));
+    const maxMemoryKb = runs.reduce((acc, r) => Math.max(acc, Math.round(r.memoryKb ?? 0)), Math.round(input.maxMemoryKb ?? 0));
+    const compileOutput = input.compileOutput ? input.compileOutput.slice(0, 4000) : null;
+
+    const committed = await db.transaction(async (tx) => {
+      const updated = await tx
+        .update(judgeJobs)
+        .set({
+          status: "completed",
+          stage: "finalizing",
+          leaseExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(judgeJobs.id, job.id),
+            eq(judgeJobs.status, "running"),
+            eq(judgeJobs.attemptEpoch, input.attemptEpoch),
+            eq(judgeJobs.claimedByWorkerId, worker.id),
+          ),
+        )
+        .returning({ id: judgeJobs.id });
+      if (updated.length === 0) return false;
+
+      await tx
+        .update(judgeWorkers)
+        .set({
+          activeSlots: sql`GREATEST(0, ${judgeWorkers.activeSlots} - 1)`,
+          consecutiveFailures: 0,
+          lastSeenAt: now,
+        })
+        .where(eq(judgeWorkers.id, worker.id));
+
+      await tx
+        .update(minidivSubmissions)
+        .set({
+          verdict,
+          maxRuntimeMs,
+          maxMemoryKb: maxMemoryKb > 0 ? maxMemoryKb : null,
+          passedTests,
+          totalTests,
+          compileOutput,
+          judgedAt: now,
+        })
+        .where(eq(minidivSubmissions.id, mSubId));
+
+      return true;
+    });
+
+    if (!committed) return { ok: false, stale: true, error: "Stale job lease or duplicate result." };
+    cancelLeaseWatch(job.id, input.attemptEpoch);
+    heartbeatBuffer.untrackJob(job.id, input.attemptEpoch);
+    heartbeatBuffer.touchWorker(worker.id, now.getTime(), true);
+    if (isCoordinatorEnabled()) {
+      void ackCoordinatorJob({ jobId: job.id, workerId: worker.id, attemptEpoch: input.attemptEpoch }).catch(() => {});
     }
     return { ok: true, status: "committed" };
   }

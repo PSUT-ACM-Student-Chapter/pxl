@@ -121,7 +121,9 @@ export function parseAmmanDate(raw: unknown): { provided: boolean; date: Date | 
 
 export function problemSourceHint(source: ProblemSource, kind: ContestKind): string {
   if (kind === "minidiv") {
-    return "Auto-picks unsolved Codeforces problems and tracks live submissions.";
+    return source === "polygon"
+      ? "Pick 2–8 native Polygon packages from the Problem Vault — judged natively on PXL Worker."
+      : "Auto-picks unsolved Codeforces problems and tracks live submissions.";
   }
   switch (source) {
     case "polygon":

@@ -11,7 +11,13 @@ import { rankColor, rankInk } from "@/lib/scoring";
 // Rows fill from the bottom, the middle first, every other row shifted half a
 // figure (like bricks). Someone who joins while you watch drops in.
 
-type Player = { userId: string; handle: string; rating: number | null; equipped?: Equipped };
+type Player = {
+  userId: string;
+  handle: string;
+  hasCfHandle?: boolean;
+  rating: number | null;
+  equipped?: Equipped;
+};
 
 const CELL_W = 60;
 const CELL_H = 84;
@@ -24,7 +30,7 @@ function hash(s: string) {
 }
 
 /** One player: their avatar in a rank-coloured frame, a pixel crown for the host. */
-function Tile({ handle, rating, crown, equipped }: { handle: string; rating: number | null; crown: boolean; equipped?: Equipped }) {
+function Tile({ seed, rating, crown, equipped }: { seed: string; rating: number | null; crown: boolean; equipped?: Equipped }) {
   return (
     <span className="relative block" style={{ padding: 3, background: rating ? rankColor(rating) : "#3a3f5c", boxShadow: "2px 2px 0 #13162b" }}>
       {crown && (
@@ -32,7 +38,7 @@ function Tile({ handle, rating, crown, equipped }: { handle: string; rating: num
           <path d="M0 6V1h1v1h1V0h2v2h2V0h2v2h1V1h1v5z" fill="var(--color-amber)" stroke="#13162b" strokeWidth="0.5" />
         </svg>
       )}
-      <Avatar seed={handle} size={TILE} equipped={equipped} />
+      <Avatar seed={seed} size={TILE} equipped={equipped} />
     </span>
   );
 }
@@ -59,7 +65,7 @@ function layout(n: number, width: number) {
   return { spots, height: rows * (CELL_H - 10) + 18 };
 }
 
-export function PlayerBucket({ players, host }: { players: Player[]; host: string }) {
+export function PlayerBucket({ players, hostId }: { players: Player[]; hostId: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   // Players already here when the page opened don't fall; later joiners do,
@@ -119,13 +125,15 @@ export function PlayerBucket({ players, host }: { players: Player[]; host: strin
           {pile &&
             placed.map((p, i) => {
               const spot = pile.spots[i];
-              const seed = hash(p.handle);
+              const avatarSeed = p.hasCfHandle === false ? p.userId : p.handle;
+              const seed = hash(avatarSeed);
               const drop = falling.has(p.userId);
+              const isHost = p.userId === hostId;
               return (
                 <div
                   key={p.userId}
                   className="bucket-fig absolute flex flex-col items-center"
-                  title={`${p.handle}${p.rating ? ` · ${p.rating}` : ""}${p.handle === host ? " · host" : ""}`}
+                  title={`${p.handle}${p.rating ? ` · ${p.rating}` : ""}${isHost ? " · host" : ""}`}
                   style={
                     {
                       left: spot.x,
@@ -136,7 +144,7 @@ export function PlayerBucket({ players, host }: { players: Player[]; host: strin
                     } as React.CSSProperties
                   }
                 >
-                  <Tile handle={p.handle} rating={p.rating} crown={p.handle === host} equipped={p.equipped} />
+                  <Tile seed={avatarSeed} rating={p.rating} crown={isHost} equipped={p.equipped} />
                   <span className="mt-1 max-w-full truncate px-0.5 font-term text-sm leading-none" style={{ color: rankInk(p.rating) }}>
                     {p.handle}
                   </span>
