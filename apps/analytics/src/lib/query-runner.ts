@@ -4,7 +4,7 @@ import { lt } from "drizzle-orm";
 import { getPostHogApiConfig } from "@pxl/analytics/config";
 import { runHogQLQuery } from "@pxl/analytics/hogql";
 import { db, isDatabaseConfigured, queryAuditLog } from "@/db";
-import { getAnalyticsQueryCache } from "./query-cache";
+import { getAnalyticsQueryCache, getUpstreamQuerySemaphore } from "./query-cache";
 import { executeReadOnlyPostgresQuery } from "./readonly-db";
 import { validateHogQLQueryText, type AnalyticsQueryEngine } from "./sql-guard";
 
@@ -122,60 +122,62 @@ async function writeAuditRow(
 export async function runAnalyticsQuery(req: AnalyticsQueryRequest): Promise<AnalyticsQueryResponse> {
   const fingerprint = fingerprintQuery(req);
   const cache = getAnalyticsQueryCache();
+  const semaphore = getUpstreamQuerySemaphore();
 
   const { value, cached, cachedAt } = await cache.getOrCompute<
     | { ok: true; columns: string[]; rows: unknown[][]; truncated: boolean; durationMs: number }
     | { ok: false; error: string; status: "error" | "timeout"; durationMs: number }
   >(
     fingerprint,
-    async () => {
-      if (req.engine === "hogql") {
-        const valid = validateHogQLQueryText(req.query);
-        if (!valid.ok) {
-          return { ok: false, status: "error", durationMs: 0, error: valid.error };
+    () =>
+      semaphore.run(async () => {
+        if (req.engine === "hogql") {
+          const valid = validateHogQLQueryText(req.query);
+          if (!valid.ok) {
+            return { ok: false, status: "error", durationMs: 0, error: valid.error };
+          }
+          const res = await runHogQLQuery(getPostHogApiConfig(), valid.normalizedQuery, {
+            values: req.hogqlValues,
+            maxRows: req.maxRows,
+            refresh: req.bypassCache ? "force_blocking" : "blocking",
+          });
+          if (!res.ok) {
+            const isTimeout = /timed out/i.test(res.error);
+            return {
+              ok: false,
+              status: isTimeout ? "timeout" : "error",
+              durationMs: res.durationMs,
+              error: res.error,
+            };
+          }
+          return {
+            ok: true,
+            columns: res.columns,
+            rows: res.rows,
+            truncated: res.truncated,
+            durationMs: res.durationMs,
+          };
         }
-        const res = await runHogQLQuery(getPostHogApiConfig(), valid.normalizedQuery, {
-          values: req.hogqlValues,
+
+        const pgRes = await executeReadOnlyPostgresQuery(req.engine, req.query, req.pgParams ?? [], {
           maxRows: req.maxRows,
-          refresh: req.bypassCache ? "force_blocking" : "blocking",
         });
-        if (!res.ok) {
-          const isTimeout = /timed out/i.test(res.error);
+        if (!pgRes.ok) {
           return {
             ok: false,
-            status: isTimeout ? "timeout" : "error",
-            durationMs: res.durationMs,
-            error: res.error,
+            status: pgRes.isTimeout ? "timeout" : "error",
+            durationMs: pgRes.durationMs,
+            error: pgRes.error,
           };
         }
         return {
           ok: true,
-          columns: res.columns,
-          rows: res.rows,
-          truncated: res.truncated,
-          durationMs: res.durationMs,
-        };
-      }
-
-      const pgRes = await executeReadOnlyPostgresQuery(req.engine, req.query, req.pgParams ?? [], {
-        maxRows: req.maxRows,
-      });
-      if (!pgRes.ok) {
-        return {
-          ok: false,
-          status: pgRes.isTimeout ? "timeout" : "error",
+          columns: pgRes.columns,
+          rows: pgRes.rows,
+          truncated: pgRes.truncated,
           durationMs: pgRes.durationMs,
-          error: pgRes.error,
         };
-      }
-      return {
-        ok: true,
-        columns: pgRes.columns,
-        rows: pgRes.rows,
-        truncated: pgRes.truncated,
-        durationMs: pgRes.durationMs,
-      };
-    },
+      }),
     {
       bypassCache: req.bypassCache,
       shouldCache: (res) => res.ok && isResultWithinCacheBudget(res.columns, res.rows),

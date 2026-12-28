@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BoundedQueryCache, runWithConcurrencyLimit } from "./query-cache";
+import { AsyncSemaphore, BoundedQueryCache, claimRefreshCooldown, runWithConcurrencyLimit } from "./query-cache";
 
 describe("BoundedQueryCache", () => {
   it("serves cached entries within TTL and recomputes after expiry", async () => {
@@ -109,5 +109,37 @@ describe("runWithConcurrencyLimit", () => {
     const results = await runWithConcurrencyLimit(tasks, 3);
     assert.deepEqual(results, [0, 10, 20, 30, 40, 50, 60, 70]);
     assert.ok(peak <= 3, `Expected peak concurrency <= 3, got ${peak}`);
+  });
+});
+
+describe("AsyncSemaphore & claimRefreshCooldown", () => {
+  it("never exceeds maxConcurrent even when queued waiters hand off under bursts", async () => {
+    const sem = new AsyncSemaphore(2);
+    let active = 0;
+    let peak = 0;
+    await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        sem.run(async () => {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise((r) => setTimeout(r, (i % 3) * 5 + 5));
+          active--;
+          return i;
+        }),
+      ),
+    );
+    assert.equal(active, 0);
+    assert.ok(peak <= 2, `Expected peak <= 2, got ${peak}`);
+  });
+
+  it("enforces per-key cooldown windows for forced refreshes", () => {
+    const key = `test-cooldown-${Date.now()}`;
+    const first = claimRefreshCooldown(key, 5_000);
+    assert.equal(first.allowed, true);
+    const second = claimRefreshCooldown(key, 5_000);
+    assert.equal(second.allowed, false);
+    if (!second.allowed) {
+      assert.ok(second.retryAfterSec >= 1);
+    }
   });
 });

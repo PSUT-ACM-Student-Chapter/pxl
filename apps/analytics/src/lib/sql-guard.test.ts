@@ -124,8 +124,10 @@ describe("validateReadOnlyAnalyticsSql", () => {
 });
 
 describe("validateHogQLQueryText", () => {
-  it("accepts SELECT and WITH HogQL queries and strips trailing semicolon", () => {
-    const res = validateHogQLQueryText("SELECT event, count() FROM events WHERE timestamp > now() - INTERVAL 7 DAY GROUP BY event;");
+  it("accepts SELECT and WITH HogQL queries including PostHog $ properties and strips trailing semicolon", () => {
+    const res = validateHogQLQueryText(
+      "SELECT properties.$feature_flag, count() FROM events WHERE timestamp > now() - INTERVAL 7 DAY GROUP BY 1;",
+    );
     assert.equal(res.ok, true);
     if (res.ok) {
       assert.equal(res.normalizedQuery.endsWith(";"), false);

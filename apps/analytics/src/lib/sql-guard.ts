@@ -98,7 +98,7 @@ const FORBIDDEN_SCHEMAS_RE = /\b(public|pg_catalog|information_schema|pg_toast)\
 /** Strip SQL comments and single-quoted string literals so keyword/schema checks inspect executable SQL only. */
 function stripSqlCommentsAndLiterals(
   raw: string,
-  opts: { rejectDoubleQuotes?: boolean } = {},
+  opts: { rejectDoubleQuotes?: boolean; rejectDollarQuotes?: boolean } = {},
 ): { ok: true; stripped: string } | { ok: false; error: string } {
   let out = "";
   let i = 0;
@@ -120,8 +120,8 @@ function stripSqlCommentsAndLiterals(
       }
     }
 
-    // Dollar-quoted strings (`$$...$$` or `$tag$...$tag$`) are disallowed in read-only analytics SQL.
-    if (ch === "$") {
+    // Dollar-quoted strings (`$$...$$` or `$tag$...$tag$`) are disallowed in read-only Postgres SQL.
+    if (opts.rejectDollarQuotes && ch === "$") {
       if (next === "$" || /[A-Za-z_]/.test(next)) {
         return { ok: false, error: "Dollar-quoted SQL strings are not allowed in the Query Lab." };
       }
@@ -272,7 +272,10 @@ export function validateReadOnlyAnalyticsSql(
 
   // Allow at most one optional trailing semicolon.
   const withoutTrailingSemi = trimmed.replace(/;\s*$/, "").trim();
-  const strippedRes = stripSqlCommentsAndLiterals(withoutTrailingSemi, { rejectDoubleQuotes: true });
+  const strippedRes = stripSqlCommentsAndLiterals(withoutTrailingSemi, {
+    rejectDoubleQuotes: true,
+    rejectDollarQuotes: true,
+  });
   if (!strippedRes.ok) return strippedRes;
   const stripped = strippedRes.stripped.trim();
 

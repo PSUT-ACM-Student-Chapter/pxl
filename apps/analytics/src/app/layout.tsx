@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { IBM_Plex_Mono, IBM_Plex_Sans, Press_Start_2P } from "next/font/google";
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { NavLinks, type AnalyticsNavItem } from "@/components/NavLinks";
 import { ThemeToggle, type AnalyticsTheme } from "@/components/ThemeToggle";
 import { currentAnalyticsUser } from "@/lib/auth";
 import { arenaPublicUrl } from "@/lib/sso";
@@ -31,6 +32,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const user = await currentAnalyticsUser();
   const arenaUrl = arenaPublicUrl();
 
+  const navItems: AnalyticsNavItem[] = [
+    { href: "/", label: "Dashboards" },
+    { href: "/experiments", label: "Experiments", matchPrefix: "/experiments" },
+  ];
+
   return (
     <html
       lang="en"
@@ -38,6 +44,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       className={`${pressStart.variable} ${plexSans.variable} ${plexMono.variable} h-full`}
     >
       <body className="flex min-h-full flex-col font-sans antialiased">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:border-2 focus:border-line focus:bg-surface focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-title"
+        >
+          Skip to main content
+        </a>
+
         <header className="border-b-2 border-line bg-navy text-paper">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
             <div className="flex min-w-0 items-center gap-4">
@@ -54,21 +67,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               </Link>
               {user && (
                 <nav aria-label="Primary" className="hidden items-center gap-1 text-sm md:flex">
-                  <Link
-                    href="/"
-                    className="px-2.5 py-1.5 font-medium text-paper/90 transition-colors hover:bg-paper/10 hover:text-phosphor"
-                  >
-                    Overview
-                  </Link>
-                  <a
-                    href={`${arenaUrl}/admin?section=policy&tab=experiments`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-2.5 py-1.5 font-medium text-paper/80 transition-colors hover:bg-paper/10 hover:text-paper"
-                  >
-                    Arena Admin <span aria-hidden="true">↗</span>
-                    <span className="sr-only"> (opens in a new tab)</span>
-                  </a>
+                  <NavLinks items={navItems} arenaUrl={arenaUrl} />
                 </nav>
               )}
             </div>
@@ -83,7 +82,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <form action="/api/auth/logout" method="POST">
                     <button
                       type="submit"
-                      className="min-h-10 border-2 border-paper/35 bg-navy/60 px-3 py-1 text-xs font-medium text-paper transition-colors hover:border-signal hover:bg-signal/90"
+                      className="min-h-10 cursor-pointer border-2 border-paper/35 bg-navy/60 px-3 py-1 text-xs font-medium text-paper transition-colors hover:border-signal hover:bg-signal/90"
                     >
                       Sign out
                     </button>
@@ -105,26 +104,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               aria-label="Mobile navigation"
               className="flex items-center gap-2 overflow-x-auto border-t border-paper/15 px-4 py-2 text-xs md:hidden"
             >
-              <Link
-                href="/"
-                className="shrink-0 whitespace-nowrap px-2.5 py-1.5 font-medium text-paper/90 hover:bg-paper/10 hover:text-phosphor"
-              >
-                Overview
-              </Link>
-              <a
-                href={`${arenaUrl}/admin?section=policy&tab=experiments`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 whitespace-nowrap px-2.5 py-1.5 font-medium text-paper/80 hover:bg-paper/10 hover:text-paper"
-              >
-                Arena Admin <span aria-hidden="true">↗</span>
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
+              <NavLinks items={navItems} arenaUrl={arenaUrl} mobile />
             </nav>
           )}
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">{children}</main>
+        <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6">
+          {children}
+        </main>
 
         <footer className="border-t-2 border-line bg-panel py-3 text-center text-xs text-ink/75">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 sm:px-6">
