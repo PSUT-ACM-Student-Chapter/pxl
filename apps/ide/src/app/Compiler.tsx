@@ -38,7 +38,7 @@ import {
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
 import { matchIdeGlobalShortcut, useVimMode } from "@/lib/vim-mode";
-import { captureIdeEvent } from "@/components/PostHogAnalytics";
+import { captureIdeEvent, identifyIdeUser } from "@/components/PostHogAnalytics";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   buildEncodedJsonBody,
@@ -411,6 +411,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [icpcLockdown, setIcpcLockdown] = useState(false);
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (arenaUser?.id) {
+      identifyIdeUser(arenaUser.id);
+    } else if (!arenaToken) {
+      identifyIdeUser(null);
+    }
+  }, [ready, arenaToken, arenaUser?.id]);
 
   useEffect(() => {
     const visible = netOffline || reconnecting || syncStatus === "offline";

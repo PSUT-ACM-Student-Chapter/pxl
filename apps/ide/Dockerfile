@@ -5,6 +5,7 @@ WORKDIR /repo/apps/ide
 COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
 COPY packages/pxl-policy/package.json /repo/packages/pxl-policy/package.json
 COPY packages/pxl-ide-protocol/package.json /repo/packages/pxl-ide-protocol/package.json
+COPY packages/pxl-analytics/package.json /repo/packages/pxl-analytics/package.json
 COPY apps/ide/package.json apps/ide/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -14,6 +15,7 @@ COPY --from=deps /repo/apps/ide/node_modules ./node_modules
 COPY packages/pxl-ui /repo/packages/pxl-ui
 COPY packages/pxl-policy /repo/packages/pxl-policy
 COPY packages/pxl-ide-protocol /repo/packages/pxl-ide-protocol
+COPY packages/pxl-analytics /repo/packages/pxl-analytics
 COPY apps/ide ./
 ARG NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
 ARG NEXT_PUBLIC_FALLBACK_RUN_URL=

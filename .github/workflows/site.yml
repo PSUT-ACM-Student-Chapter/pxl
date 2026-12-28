@@ -11,6 +11,7 @@ on:
     paths:
       - "apps/site/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-analytics/**"
       - ".dockerignore"
       - ".github/workflows/site.yml"
       - ".github/actions/build-and-push/**"
@@ -19,6 +20,7 @@ on:
     paths:
       - "apps/site/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-analytics/**"
       - ".dockerignore"
       - ".github/workflows/site.yml"
       - ".github/actions/build-and-push/**"
@@ -82,6 +84,8 @@ jobs:
           cache_scope: site
           build_args: |
             NEXT_PUBLIC_CF_BEACON_TOKEN=${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
+            NEXT_PUBLIC_POSTHOG_KEY=${{ vars.NEXT_PUBLIC_POSTHOG_KEY }}
+            NEXT_PUBLIC_POSTHOG_HOST=${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
 
       - name: Trigger Coolify deploy
         id: trigger

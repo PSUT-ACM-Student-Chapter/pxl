@@ -2,8 +2,10 @@ import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
 import { ARENA_URL, REVIEWS_URL, SOCIAL } from "@/data/site";
+import { readPostHogConfig } from "@pxl/analytics/config";
 import { ArenaAccountPill } from "@/components/ArenaAccountPill";
 import { LookFx } from "@/components/LookFx";
+import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import "./globals.css";
 
 const pressStart = Press_Start_2P({ weight: "400", subsets: ["latin"], variable: "--font-press-start" });
@@ -134,6 +136,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           </p>
         </footer>
         <LookFx />
+        {(() => {
+          if (process.env.NODE_ENV !== "production" && process.env.POSTHOG_ALLOW_DEV !== "1") return null;
+          const posthog = readPostHogConfig();
+          return posthog ? <PostHogAnalytics apiKey={posthog.apiKey} uiHost={posthog.hosts.uiHost} /> : null;
+        })()}
         {CF_BEACON_TOKEN && (
           <script
             defer

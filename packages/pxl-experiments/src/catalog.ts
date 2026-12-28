@@ -47,6 +47,17 @@ export type ExperimentPrerequisite = {
   variants: string[];
 };
 
+export type ExperimentPostHogMetric = {
+  readonly name: string;
+  readonly event: string;
+  readonly math?: "total" | "dau" | "unique_session";
+};
+
+export type ExperimentPostHogMetrics = {
+  readonly primary: readonly ExperimentPostHogMetric[];
+  readonly secondary?: readonly ExperimentPostHogMetric[];
+};
+
 export type ExperimentDefinition = {
   readonly key: string;
   readonly app: ExperimentApp;
@@ -59,6 +70,16 @@ export type ExperimentDefinition = {
   readonly defaultAudience?: ExperimentAudienceRule;
   readonly defaultPrerequisite?: ExperimentPrerequisite | null;
   readonly posthogFlagKey?: string;
+  /** Declarative PostHog primary/secondary goal metrics auto-attached on 1-click Experiment sync. */
+  readonly posthogMetrics?: ExperimentPostHogMetrics;
+};
+
+const NAV_EXPERIMENT_METRICS: ExperimentPostHogMetrics = {
+  primary: [{ name: "Navigation Clicks", event: "nav_clicked", math: "total" }],
+  secondary: [
+    { name: "Arena Pageviews", event: "$pageview", math: "total" },
+    { name: "Dead Clicks", event: "$dead_click", math: "total" },
+  ],
 };
 
 /**
@@ -110,6 +131,7 @@ export const EXPERIMENT_CATALOG: readonly ExperimentDefinition[] = [
     },
     defaultRolloutPercent: 100,
     posthogFlagKey: "arena_nav_layout",
+    posthogMetrics: NAV_EXPERIMENT_METRICS,
   },
   {
     key: "arena_nav_top_mru",
@@ -140,6 +162,7 @@ export const EXPERIMENT_CATALOG: readonly ExperimentDefinition[] = [
       variants: ["rail", "sidebar", "drawer", "hybrid"],
     },
     posthogFlagKey: "arena_nav_top_mru",
+    posthogMetrics: NAV_EXPERIMENT_METRICS,
   },
 ] as const;
 

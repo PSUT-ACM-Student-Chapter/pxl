@@ -36,9 +36,11 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: REPO_ROOT,
-  transpilePackages: ["@pxl/ui"],
+  transpilePackages: ["@pxl/ui", "@pxl/analytics"],
   turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
+  // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).
+  skipTrailingSlashRedirect: true,
   typescript: {
     // CI runs `npm run typecheck` before building Docker images, so Docker sets SKIP_TYPECHECK=1.
     ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",

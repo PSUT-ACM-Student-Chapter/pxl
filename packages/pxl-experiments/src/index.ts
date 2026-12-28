@@ -16,6 +16,8 @@ export {
   type ExperimentControlSource,
   type ExperimentDefinition,
   type ExperimentKey,
+  type ExperimentPostHogMetric,
+  type ExperimentPostHogMetrics,
   type ExperimentPrerequisite,
   type ExperimentStatus,
   type ExperimentVariantDef,

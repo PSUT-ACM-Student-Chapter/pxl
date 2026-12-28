@@ -1,0 +1,18 @@
+{
+  "name": "@pxl/analytics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unified PostHog telemetry, reverse-proxy ingestion, typed event catalog, Experiment REST sync, and HogQL query client for PSUT ACM PXL apps.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./config": "./src/config.ts",
+    "./events": "./src/events.ts",
+    "./proxy": "./src/proxy.ts",
+    "./experiments-sync": "./src/experiments-sync.ts",
+    "./hogql": "./src/hogql.ts",
+    "./react": "./src/react.tsx",
+    "./server": "./src/server.ts"
+  }
+}
