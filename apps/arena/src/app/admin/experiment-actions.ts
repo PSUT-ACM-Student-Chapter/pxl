@@ -38,17 +38,19 @@ function int(form: FormData, key: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+export type ExperimentActionResult = { ok: true; message: string } | { ok: false; error: string };
+
 /** Save full rollout, weights, status, targeting, and PostHog settings for an experiment. */
-export async function saveExperimentAction(form: FormData) {
+export async function saveExperimentAction(form: FormData): Promise<ExperimentActionResult> {
   const { user: admin } = await requireCapability("policy.manage");
-  if (isTestUser(admin)) return;
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot modify experiments." };
 
   const key = str(form, "key");
   const def = getExperimentDefinition(key);
-  if (!def) return;
+  if (!def) return { ok: false, error: "Unknown experiment." };
 
   const statusRaw = str(form, "status");
-  if (!isExperimentStatus(statusRaw)) return;
+  if (!isExperimentStatus(statusRaw)) return { ok: false, error: "Invalid status." };
 
   const sourceRaw = str(form, "controlSource");
   const controlSource = isExperimentControlSource(sourceRaw) ? sourceRaw : "arena";
@@ -67,9 +69,7 @@ export async function saveExperimentAction(form: FormData) {
       ? winnerRaw && isVariantOfExperiment(def, winnerRaw)
         ? winnerRaw
         : def.defaultVariant
-      : winnerRaw && isVariantOfExperiment(def, winnerRaw)
-        ? winnerRaw
-        : null;
+      : null;
 
   const rolesList = form
     .getAll("roles")
@@ -111,31 +111,32 @@ export async function saveExperimentAction(form: FormData) {
     posthogDashboardUrl,
   }));
 
-  if (saved) {
-    const splitSummary = def.variants
-      .filter((v) => (saved.config.weights[v.key] ?? 0) > 0)
-      .map((v) => `${v.key}:${saved.config.weights[v.key]}%`)
-      .join("/");
-    await logAdmin(
-      admin,
-      "experiment.save",
-      key,
-      `${saved.config.status} · ${saved.config.controlSource} · rollout ${saved.config.rolloutPercent}% (${splitSummary})`,
-    );
-    revalidatePath("/", "layout");
-  }
+  if (!saved) return { ok: false, error: "Could not save experiment." };
+
+  const splitSummary = def.variants
+    .filter((v) => (saved.config.weights[v.key] ?? 0) > 0)
+    .map((v) => `${v.key}:${saved.config.weights[v.key]}%`)
+    .join("/");
+  await logAdmin(
+    admin,
+    "experiment.save",
+    key,
+    `${saved.config.status} · ${saved.config.controlSource} · rollout ${saved.config.rolloutPercent}% (${splitSummary})`,
+  );
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Saved ${def.label}.` };
 }
 
 /** 1-click lifecycle switch (Start / Pause kill-switch / Conclude). */
-export async function quickSetExperimentStatusAction(form: FormData) {
+export async function quickSetExperimentStatusAction(form: FormData): Promise<ExperimentActionResult> {
   const { user: admin } = await requireCapability("policy.manage");
-  if (isTestUser(admin)) return;
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot modify experiments." };
 
   const key = str(form, "key");
   const statusRaw = str(form, "status");
   const winnerRaw = str(form, "winnerVariant");
   const def = getExperimentDefinition(key);
-  if (!def || !isExperimentStatus(statusRaw)) return;
+  if (!def || !isExperimentStatus(statusRaw)) return { ok: false, error: "Invalid experiment status." };
 
   const saved = await saveExperimentConfig(key, (current) => ({
     ...current,
@@ -150,57 +151,67 @@ export async function quickSetExperimentStatusAction(form: FormData) {
       : {}),
   }));
 
-  if (saved) {
-    await logAdmin(
-      admin,
-      "experiment.status",
-      key,
-      statusRaw === "concluded" ? `concluded → ${saved.config.winnerVariant}` : statusRaw,
-    );
-    revalidatePath("/", "layout");
-  }
+  if (!saved) return { ok: false, error: "Could not update experiment status." };
+
+  await logAdmin(
+    admin,
+    "experiment.status",
+    key,
+    statusRaw === "concluded" ? `concluded → ${saved.config.winnerVariant}` : statusRaw,
+  );
+  revalidatePath("/", "layout");
+  return {
+    ok: true,
+    message:
+      statusRaw === "running"
+        ? `Started ${def.label}.`
+        : statusRaw === "paused"
+          ? `Paused ${def.label}.`
+          : statusRaw === "concluded"
+            ? `Concluded ${def.label} (${saved.config.winnerVariant}).`
+            : `Updated ${def.label}.`,
+  };
 }
 
 /** Bump bucketing salt to re-randomize users for a fresh test round. */
-export async function bumpExperimentSaltAction(form: FormData) {
+export async function bumpExperimentSaltAction(form: FormData): Promise<ExperimentActionResult> {
   const { user: admin } = await requireCapability("policy.manage");
-  if (isTestUser(admin)) return;
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot modify experiments." };
 
   const key = str(form, "key");
   const def = getExperimentDefinition(key);
-  if (!def) return;
+  if (!def) return { ok: false, error: "Unknown experiment." };
 
   const saved = await saveExperimentConfig(key, (current) => ({
     ...current,
     salt: nextExperimentSalt(current.salt),
   }));
 
-  if (saved) {
-    await logAdmin(admin, "experiment.salt", key, `salt → ${saved.config.salt}`);
-    revalidatePath("/", "layout");
-  }
+  if (!saved) return { ok: false, error: "Could not bump salt." };
+
+  await logAdmin(admin, "experiment.salt", key, `salt → ${saved.config.salt}`);
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Re-randomized ${def.label} (salt ${saved.config.salt}).` };
 }
 
 /** Reset an experiment back to catalog defaults (`draft`, default weights). */
-export async function resetExperimentAction(form: FormData) {
+export async function resetExperimentAction(form: FormData): Promise<ExperimentActionResult> {
   const { user: admin } = await requireCapability("policy.manage");
-  if (isTestUser(admin)) return;
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot reset experiments." };
 
   const key = str(form, "key");
-  if (!getExperimentDefinition(key)) return;
+  const def = getExperimentDefinition(key);
+  if (!def) return { ok: false, error: "Unknown experiment." };
 
   const saved = await resetExperimentConfig(key);
-  if (saved) {
-    await logAdmin(admin, "experiment.reset", key);
-    revalidatePath("/", "layout");
-  }
+  if (!saved) return { ok: false, error: "Could not reset experiment." };
+
+  await logAdmin(admin, "experiment.reset", key);
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Reset ${def.label} to defaults.` };
 }
 
-/**
- * Set or clear a staff-only preview override cookie (`pxl_exp_ovr`) so committee members
- * can inspect any variant live without polluting PostHog analytics.
- */
-export async function setExperimentPreviewAction(form: FormData) {
+async function applyExperimentPreview(form: FormData): Promise<ExperimentActionResult> {
   const mode = str(form, "mode");
   const cookieStore = await cookies();
   const dev = process.env.NODE_ENV === "development";
@@ -208,9 +219,11 @@ export async function setExperimentPreviewAction(form: FormData) {
   if (mode === "clear_all") {
     const { requireUser } = await import("@/lib/auth");
     await requireUser();
+    if (!cookieStore.has(EXP_OVERRIDE_COOKIE)) {
+      return { ok: true, message: "No active preview overrides." };
+    }
     cookieStore.delete(EXP_OVERRIDE_COOKIE);
-    revalidatePath("/", "layout");
-    return;
+    return { ok: true, message: "Cleared all staff experiment previews." };
   }
 
   await requireCapability("policy.manage");
@@ -218,7 +231,7 @@ export async function setExperimentPreviewAction(form: FormData) {
   const key = str(form, "key");
   const variant = str(form, "variant");
   const def = getExperimentDefinition(key);
-  if (!def) return;
+  if (!def) return { ok: false, error: "Unknown experiment." };
 
   const existing = parseOverrideMap(cookieStore.get(EXP_OVERRIDE_COOKIE)?.value, EXPERIMENT_CATALOG);
   if (!variant || mode === "clear") {
@@ -226,7 +239,7 @@ export async function setExperimentPreviewAction(form: FormData) {
   } else if (isVariantOfExperiment(def, variant)) {
     existing[key] = variant;
   } else {
-    return;
+    return { ok: false, error: "Invalid variant." };
   }
 
   const serialized = serializeOverrideMap(existing, EXPERIMENT_CATALOG);
@@ -242,7 +255,27 @@ export async function setExperimentPreviewAction(form: FormData) {
     });
   }
 
-  revalidatePath("/", "layout");
+  return {
+    ok: true,
+    message:
+      !variant || mode === "clear"
+        ? `Cleared preview for ${def.label}.`
+        : `Previewing ${def.label} as “${variant}”.`,
+  };
+}
+
+/**
+ * Set or clear a staff-only preview override cookie (`pxl_exp_ovr`) so committee members
+ * can inspect any variant live without polluting PostHog analytics.
+ * Kept void for `<form action>` callers (e.g. root layout banner).
+ */
+export async function setExperimentPreviewAction(form: FormData) {
+  await applyExperimentPreview(form);
+}
+
+/** Same as `setExperimentPreviewAction`, returning structured feedback for client drawers/lists. */
+export async function setExperimentPreviewResultAction(form: FormData): Promise<ExperimentActionResult> {
+  return applyExperimentPreview(form);
 }
 
 export type PostHogSyncActionState = {

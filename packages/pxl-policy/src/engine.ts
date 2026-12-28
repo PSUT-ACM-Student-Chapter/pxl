@@ -396,3 +396,116 @@ export function evaluatePolicy<Cap extends string, Feat extends string>(
     },
   };
 }
+
+/** Translate a raw `@pxl/policy` feature decision reason into plain English across all PXL apps. */
+export function explainFeatureReason(
+  reason: string,
+  roleNames: ReadonlyMap<string, string> = new Map(),
+  kindLabels: ReadonlyMap<string, string> = new Map(),
+): string {
+  if (reason === "user_override:allow") return "Allowed by user exception";
+  if (reason === "user_override:allow_read_only") return "Allowed by exception (read-only)";
+  if (reason === "user_override:deny") return "Blocked by user exception";
+  if (reason === "mode:disabled") return "Turned off globally";
+  if (reason === "mode:read_only") return "Read-only mode";
+  if (reason === "mode:enabled") return "Live for everyone";
+  if (reason === "schedule:before_start") return "Scheduled to open later";
+  if (reason === "schedule:after_end") return "Schedule window ended";
+  if (reason === "audience:requires_auth") return "Needs sign-in";
+  if (reason === "audience:requires_handle") return "Needs verified CF handle";
+  if (reason === "audience:not_matched") return "Outside allowed roles / audience";
+  if (reason === "targeted:empty_audience") return "Targeted with no audience selected";
+  if (reason === "targeted:matched") return "Matches targeted audience";
+  if (reason.startsWith("audience:role:")) {
+    const slug = reason.slice("audience:role:".length);
+    return `Matched role: ${roleNames.get(slug) ?? slug}`;
+  }
+  if (reason.startsWith("audience:kind:")) {
+    const slug = reason.slice("audience:kind:".length);
+    return `Matched type: ${kindLabels.get(slug) ?? slug}`;
+  }
+  if (reason.startsWith("audience:batch:")) {
+    return `Matched batch ${reason.slice("audience:batch:".length)}`;
+  }
+  return reason;
+}
+
+/** Translate a raw `@pxl/policy` capability decision reason into plain English across all PXL apps. */
+export function explainCapabilityReason(
+  reason: string,
+  roleNames: ReadonlyMap<string, string> = new Map(),
+): string {
+  if (reason === "bootstrap_admin") return "Bootstrap admin";
+  if (reason === "semester_head") return "Current head of training";
+  if (reason === "missing_capability") return "Not granted by assigned roles";
+  if (reason.startsWith("role:") && reason.endsWith(":super")) {
+    const slug = reason.slice("role:".length, -":super".length);
+    return `Full access (${roleNames.get(slug) ?? slug})`;
+  }
+  if (reason.startsWith("role:")) {
+    const slug = reason.slice("role:".length);
+    return `Via ${roleNames.get(slug) ?? slug}`;
+  }
+  return reason;
+}
+
+/** Jordan switched permanently to UTC+3 (`Asia/Amman`) in October 2022. */
+const AMMAN_OFFSET_MS = 3 * 60 * 60 * 1000;
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** Format a UTC ISO timestamp as a `YYYY-MM-DDTHH:mm` string in Amman time (`UTC+3`). */
+export function isoToAmmanDatetimeLocal(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms + AMMAN_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+/** Parse a `datetime-local` string entered in Amman time (`UTC+3`) into a UTC `Date` (or `null`). */
+export function parseAmmanDatetimeLocal(raw: string | null | undefined): Date | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const parsed = new Date(trimmed);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (!match) return null;
+  const [, yStr, moStr, dStr, hStr, miStr, sStr = "00"] = match;
+  const y = Number(yStr);
+  const mo = Number(moStr);
+  const d = Number(dStr);
+  const h = Number(hStr);
+  const mi = Number(miStr);
+  const s = Number(sStr);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59) {
+    return null;
+  }
+  const probe = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  if (
+    probe.getUTCFullYear() !== y ||
+    probe.getUTCMonth() !== mo - 1 ||
+    probe.getUTCDate() !== d ||
+    probe.getUTCHours() !== h ||
+    probe.getUTCMinutes() !== mi ||
+    probe.getUTCSeconds() !== s
+  ) {
+    return null;
+  }
+  const out = new Date(probe.getTime() - AMMAN_OFFSET_MS);
+  return Number.isNaN(out.getTime()) ? null : out;
+}
+
+/** Format a UTC ISO timestamp or epoch ms into a compact human-readable Amman timestamp (`Dec 27, 23:15`). */
+export function formatAmmanShort(value: string | number | null | undefined): string {
+  if (value == null || value === "") return "";
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return "";
+  const amman = new Date(ms + AMMAN_OFFSET_MS);
+  const m = SHORT_MONTHS[amman.getUTCMonth()];
+  const day = amman.getUTCDate();
+  const hh = String(amman.getUTCHours()).padStart(2, "0");
+  const mm = String(amman.getUTCMinutes()).padStart(2, "0");
+  return `${m} ${day}, ${hh}:${mm}`;
+}

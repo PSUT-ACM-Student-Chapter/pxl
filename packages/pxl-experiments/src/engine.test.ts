@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EXPERIMENT_CATALOG, getExperimentDefinition, type ExperimentDefinition } from "./catalog";
 import {
+  adjustVariantWeight,
   buildPresetWeights,
   defaultExperimentConfig,
   deterministicBucket,
@@ -11,6 +12,7 @@ import {
   fromPostHogVariantKey,
   normalizeExperimentConfig,
   normalizeWeights,
+  summarizeExperimentPopulation,
   toPostHogVariantKey,
   type ExperimentConfig,
   type ExperimentSubject,
@@ -66,15 +68,76 @@ test("normalizeWeights scales arbitrary positive weights to exact integer sum 10
   assert.equal(fallback.rail, 0);
 });
 
-test("buildPresetWeights supports equal, fifty_fifty, and canary_10", () => {
+test("buildPresetWeights supports equal, fifty_fifty, eighty_twenty, canary_10, and control_only", () => {
   const eq = buildPresetWeights(NAV_DEF, "equal");
   assert.deepEqual(eq, { control: 20, rail: 20, sidebar: 20, drawer: 20, hybrid: 20 });
 
   const ff = buildPresetWeights(NAV_DEF, "fifty_fifty", "hybrid");
   assert.deepEqual(ff, { control: 50, rail: 0, sidebar: 0, drawer: 0, hybrid: 50 });
 
+  const et = buildPresetWeights(NAV_DEF, "eighty_twenty", "drawer");
+  assert.deepEqual(et, { control: 80, rail: 0, sidebar: 0, drawer: 20, hybrid: 0 });
+
   const canary = buildPresetWeights(NAV_DEF, "canary_10", "sidebar");
   assert.deepEqual(canary, { control: 90, rail: 0, sidebar: 10, drawer: 0, hybrid: 0 });
+
+  const ctrl = buildPresetWeights(NAV_DEF, "control_only");
+  assert.deepEqual(ctrl, { control: 100, rail: 0, sidebar: 0, drawer: 0, hybrid: 0 });
+});
+
+test("adjustVariantWeight always sums to 100 and rebalances peers proportionally with lock support", () => {
+  const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
+
+  // 2 active variants (50/50) -> raise rail to 70, control drops to 30, zero variants stay 0.
+  const w1 = adjustVariantWeight(
+    NAV_DEF,
+    { control: 50, rail: 50, sidebar: 0, drawer: 0, hybrid: 0 },
+    "rail",
+    70,
+  );
+  assert.deepEqual(w1, { control: 30, rail: 70, sidebar: 0, drawer: 0, hybrid: 0 });
+  assert.equal(sum(w1), 100);
+
+  // Bringing a 0% variant up to 20% scales active peers proportionally (50/50 -> 40/40).
+  const w2 = adjustVariantWeight(
+    NAV_DEF,
+    { control: 50, rail: 50, sidebar: 0, drawer: 0, hybrid: 0 },
+    "sidebar",
+    20,
+  );
+  assert.deepEqual(w2, { control: 40, rail: 40, sidebar: 20, drawer: 0, hybrid: 0 });
+  assert.equal(sum(w2), 100);
+
+  // Setting a variant to 100% zeroes all unlocked peers.
+  const w3 = adjustVariantWeight(NAV_DEF, w2, "drawer", 100);
+  assert.deepEqual(w3, { control: 0, rail: 0, sidebar: 0, drawer: 100, hybrid: 0 });
+  assert.equal(sum(w3), 100);
+
+  // Lowering a 100% challenger hands freed share back to defaultVariant.
+  const w4 = adjustVariantWeight(NAV_DEF, w3, "drawer", 35);
+  assert.deepEqual(w4, { control: 65, rail: 0, sidebar: 0, drawer: 35, hybrid: 0 });
+  assert.equal(sum(w4), 100);
+
+  // Lowering 100% defaultVariant distributes freed share evenly across unlocked challengers.
+  const w5 = adjustVariantWeight(
+    NAV_DEF,
+    { control: 100, rail: 0, sidebar: 0, drawer: 0, hybrid: 0 },
+    "control",
+    60,
+  );
+  assert.deepEqual(w5, { control: 60, rail: 10, sidebar: 10, drawer: 10, hybrid: 10 });
+  assert.equal(sum(w5), 100);
+
+  // Locked peer retains its exact weight and caps target to 100 - lockedSum.
+  const w6 = adjustVariantWeight(
+    NAV_DEF,
+    { control: 40, rail: 30, sidebar: 30, drawer: 0, hybrid: 0 },
+    "rail",
+    80,
+    ["control"],
+  );
+  assert.deepEqual(w6, { control: 40, rail: 60, sidebar: 0, drawer: 0, hybrid: 0 });
+  assert.equal(sum(w6), 100);
 });
 
 test("ramping rolloutPercent from 20% to 80% never flips already-enrolled users between variants", () => {
@@ -387,4 +450,163 @@ test("effectiveTrafficSplit accounts for rollout holdout and concluded winner", 
   assert.equal(split.control, 80); // 60% holdout + 20% enrolled control
   assert.equal(split.rail, 20);
   assert.equal(split.sidebar, 0);
+});
+
+test("summarizeExperimentPopulation computes exact live, holdout, and projected per-variant counts", () => {
+  const subjects: ExperimentSubject[] = Array.from({ length: 100 }, (_, i) => ({
+    subjectId: `member-${i}`,
+    signedIn: true,
+    verified: i < 80,
+    isStaff: i < 10,
+    roles: i < 10 ? ["committee"] : [],
+    batch: 2024,
+    memberKind: "student",
+  }));
+
+  const configs: Record<string, ExperimentConfig> = {
+    arena_nav_layout: {
+      ...defaultExperimentConfig(NAV_DEF),
+      status: "running",
+      rolloutPercent: 50,
+      weights: { control: 50, rail: 50, sidebar: 0, drawer: 0, hybrid: 0 },
+      audience: { verifiedOnly: true },
+    },
+    arena_nav_top_mru: {
+      ...defaultExperimentConfig(MRU_DEF),
+      status: "draft",
+      rolloutPercent: 100,
+      weights: { off: 50, mru_3: 50 },
+      audience: {},
+    },
+  };
+
+  const summaries = summarizeExperimentPopulation(EXPERIMENT_CATALOG, configs, subjects);
+  const nav = summaries.arena_nav_layout;
+  const mru = summaries.arena_nav_top_mru;
+
+  assert.equal(nav.totalMembers, 100);
+  assert.equal(nav.eligibleCount, 80);
+  assert.equal(nav.ineligibleCount, 20);
+  assert.equal(nav.enrolledCount + nav.holdoutCount, 80);
+  assert.equal(nav.isProjected, false);
+  const navEnrolledSum = nav.variants.reduce((acc, v) => acc + v.enrolledCount, 0);
+  assert.equal(navEnrolledSum, nav.enrolledCount);
+  const navTotalSum = nav.variants.reduce((acc, v) => acc + v.totalCount, 0);
+  assert.equal(navTotalSum, nav.eligibleCount);
+
+  // Draft MRU reports 0 live enrolled, and projects counts only for members who land in non-control nav layout!
+  const railCount = nav.variants.find((v) => v.key === "rail")!.enrolledCount;
+  assert.equal(mru.isProjected, true);
+  assert.equal(mru.enrolledCount, 0);
+  assert.equal(mru.projectedEligibleCount, railCount);
+  assert.equal(mru.projectedEnrolledCount, railCount);
+  assert.equal(
+    mru.variants.reduce((acc, v) => acc + v.projectedEnrolledCount, 0),
+    railCount,
+  );
+});
+
+test("adjustVariantWeight handles locked target, all peers locked, and NaN/non-finite inputs safely", () => {
+  const sum = (w: Record<string, number>) => Object.values(w).reduce((a, b) => a + b, 0);
+  const start = { control: 40, rail: 30, sidebar: 30, drawer: 0, hybrid: 0 };
+
+  // Locked targetKey is ignored (returns normalized weights unchanged).
+  const lockedTarget = adjustVariantWeight(NAV_DEF, start, "rail", 90, ["rail"]);
+  assert.deepEqual(lockedTarget, start);
+  assert.equal(sum(lockedTarget), 100);
+
+  // All peers locked -> target weight cannot change because remaining budget equals its current share.
+  const allPeersLocked = adjustVariantWeight(NAV_DEF, start, "rail", 80, ["control", "sidebar", "drawer", "hybrid"]);
+  assert.deepEqual(allPeersLocked, start);
+  assert.equal(sum(allPeersLocked), 100);
+
+  // NaN / non-finite inputs fall back to current weight without producing NaN weights; negative clamps to 0.
+  const nanInput = adjustVariantWeight(NAV_DEF, start, "rail", Number.NaN);
+  assert.deepEqual(nanInput, start);
+  assert.equal(sum(nanInput), 100);
+  const negInput = adjustVariantWeight(NAV_DEF, start, "rail", -15);
+  assert.equal(negInput.rail, 0);
+  assert.equal(sum(negInput), 100);
+  for (const val of Object.values(negInput)) {
+    assert.ok(Number.isFinite(val) && val >= 0);
+  }
+});
+
+test("summarizeExperimentPopulation handles empty subjects and draft prerequisite parents accurately", () => {
+  const baseConfigs: Record<string, ExperimentConfig> = {
+    arena_nav_layout: {
+      ...defaultExperimentConfig(NAV_DEF),
+      status: "draft",
+      rolloutPercent: 100,
+      weights: { control: 0, rail: 100, sidebar: 0, drawer: 0, hybrid: 0 },
+    },
+    arena_nav_top_mru: {
+      ...defaultExperimentConfig(MRU_DEF),
+      status: "draft",
+      rolloutPercent: 100,
+      weights: { off: 0, mru_3: 100 },
+    },
+  };
+
+  // Empty subjects -> all counts are zero, no division errors.
+  const empty = summarizeExperimentPopulation(EXPERIMENT_CATALOG, baseConfigs, []);
+  assert.equal(empty.arena_nav_layout.totalMembers, 0);
+  assert.equal(empty.arena_nav_layout.eligibleCount, 0);
+  assert.equal(empty.arena_nav_layout.projectedEnrolledCount, 0);
+
+  // When prerequisite parent is draft (resolving to default "control" live), dependent draft MRU projects 0 eligible.
+  const subjects: ExperimentSubject[] = Array.from({ length: 20 }, (_, i) => ({
+    ...STUDENT_SUBJECT,
+    subjectId: `draft-u-${i}`,
+  }));
+  const withDraftParent = summarizeExperimentPopulation(EXPERIMENT_CATALOG, baseConfigs, subjects);
+  assert.equal(withDraftParent.arena_nav_layout.projectedEnrolledCount, 20);
+  assert.equal(withDraftParent.arena_nav_top_mru.isProjected, true);
+  assert.equal(withDraftParent.arena_nav_top_mru.projectedEligibleCount, 0);
+  assert.equal(withDraftParent.arena_nav_top_mru.projectedEnrolledCount, 0);
+
+  // Concluded experiment assigns 100% of members to winnerVariant with isProjected = false.
+  const concludedSummaries = summarizeExperimentPopulation(
+    EXPERIMENT_CATALOG,
+    {
+      arena_nav_layout: {
+        ...defaultExperimentConfig(NAV_DEF),
+        status: "concluded",
+        winnerVariant: "sidebar",
+        weights: { control: 50, rail: 50, sidebar: 0, drawer: 0, hybrid: 0 },
+      },
+      arena_nav_top_mru: {
+        ...defaultExperimentConfig(MRU_DEF),
+        status: "paused",
+        rolloutPercent: 100,
+        weights: { off: 0, mru_3: 100 },
+      },
+    },
+    subjects,
+  );
+  assert.equal(concludedSummaries.arena_nav_layout.isProjected, false);
+  assert.equal(concludedSummaries.arena_nav_layout.enrolledCount, 20);
+  assert.equal(
+    concludedSummaries.arena_nav_layout.variants.find((v) => v.key === "sidebar")?.enrolledCount,
+    20,
+  );
+  // Paused dependent experiment reports 0 live enrolled, but projects all 20 members since parent concluded on non-control.
+  assert.equal(concludedSummaries.arena_nav_top_mru.isProjected, true);
+  assert.equal(concludedSummaries.arena_nav_top_mru.enrolledCount, 0);
+  assert.equal(concludedSummaries.arena_nav_top_mru.projectedEnrolledCount, 20);
+
+  // PostHog-delegated experiment flags posthogDelegated = true.
+  const phSummaries = summarizeExperimentPopulation(
+    EXPERIMENT_CATALOG,
+    {
+      arena_nav_layout: {
+        ...defaultExperimentConfig(NAV_DEF),
+        status: "running",
+        controlSource: "posthog",
+        weights: { control: 50, rail: 50, sidebar: 0, drawer: 0, hybrid: 0 },
+      },
+    },
+    subjects,
+  );
+  assert.equal(phSummaries.arena_nav_layout.posthogDelegated, true);
 });

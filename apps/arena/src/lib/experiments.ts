@@ -1,5 +1,5 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import {
   EXPERIMENT_CATALOG,
@@ -8,10 +8,13 @@ import {
   experimentsForApp,
   getExperimentDefinition,
   normalizeExperimentConfig,
+  summarizeExperimentPopulation,
   type EvaluatedExperiments,
   type ExperimentApp,
   type ExperimentConfig,
   type ExperimentConfigMap,
+  type ExperimentPopulationSummary,
+  type ExperimentSubject,
 } from "@pxl/experiments";
 import {
   EXP_OVERRIDE_COOKIE,
@@ -22,7 +25,8 @@ import {
   signExperimentsSnapshot,
   type ExperimentsSnapshotPayload,
 } from "@pxl/experiments/server";
-import { db, kv, users } from "@/db";
+import { type PolicySnapshot } from "@pxl/policy";
+import { db, kv, userRoles, users } from "@/db";
 import {
   buildExperimentSubject,
   canUseExperimentOverrides,
@@ -71,12 +75,27 @@ type PublicSnapshotCacheEntry = {
   token: string | null;
 };
 
+type PopulationCacheEntry = {
+  cacheKey: string;
+  loadedAt: number;
+  data: Record<string, ExperimentPopulationSummary>;
+};
+
+const POPULATION_CACHE_TTL_MS = 30_000;
+const NAV_MENU_CACHE_TTL_MS = 120_000;
+
 const globalForExperiments = globalThis as unknown as {
   pxlExperimentsCache?: ExperimentsCacheEntry;
   pxlExperimentsInflight?: { epoch: number; promise: Promise<ExperimentsCacheEntry> };
   pxlExperimentsEpoch?: number;
   pxlExperimentsLastErrorAt?: number;
   pxlExperimentsSnapshotCache?: Map<ExperimentApp, PublicSnapshotCacheEntry>;
+  pxlExperimentsPopulationCache?: PopulationCacheEntry;
+  pxlExperimentsPopulationInflight?: {
+    cacheKey: string;
+    promise: Promise<Record<string, ExperimentPopulationSummary>>;
+  };
+  pxlNavMenuSummaryCache?: { loadedAt: number; data: NavMenuUsageSummary };
 };
 
 function currentEpoch(): number {
@@ -94,6 +113,8 @@ export function invalidateExperimentsCache(): void {
   globalForExperiments.pxlExperimentsCache = undefined;
   globalForExperiments.pxlExperimentsInflight = undefined;
   globalForExperiments.pxlExperimentsSnapshotCache?.clear();
+  globalForExperiments.pxlExperimentsPopulationCache = undefined;
+  globalForExperiments.pxlExperimentsPopulationInflight = undefined;
 }
 
 function buildNormalizedMap(raw: Record<string, unknown> | null): ExperimentConfigMap {
@@ -246,6 +267,7 @@ export async function saveExperimentConfig(
       epoch,
     };
     globalForExperiments.pxlExperimentsSnapshotCache?.clear();
+    globalForExperiments.pxlExperimentsPopulationCache = undefined;
   }
   return { config: result.config, version: result.version };
 }
@@ -377,6 +399,12 @@ export type NavMenuUsageSummary = {
  * which menu tabs members usually keep open and which static Arena pages they pin most.
  */
 export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
+  const now = Date.now();
+  const cached = globalForExperiments.pxlNavMenuSummaryCache;
+  if (cached && now - cached.loadedAt < NAV_MENU_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
   const rows = await db.execute<{
     total_prefs_users: number;
     total_open_group_users: number;
@@ -483,11 +511,130 @@ export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
       count: Number(r.cnt) || 0,
     }));
 
-  return {
+  const data: NavMenuUsageSummary = {
     totalMembersWithPrefs: totalPrefs,
     totalMembersWithOpenGroups: totalOpen,
     collapsedCount: row?.collapsed_users ?? 0,
     groups,
     topFavorites,
   };
+  globalForExperiments.pxlNavMenuSummaryCache = { loadedAt: now, data };
+  return data;
+}
+
+/**
+ * Compute exact real-member population counts (total, eligible, enrolled, holdout, and per-variant)
+ * across all non-banned, non-test Arena accounts. Cached per `(experimentsVersion, policyVersion)`
+ * for 30s and omits PII (`users.email`) by computing bootstrap-admin status in SQL.
+ */
+export async function getExperimentPopulationSummaries(
+  configs: ExperimentConfigMap,
+  policySnapshot: PolicySnapshot,
+  versions?: { experimentsVersion: number; policyVersion: number },
+): Promise<Record<string, ExperimentPopulationSummary>> {
+  const now = Date.now();
+  const cacheKey = versions ? `${versions.experimentsVersion}:${versions.policyVersion}` : null;
+  const cached = globalForExperiments.pxlExperimentsPopulationCache;
+  if (cacheKey && cached && cached.cacheKey === cacheKey && now - cached.loadedAt < POPULATION_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  if (cacheKey && globalForExperiments.pxlExperimentsPopulationInflight?.cacheKey === cacheKey) {
+    return globalForExperiments.pxlExperimentsPopulationInflight.promise;
+  }
+
+  const compute = async (): Promise<Record<string, ExperimentPopulationSummary>> => {
+    const bootstrapAdmins = (process.env.ADMIN_EMAILS ?? "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+
+    const isBootstrapSql =
+      bootstrapAdmins.length > 0
+        ? sql<boolean>`(lower(trim(${users.email})) in (${sql.join(
+            bootstrapAdmins.map((e) => sql`${e}`),
+            sql`, `,
+          )}))`
+        : sql<boolean>`false`;
+
+    const activeUserCond = and(eq(users.banned, false), isNull(users.testExpiresAt));
+
+    const [memberRows, roleRows] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          hasHandle: sql<boolean>`(${users.cfHandle} is not null)`,
+          kind: users.kind,
+          batch: users.batch,
+          isAdmin: users.isAdmin,
+          isDeveloper: users.isDeveloper,
+          isCommittee: users.isCommittee,
+          isBootstrapAdmin: isBootstrapSql,
+        })
+        .from(users)
+        .where(activeUserCond),
+      db
+        .select({ userId: userRoles.userId, roleSlug: userRoles.roleSlug })
+        .from(userRoles)
+        .innerJoin(users, eq(userRoles.userId, users.id))
+        .where(activeUserCond),
+    ]);
+
+    const rolesByUser = new Map<string, string[]>();
+    for (const r of roleRows) {
+      const list = rolesByUser.get(r.userId);
+      if (list) list.push(r.roleSlug);
+      else rolesByUser.set(r.userId, [r.roleSlug]);
+    }
+
+    const staffRoleSlugs = new Set(
+      policySnapshot.roles
+        .filter(
+          (r) =>
+            r.isSuper ||
+            r.capabilities.includes("*") ||
+            r.capabilities.includes("policy.manage"),
+        )
+        .map((r) => r.slug),
+    );
+
+    const subjects: ExperimentSubject[] = memberRows.map((m) => {
+      const slugSet = new Set(rolesByUser.get(m.id) ?? []);
+      if (m.isAdmin) slugSet.add("admin");
+      if (m.isDeveloper) slugSet.add("developer");
+      if (m.isCommittee) slugSet.add("committee");
+      const roleSlugs = [...slugSet];
+      const isStaff = Boolean(
+        m.isAdmin ||
+          m.isDeveloper ||
+          m.isCommittee ||
+          m.isBootstrapAdmin ||
+          roleSlugs.some((slug) => staffRoleSlugs.has(slug)),
+      );
+      return {
+        subjectId: m.id,
+        signedIn: true,
+        verified: Boolean(m.hasHandle),
+        isStaff,
+        roles: roleSlugs,
+        batch: m.batch ?? null,
+        memberKind: m.kind ?? null,
+      };
+    });
+
+    const data = summarizeExperimentPopulation(EXPERIMENT_CATALOG, configs, subjects);
+    if (cacheKey) {
+      globalForExperiments.pxlExperimentsPopulationCache = { cacheKey, loadedAt: Date.now(), data };
+    }
+    return data;
+  };
+
+  if (!cacheKey) return compute();
+
+  const promise = compute().finally(() => {
+    if (globalForExperiments.pxlExperimentsPopulationInflight?.promise === promise) {
+      globalForExperiments.pxlExperimentsPopulationInflight = undefined;
+    }
+  });
+  globalForExperiments.pxlExperimentsPopulationInflight = { cacheKey, promise };
+  return promise;
 }

@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   evaluatePolicy,
+  explainCapabilityReason,
+  explainFeatureReason,
+  formatAmmanShort,
   isFeatureMode,
   isPxlApp,
+  isoToAmmanDatetimeLocal,
   normalizeAudienceRule,
+  parseAmmanDatetimeLocal,
   type FeatureDefinition,
   type PolicySnapshot,
 } from "./engine";
@@ -211,4 +216,31 @@ test("evaluatePolicy guards prototype-chain keys and matches memberKinds and bat
   const protoEval = evaluatePolicy<string, string>({ roles: [], features: {} }, [], { signedIn: true, roles: [], featureOverrides: {} });
   assert.equal(protoEval.feature("toString").access, "full");
   assert.equal(protoEval.feature("constructor").reason, "mode:enabled");
+});
+
+test("explainFeatureReason and explainCapabilityReason cover all shared reason branches", () => {
+  const roleNames = new Map([["icpc-director", "ICPC Director"]]);
+  const kindLabels = new Map([["trainer", "Trainer"]]);
+
+  assert.equal(explainFeatureReason("user_override:allow_read_only", roleNames), "Allowed by exception (read-only)");
+  assert.equal(explainFeatureReason("schedule:before_start", roleNames), "Scheduled to open later");
+  assert.equal(explainFeatureReason("schedule:after_end", roleNames), "Schedule window ended");
+  assert.equal(explainFeatureReason("audience:batch:2024", roleNames), "Matched batch 2024");
+  assert.equal(explainFeatureReason("audience:kind:trainer", roleNames, kindLabels), "Matched type: Trainer");
+  assert.equal(explainFeatureReason("audience:role:icpc-director", roleNames), "Matched role: ICPC Director");
+  assert.equal(explainFeatureReason("targeted:empty_audience", roleNames), "Targeted with no audience selected");
+
+  assert.equal(explainCapabilityReason("bootstrap_admin", roleNames), "Bootstrap admin");
+  assert.equal(explainCapabilityReason("semester_head", roleNames), "Current head of training");
+  assert.equal(explainCapabilityReason("role:icpc-director:super", roleNames), "Full access (ICPC Director)");
+  assert.equal(explainCapabilityReason("role:icpc-director", roleNames), "Via ICPC Director");
+  assert.equal(explainCapabilityReason("missing_capability", roleNames), "Not granted by assigned roles");
+});
+
+test("Amman datetime helpers validate calendar bounds and convert across year boundaries", () => {
+  assert.equal(isoToAmmanDatetimeLocal("2026-12-31T22:30:00.000Z"), "2027-01-01T01:30");
+  assert.equal(parseAmmanDatetimeLocal("2027-01-01T01:30")?.toISOString(), "2026-12-31T22:30:00.000Z");
+  assert.equal(parseAmmanDatetimeLocal("2026-02-31T25:99"), null);
+  assert.equal(parseAmmanDatetimeLocal("2026-02-29T12:00"), null);
+  assert.equal(formatAmmanShort("2026-12-31T22:30:00.000Z"), "Jan 1, 01:30");
 });

@@ -117,7 +117,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
 
           {section === "policy" ? (
             tab === "experiments" ? (
-              <ExperimentsSection appParam={str(sp.app)} />
+              <ExperimentsSection appParam={str(sp.app)} editParam={str(sp.edit)} />
             ) : tab === "roles" ? (
               <RolesSection />
             ) : tab === "inspector" ? (
@@ -129,7 +129,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
                 appFilter={str(sp.app)}
               />
             ) : (
-              <FeaturesSection appParam={str(sp.app)} />
+              <FeaturesSection appParam={str(sp.app)} editParam={str(sp.edit)} />
             )
           ) : section === "people" ? (
             tab === "access" ? (

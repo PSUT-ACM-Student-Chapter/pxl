@@ -23,6 +23,7 @@ export {
 
 export {
   BUCKET_SCALE,
+  adjustVariantWeight,
   buildPresetWeights,
   defaultExperimentConfig,
   deterministicBucket,
@@ -36,6 +37,7 @@ export {
   normalizePrerequisite,
   normalizeWeights,
   sanitizePostHogUrl,
+  summarizeExperimentPopulation,
   toPostHogVariantKey,
   type EvaluatedExperiments,
   type EvaluateExperimentOptions,
@@ -45,6 +47,8 @@ export {
   type ExperimentDecisionReason,
   type ExperimentDecisionSource,
   type ExperimentExposure,
+  type ExperimentPopulationSummary,
   type ExperimentSubject,
+  type ExperimentVariantPopulation,
   type WeightPreset,
 } from "./engine";

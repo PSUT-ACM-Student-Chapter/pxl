@@ -95,7 +95,12 @@ export type EvaluatedExperiments = {
   hasOverrides: boolean;
 };
 
-export type WeightPreset = "equal" | "fifty_fifty" | "canary_10";
+export type WeightPreset =
+  | "equal"
+  | "fifty_fifty"
+  | "eighty_twenty"
+  | "canary_10"
+  | "control_only";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -255,6 +260,13 @@ export function buildPresetWeights(
       ? challengerKey
       : def.variants.find((v) => v.key !== def.defaultVariant)?.key) ?? def.defaultVariant;
 
+  if (preset === "control_only") {
+    for (const v of def.variants) {
+      out[v.key] = v.key === def.defaultVariant ? 100 : 0;
+    }
+    return out;
+  }
+
   if (preset === "equal") {
     const n = def.variants.length;
     const base = Math.floor(100 / n);
@@ -266,11 +278,89 @@ export function buildPresetWeights(
     return out;
   }
 
-  const challengerShare = preset === "canary_10" ? 10 : 50;
+  const challengerShare = preset === "canary_10" ? 10 : preset === "eighty_twenty" ? 20 : 50;
   for (const v of def.variants) {
     if (v.key === def.defaultVariant) out[v.key] = 100 - challengerShare;
     else if (v.key === firstChallenger) out[v.key] = challengerShare;
     else out[v.key] = 0;
+  }
+  return out;
+}
+
+/**
+ * Set a single variant's weight and automatically rebalance the remaining unlocked variants
+ * so the integer percentages across all variants ALWAYS sum to 100.
+ *
+ * - Locked variants (other than `targetKey`) keep their exact percentage.
+ * - Unlocked variants with existing non-zero weight scale proportionally via largest-remainder.
+ * - If all unlocked peers are 0%, freed weight goes back to `defaultVariant` (when unlocked and not target)
+ *   or distributes evenly across unlocked peers.
+ */
+export function adjustVariantWeight(
+  def: ExperimentDefinition,
+  currentWeights: Readonly<Record<string, number>>,
+  targetKey: string,
+  nextRawValue: number,
+  lockedKeys: readonly string[] = [],
+): Record<string, number> {
+  const base = normalizeWeights(def, currentWeights);
+  if (!isVariantOfExperiment(def, targetKey)) return base;
+  if (lockedKeys.includes(targetKey)) return base;
+
+  const locked = new Set(
+    lockedKeys.filter((k) => k !== targetKey && isVariantOfExperiment(def, k)),
+  );
+  const lockedSum = [...locked].reduce((acc, k) => acc + (base[k] ?? 0), 0);
+  const unlockedPeers = def.variants.filter((v) => v.key !== targetKey && !locked.has(v.key));
+
+  const out: Record<string, number> = {};
+  for (const k of locked) out[k] = base[k] ?? 0;
+
+  if (unlockedPeers.length === 0) {
+    out[targetKey] = Math.max(0, 100 - lockedSum);
+    return out;
+  }
+
+  const maxAllowed = Math.max(0, 100 - lockedSum);
+  const nextTarget = clampInt(nextRawValue, 0, maxAllowed, base[targetKey] ?? 0);
+  out[targetKey] = nextTarget;
+
+  const remaining = maxAllowed - nextTarget;
+  if (remaining === 0) {
+    for (const v of unlockedPeers) out[v.key] = 0;
+    return out;
+  }
+
+  const peerSum = unlockedPeers.reduce((acc, v) => acc + (base[v.key] ?? 0), 0);
+  if (peerSum > 0) {
+    const scaled = unlockedPeers.map((v) => {
+      const exact = ((base[v.key] ?? 0) * remaining) / peerSum;
+      const floor = Math.floor(exact);
+      return { key: v.key, floor, frac: exact - floor };
+    });
+    const rem = remaining - scaled.reduce((acc, s) => acc + s.floor, 0);
+    const byFrac = [...scaled].sort((a, b) => b.frac - a.frac);
+    for (let i = 0; i < rem; i++) {
+      byFrac[i % byFrac.length].floor += 1;
+    }
+    for (const s of scaled) out[s.key] = s.floor;
+    return out;
+  }
+
+  // All unlocked peers are currently 0%: return freed share to defaultVariant if available, else split evenly.
+  const defaultIsPeer = unlockedPeers.some((v) => v.key === def.defaultVariant);
+  if (defaultIsPeer) {
+    for (const v of unlockedPeers) {
+      out[v.key] = v.key === def.defaultVariant ? remaining : 0;
+    }
+    return out;
+  }
+
+  const even = Math.floor(remaining / unlockedPeers.length);
+  let rem = remaining - even * unlockedPeers.length;
+  for (const v of unlockedPeers) {
+    out[v.key] = even + (rem > 0 ? 1 : 0);
+    if (rem > 0) rem--;
   }
   return out;
 }
@@ -604,4 +694,161 @@ export function evaluateAllExperiments(
     exposures,
     hasOverrides,
   };
+}
+
+export type ExperimentVariantPopulation = {
+  key: string;
+  label: string;
+  /** Enrolled members currently assigned to this variant (0 while draft/paused; equals totalMembers for winner when concluded). */
+  enrolledCount: number;
+  /** Eligible members seeing this variant (includes holdout on defaultVariant). */
+  totalCount: number;
+  /** Projected enrolled count if this experiment were running right now. */
+  projectedEnrolledCount: number;
+  /** Projected total eligible members seeing this variant if running right now. */
+  projectedTotalCount: number;
+};
+
+export type ExperimentPopulationSummary = {
+  key: string;
+  status: ExperimentStatus;
+  totalMembers: number;
+  eligibleCount: number;
+  enrolledCount: number;
+  holdoutCount: number;
+  ineligibleCount: number;
+  projectedEligibleCount: number;
+  projectedEnrolledCount: number;
+  projectedHoldoutCount: number;
+  isProjected: boolean;
+  posthogDelegated: boolean;
+  variants: ExperimentVariantPopulation[];
+};
+
+/**
+ * Evaluate exact real-member population counts (enrolled, holdout, ineligible, and per-variant)
+ * across a set of canonical member subjects. For `draft` and `paused` experiments, also computes
+ * exact projected counts if started with current rollout, weights, and targeting.
+ */
+export function summarizeExperimentPopulation(
+  catalog: readonly ExperimentDefinition[],
+  configs: Readonly<Record<string, ExperimentConfig | undefined>>,
+  subjects: readonly ExperimentSubject[],
+): Record<string, ExperimentPopulationSummary> {
+  const normalizedConfigs: Record<string, ExperimentConfig> = {};
+  const projectedDefs: Array<{ def: ExperimentDefinition; cfg: ExperimentConfig }> = [];
+
+  for (const def of catalog) {
+    const cfg = normalizeExperimentConfig(def, configs[def.key]);
+    normalizedConfigs[def.key] = cfg;
+    if (cfg.status === "draft" || cfg.status === "paused") {
+      projectedDefs.push({ def, cfg: { ...cfg, status: "running" } });
+    }
+  }
+
+  const out: Record<string, ExperimentPopulationSummary> = {};
+  const variantMaps = new Map<string, Map<string, ExperimentVariantPopulation>>();
+
+  for (const def of catalog) {
+    const cfg = normalizedConfigs[def.key];
+    const isProjected = cfg.status === "draft" || cfg.status === "paused";
+    const variants: ExperimentVariantPopulation[] = def.variants.map((v) => ({
+      key: v.key,
+      label: v.label,
+      enrolledCount: 0,
+      totalCount: 0,
+      projectedEnrolledCount: 0,
+      projectedTotalCount: 0,
+    }));
+    variantMaps.set(def.key, new Map(variants.map((v) => [v.key, v])));
+    out[def.key] = {
+      key: def.key,
+      status: cfg.status,
+      totalMembers: subjects.length,
+      eligibleCount: 0,
+      enrolledCount: 0,
+      holdoutCount: 0,
+      ineligibleCount: 0,
+      projectedEligibleCount: 0,
+      projectedEnrolledCount: 0,
+      projectedHoldoutCount: 0,
+      isProjected,
+      posthogDelegated: cfg.controlSource === "posthog",
+      variants,
+    };
+  }
+
+  for (const subject of subjects) {
+    const actual = evaluateAllExperiments(catalog, normalizedConfigs, subject);
+
+    for (const def of catalog) {
+      const summary = out[def.key];
+      const vMap = variantMaps.get(def.key)!;
+      const d = actual.decisions[def.key];
+      if (!d) continue;
+
+      if (d.status === "concluded" || d.enrolled) {
+        summary.eligibleCount++;
+        summary.enrolledCount++;
+        const slot = vMap.get(d.variant);
+        if (slot) {
+          slot.enrolledCount++;
+          slot.totalCount++;
+          if (!summary.isProjected) {
+            slot.projectedEnrolledCount++;
+            slot.projectedTotalCount++;
+          }
+        }
+        if (!summary.isProjected) {
+          summary.projectedEligibleCount++;
+          summary.projectedEnrolledCount++;
+        }
+      } else if (d.reason === "outside_rollout") {
+        summary.eligibleCount++;
+        summary.holdoutCount++;
+        const slot = vMap.get(d.variant);
+        if (slot) {
+          slot.totalCount++;
+          if (!summary.isProjected) slot.projectedTotalCount++;
+        }
+        if (!summary.isProjected) {
+          summary.projectedEligibleCount++;
+          summary.projectedHoldoutCount++;
+        }
+      } else if (d.status === "running") {
+        summary.ineligibleCount++;
+      }
+    }
+
+    // Project each draft/paused experiment individually against actual resolved decisions
+    // so dependent drafts don't inflate numbers when their prerequisite is not yet running.
+    for (const { def, cfg } of projectedDefs) {
+      const summary = out[def.key];
+      const vMap = variantMaps.get(def.key)!;
+      const p = evaluateExperiment(def, cfg, subject, { resolved: actual.decisions });
+      if (p.enrolled) {
+        summary.projectedEligibleCount++;
+        summary.projectedEnrolledCount++;
+        const slot = vMap.get(p.variant);
+        if (slot) {
+          slot.projectedEnrolledCount++;
+          slot.projectedTotalCount++;
+        }
+      } else if (p.reason === "outside_rollout") {
+        summary.projectedEligibleCount++;
+        summary.projectedHoldoutCount++;
+        const slot = vMap.get(p.variant);
+        if (slot) slot.projectedTotalCount++;
+      }
+    }
+  }
+
+  for (const def of catalog) {
+    const summary = out[def.key];
+    if (summary.isProjected) {
+      summary.ineligibleCount = Math.max(0, summary.totalMembers - summary.projectedEligibleCount);
+    }
+  }
+
+  return out;
 }

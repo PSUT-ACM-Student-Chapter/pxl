@@ -103,7 +103,7 @@ export const ARENA_ROLE_COLOR_CHOICES = [
   { value: "bg-signal text-white", label: "Signal Red" },
   { value: "bg-amber text-console", label: "Amber" },
   { value: "bg-phosphor text-console", label: "Phosphor" },
-  { value: "bg-sky text-console", label: "Sky" },
+  { value: "bg-sky text-title", label: "Sky" },
   { value: "bg-panel text-ink", label: "Panel" },
 ] as const;
 
@@ -159,7 +159,7 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
     slug: "moderator",
     name: "Moderator",
     description: "Moderates members, Daily Gud/duels/Mini Divs, and feedback reports without full system access.",
-    color: "bg-sky text-console",
+    color: "bg-sky text-title",
     isSystem: false,
     isSuper: false,
     capabilities: ["admin.overview", "admin.members", "admin.feedback", "club.games"],
