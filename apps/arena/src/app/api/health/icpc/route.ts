@@ -13,6 +13,7 @@ import {
   type NormalizedJudgehost,
   type ProcessResources,
 } from "@/lib/icpc-health";
+import { getIcpcCacheTelemetry } from "@/lib/icpc-runtime-cache";
 
 export const dynamic = "force-dynamic";
 
@@ -154,6 +155,7 @@ async function runHealthProbe(): Promise<IcpcHealthReport> {
       (r) => r.judgeBackend === "domjudge" && Boolean(r.domjudgeContestId),
     ).length,
     resources: sampleProcessResources(),
+    caches: getIcpcCacheTelemetry(),
   });
 
   cachedReport = { report, expiresAt: Date.now() + CACHE_TTL_MS };

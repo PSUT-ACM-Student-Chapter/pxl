@@ -1,6 +1,6 @@
 import type { IcpcContestState, IcpcProblemVerdict, IcpcSubmissionInfo } from "@pxl/ide-protocol/icpc";
-import { eq } from "drizzle-orm";
-import { db, icpcTeams } from "@/db";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
 import {
   getIcpcContestBySlug,
   getIcpcContestProblemsCached,
@@ -19,6 +19,7 @@ import {
   type ProblemBalloonStatus,
   type ProblemSolveStats,
 } from "@/lib/icpc-hub-problems";
+import { IcpcLastSeenBatcher } from "@/lib/icpc-last-seen-batcher";
 import {
   isNativeBackedContest,
   loadNativeTeamSubmissionsForState,
@@ -35,28 +36,29 @@ import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
-// In-memory throttle (anchored on globalThis): update icpc_teams.last_seen_at at most once per 60s per team.
-const LAST_SEEN_TOUCH_MS = 60_000;
+// Process-wide batched flusher anchored on globalThis: coalesce team activity at most
+// once per 60s per team and flush all dirty teams in one deterministic sorted SQL UPDATE every 30s.
 const globalForLastSeen = globalThis as typeof globalThis & {
-  __pxlIcpcLastSeenTouchByTeam?: Map<string, number>;
+  __pxlIcpcLastSeenBatcher?: IcpcLastSeenBatcher;
 };
-const lastSeenTouchByTeam = (globalForLastSeen.__pxlIcpcLastSeenTouchByTeam ??= new Map<string, number>());
+const lastSeenBatcher = (globalForLastSeen.__pxlIcpcLastSeenBatcher ??= new IcpcLastSeenBatcher({
+  onFlush: async (batch) => {
+    const payload = JSON.stringify(batch);
+    await db.execute(sql`
+      UPDATE icpc_teams AS t
+      SET last_seen_at = GREATEST(COALESCE(t.last_seen_at, v.ts::timestamptz), v.ts::timestamptz)
+      FROM jsonb_to_recordset(${payload}::jsonb) AS v(id uuid, ts text)
+      WHERE t.id = v.id
+        AND (t.last_seen_at IS NULL OR t.last_seen_at < v.ts::timestamptz)
+    `);
+  },
+  onError: (err) => {
+    console.warn("[icpc/state] batched last_seen_at flush failed:", err instanceof Error ? err.message : String(err));
+  },
+}));
 
 function touchTeamLastSeen(teamId: string, nowMs: number) {
-  const prev = lastSeenTouchByTeam.get(teamId) ?? 0;
-  if (nowMs - prev < LAST_SEEN_TOUCH_MS) return;
-  lastSeenTouchByTeam.delete(teamId);
-  lastSeenTouchByTeam.set(teamId, nowMs);
-  while (lastSeenTouchByTeam.size > 2_000) {
-    const oldest = lastSeenTouchByTeam.keys().next().value;
-    if (oldest === undefined) break;
-    lastSeenTouchByTeam.delete(oldest);
-  }
-  void db
-    .update(icpcTeams)
-    .set({ lastSeenAt: new Date(nowMs) })
-    .where(eq(icpcTeams.id, teamId))
-    .catch(() => {});
+  lastSeenBatcher.touch(teamId, nowMs);
 }
 
 export function OPTIONS(request: Request) {

@@ -11,7 +11,7 @@ import {
   type IcpcBalloonEventType,
 } from "./icpc-balloon-events";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
-import { getEffectiveContestState } from "./icpc-control-plane";
+import { getEffectiveContestState, invalidateContestBalloonsByTeamCache } from "./icpc-control-plane";
 import { computeBalloonAward, resolveProblemJudgingMode, summarizeContestJudgingModes } from "./icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
@@ -58,7 +58,7 @@ export function invalidateBalloonQueueCache(
   if (!opts?.skipLiveCache) {
     getGlobalTtlCache("icpc:balloons-live", 100).deletePrefix(prefix);
   }
-  getGlobalTtlCache("icpc:contest-balloons-by-team", 100).deletePrefix(prefix);
+  invalidateContestBalloonsByTeamCache(contestId);
   if (opts?.resetSyncFingerprint) {
     lastAcSyncFingerprint.delete(contestId);
   }

@@ -4,7 +4,7 @@ import { db, icpcTeamMembers, icpcTeams } from "@/db";
 import { currentUser, type User } from "./auth";
 import { getCurrentIcpcTeamSession, hasAnyIcpcPermission, verifyTeamSessionToken } from "./icpc";
 import { getActiveIcpcJudgeSeat } from "./icpc-judge-invite";
-import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { getGlobalTtlCache, getIcpcConfigGen } from "./icpc-runtime-cache";
 import { extractBearerToken, verifyIdeToken } from "./ide-contest";
 
 export type IcpcApiActor = {
@@ -53,7 +53,7 @@ async function loadTeamActor(
   teamId: string,
   authSource: "bearer" | "cookie",
 ): Promise<IcpcApiActor | null> {
-  const key = `${contestId}:${teamId}:g${getIcpcCacheGen()}`;
+  const key = `${contestId}:${teamId}:c${getIcpcConfigGen()}`;
   const team = await teamActorCache.getOrLoad(key, ACTOR_CACHE_TTL_MS, async () => {
     const [row] = await db
       .select({
@@ -88,7 +88,7 @@ async function resolveUserActor(
   contestId: string,
   authSource: "bearer" | "cookie",
 ): Promise<IcpcApiActor | null> {
-  const key = `${contestId}:${user.id}:g${getIcpcCacheGen()}`;
+  const key = `${contestId}:${user.id}:c${getIcpcConfigGen()}`;
   const resolved = await userActorCache.getOrLoad(key, ACTOR_CACHE_TTL_MS, async () => {
     const [isStaff, memberships] = await Promise.all([
       hasAnyIcpcPermission(user, ["icpc.manage", "icpc.problems.edit", "icpc.judge"], contestId),
