@@ -184,6 +184,7 @@ export function LabCanvas({
   onToggleFullscreen,
   hideHintBar = false,
   shiftReadoutRight = false,
+  onInteractingChange,
 }: {
   lab: LabBlueprint;
   editable: boolean;
@@ -213,6 +214,7 @@ export function LabCanvas({
   onToggleFullscreen?: () => void;
   hideHintBar?: boolean;
   shiftReadoutRight?: boolean;
+  onInteractingChange?: (interacting: boolean) => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasW = lab.canvasWidth ?? 1200;
@@ -232,6 +234,16 @@ export function LabCanvas({
   const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [inlineEditValue, setInlineEditValue] = useState("");
+  const isCanvasBusy = Boolean(dragMove || resizeState || rotateState || drawBox || inlineEditId);
+
+  useEffect(() => {
+    onInteractingChange?.(isCanvasBusy);
+  }, [isCanvasBusy, onInteractingChange]);
+
+  useEffect(() => {
+    return () => onInteractingChange?.(false);
+  }, [onInteractingChange]);
+
   const activeTouchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{
     dist: number;

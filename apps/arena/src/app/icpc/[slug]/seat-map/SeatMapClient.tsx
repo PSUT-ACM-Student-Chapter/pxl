@@ -49,6 +49,7 @@ import {
   ROOM_SIZE_PRESETS,
   SEAT_SIZE_PRESETS,
   summarizeLabBlueprint,
+  validateLabBlueprints,
   type BatchCanvasItemPatch,
   type BlueprintSeat,
   type CanvasAlignAxis,
@@ -63,6 +64,22 @@ import {
   type SeatNumberingScheme,
   type SeatRotation,
 } from "@/lib/icpc-seat-map";
+import {
+  computeServerDraftFingerprint,
+  formatRelativeDraftAge,
+  hasLabOrSeatNameChanges,
+  isTextInputFocused,
+  LOCAL_DRAFT_DEBOUNCE_MS,
+  packSeatMapDraft,
+  parseAutosavePref,
+  SEAT_MAP_AUTOSAVE_PREF_KEY,
+  seatMapDraftStorageKey,
+  serializeAutosavePref,
+  SERVER_AUTOSAVE_DEBOUNCE_MS,
+  unpackSeatMapDraft,
+  type RestoredSeatMapDraft,
+  type SeatMapAutosaveStatus,
+} from "@/lib/seat-map-autosave";
 import {
   DEFAULT_TOOL_DOCK_PREFS,
   parseToolDockPrefs,
@@ -203,16 +220,6 @@ export function SeatMapClient({
     return initialBlueprints[0]?.id ?? "";
   });
 
-  // Warn before closing/reloading browser tab with unsaved layout changes
-  useEffect(() => {
-    if (!dirty) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [dirty]);
   const [mode, setMode] = useState<"live" | "edit">(
     isTemplateMode ? "edit" : "live",
   );
@@ -259,6 +266,45 @@ export function SeatMapClient({
   const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
+  // Hybrid autosave & local draft recovery state
+  const templateModeId = templateMode?.id ?? null;
+  const draftStorageKey = useMemo(
+    () =>
+      seatMapDraftStorageKey(
+        templateModeId ? { kind: "template", id: templateModeId } : { kind: "contest", slug: contest.slug },
+      ),
+    [templateModeId, contest.slug],
+  );
+  const [autosaveEnabled, setAutosaveEnabled] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [autosaveStatus, setAutosaveStatus] = useState<SeatMapAutosaveStatus>("idle");
+  const [autosaveDetail, setAutosaveDetail] = useState<string | null>(null);
+  const [localDraftSaved, setLocalDraftSaved] = useState(false);
+  const [recoverableDraft, setRecoverableDraft] = useState<RestoredSeatMapDraft | null>(null);
+  const [awaitingManualPublish, setAwaitingManualPublish] = useState(false);
+  const [draftNowMs, setDraftNowMs] = useState<number>(initialServerNowMs);
+  const [canvasInteracting, setCanvasInteracting] = useState(false);
+  const [focusBlurTick, setFocusBlurTick] = useState(0);
+  const [autosaveRetrySeq, setAutosaveRetrySeq] = useState(0);
+  const [manualSaveSeq, setManualSaveSeq] = useState(0);
+  const lastHandledManualSaveSeqRef = useRef(0);
+  const savedBaseFingerprintRef = useRef<string | null>(null);
+  const autosavePrefHydratedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const queuedManualSaveRef = useRef(false);
+  const savedTemplateMetaRef = useRef<{ templateName: string; templateDescription: string }>({
+    templateName: templateMode?.name ?? "",
+    templateDescription: templateMode?.description ?? "",
+  });
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   // Full-Screen Studio Mode & persisted moveable tool dock preferences
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dockPrefs, setDockPrefs] = useState<ToolDockPrefs>(DEFAULT_TOOL_DOCK_PREFS);
@@ -271,10 +317,13 @@ export function SeatMapClient({
       try {
         const stored = window.localStorage.getItem(SEAT_MAP_DOCK_STORAGE_KEY);
         if (stored) setDockPrefs(parseToolDockPrefs(stored));
+        const storedAutosave = window.localStorage.getItem(SEAT_MAP_AUTOSAVE_PREF_KEY);
+        if (storedAutosave !== null) setAutosaveEnabled(parseAutosavePref(storedAutosave));
       } catch {
         // Ignore storage restrictions
       } finally {
         dockPrefsHydratedRef.current = true;
+        autosavePrefHydratedRef.current = true;
       }
     }, 0);
     return () => clearTimeout(id);
@@ -288,6 +337,15 @@ export function SeatMapClient({
       // Ignore storage restrictions
     }
   }, [dockPrefs]);
+
+  useEffect(() => {
+    if (!autosavePrefHydratedRef.current) return;
+    try {
+      window.localStorage.setItem(SEAT_MAP_AUTOSAVE_PREF_KEY, serializeAutosavePref(autosaveEnabled));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [autosaveEnabled]);
 
   const toggleFullscreen = useCallback(() => {
     setIsFullscreen((v) => !v);
@@ -395,13 +453,21 @@ export function SeatMapClient({
     };
   }, [fetchLive, isTemplateMode, isParticipantView]);
 
+  const onUserMutatedLayout = useCallback(() => {
+    setRecoverableDraft(null);
+    setAwaitingManualPublish(false);
+    setAutosaveStatus((prev) => (prev === "invalid" || prev === "error" ? "idle" : prev));
+    setAutosaveDetail(null);
+  }, []);
+
   // Mutate blueprints with pure reducer Undo history (optional coalesceKey prevents typing/slider edits from flooding the undo stack)
   const commitBlueprints = useCallback(
     (updater: (prev: LabBlueprint[]) => LabBlueprint[], coalesceKey?: string) => {
       editVersionRef.current += 1;
       dispatchHistory({ type: "COMMIT", updater, coalesceKey, nowMs: Date.now() });
+      onUserMutatedLayout();
     },
-    [],
+    [onUserMutatedLayout],
   );
 
   const updateActiveLab = useCallback(
@@ -419,14 +485,16 @@ export function SeatMapClient({
   const handleUndo = useCallback(() => {
     editVersionRef.current += 1;
     dispatchHistory({ type: "UNDO" });
+    onUserMutatedLayout();
     setSelectedIds(new Set());
-  }, []);
+  }, [onUserMutatedLayout]);
 
   const handleRedo = useCallback(() => {
     editVersionRef.current += 1;
     dispatchHistory({ type: "REDO" });
+    onUserMutatedLayout();
     setSelectedIds(new Set());
-  }, []);
+  }, [onUserMutatedLayout]);
 
   const isEditingLayout = mode === "edit" && canManage && editSubMode === "layout";
   const isAssigningTeams = !isTemplateMode && mode === "edit" && canManage && editSubMode === "assign";
@@ -901,45 +969,386 @@ export function SeatMapClient({
     [isAssigningTeams, selectedTeamForTap, activeLab, assignTeamToSeat],
   );
 
-  const handleSave = () => {
-    setFlash(null);
-    const savedAtVersion = editVersionRef.current;
-    startTransition(async () => {
-      if (isTemplateMode && templateMode) {
-        const res = await saveSeatMapTemplateAction(
-          templateMode.id,
-          templateName,
-          templateDescription,
-          blueprints,
+  const latestSaveStateRef = useRef({
+    blueprints,
+    templateName,
+    templateDescription,
+    dirty,
+    autosaveEnabled,
+    mode,
+  });
+
+  useEffect(() => {
+    latestSaveStateRef.current = {
+      blueprints,
+      templateName,
+      templateDescription,
+      dirty,
+      autosaveEnabled,
+      mode,
+    };
+  }, [blueprints, templateName, templateDescription, dirty, autosaveEnabled, mode]);
+
+  const clearLocalDraft = useCallback(() => {
+    try {
+      window.localStorage.removeItem(draftStorageKey);
+    } catch {
+      // Ignore storage restrictions
+    }
+    setLocalDraftSaved(false);
+  }, [draftStorageKey]);
+
+  const persistLocalDraftNow = useCallback(
+    (bp: LabBlueprint[], tName: string, tDesc: string) => {
+      if (!canManage) return;
+      const savedMeta = isTemplateMode ? savedTemplateMetaRef.current : undefined;
+      if (savedBaseFingerprintRef.current === null) {
+        savedBaseFingerprintRef.current = computeServerDraftFingerprint(
+          savedSnapshotRef.current,
+          savedMeta,
         );
-        if (!res.ok) {
-          setFlash({ kind: "err", text: res.error });
-          return;
+      }
+      const packed = packSeatMapDraft(bp, savedSnapshotRef.current, {
+        nowMs: Date.now(),
+        meta: isTemplateMode ? { templateName: tName, templateDescription: tDesc } : undefined,
+        savedServerMeta: savedMeta,
+        baseFingerprint: savedBaseFingerprintRef.current,
+      });
+      if (!packed) {
+        setLocalDraftSaved(false);
+        return;
+      }
+      try {
+        window.localStorage.setItem(draftStorageKey, packed.json);
+        setLocalDraftSaved(true);
+      } catch {
+        setLocalDraftSaved(false);
+      }
+    },
+    [canManage, draftStorageKey, isTemplateMode],
+  );
+
+  // Check for an unsaved local draft once on mount (for managers only)
+  useEffect(() => {
+    if (!canManage || isParticipantView) return;
+    const id = setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(draftStorageKey);
+        if (!raw) return;
+        const restored = unpackSeatMapDraft(
+          raw,
+          savedSnapshotRef.current,
+          isTemplateMode ? savedTemplateMetaRef.current : undefined,
+        );
+        if (restored) {
+          setRecoverableDraft(restored);
+          setDraftNowMs(Date.now());
+        } else {
+          // Prune stale/identical or corrupt draft entries
+          window.localStorage.removeItem(draftStorageKey);
         }
-        if (editVersionRef.current === savedAtVersion) {
-          savedSnapshotRef.current = blueprints;
-          dispatchHistory({ type: "MARK_SAVED" });
-        }
-        setFlash({
-          kind: "ok",
-          text: `Saved reusable seat map "${res.data?.meta.name ?? templateName}".`,
-        });
+      } catch {
+        // Ignore storage restrictions
+      }
+    }, 0);
+    return () => clearTimeout(id);
+  }, [canManage, isParticipantView, draftStorageKey, isTemplateMode]);
+
+  // Debounced local draft backup while dirty (crash / refresh / offline safety net)
+  useEffect(() => {
+    if (!canManage || !dirty || canvasInteracting) return;
+    const id = setTimeout(() => {
+      persistLocalDraftNow(blueprints, templateName, templateDescription);
+    }, LOCAL_DRAFT_DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [canManage, dirty, canvasInteracting, blueprints, templateName, templateDescription, persistLocalDraftNow]);
+
+  // Flush local draft synchronously & warn before closing/reloading browser tab with unsaved edits
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const latest = latestSaveStateRef.current;
+      persistLocalDraftNow(latest.blueprints, latest.templateName, latest.templateDescription);
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty, persistLocalDraftNow]);
+
+  const runSave = useCallback(
+    async (trigger: "manual" | "auto") => {
+      if (!canManage) return;
+      if (savingRef.current) {
+        if (trigger === "manual") queuedManualSaveRef.current = true;
         return;
       }
 
-      const res = await saveLabBlueprintsAction(contest.slug, blueprints);
-      if (!res.ok) {
-        setFlash({ kind: "err", text: res.error });
-        return;
+      let currentTrigger: "manual" | "auto" = trigger;
+      let shouldContinue = true;
+
+      try {
+        while (shouldContinue) {
+          shouldContinue = false;
+          const {
+            blueprints: bp,
+            templateName: tName,
+            templateDescription: tDesc,
+            dirty: isDirty,
+          } = latestSaveStateRef.current;
+
+          if (currentTrigger === "auto" && !isDirty) break;
+
+          if (currentTrigger === "auto") {
+            if (isTemplateMode && !tName.trim()) {
+              setAutosaveStatus("invalid");
+              setAutosaveDetail("Template name is required before saving.");
+              break;
+            }
+            const validated = validateLabBlueprints(bp);
+            if (!validated.ok) {
+              setAutosaveStatus("invalid");
+              setAutosaveDetail(validated.error);
+              break;
+            }
+          }
+
+          const savedAtVersion = editVersionRef.current;
+          const prevSavedBlueprints = savedSnapshotRef.current;
+          savingRef.current = true;
+          setIsSaving(true);
+          setAutosaveStatus("saving");
+          setAutosaveDetail(null);
+          if (currentTrigger === "manual") setFlash(null);
+
+          let saveOk = false;
+          let okMessage = "";
+          let errMessage = "";
+
+          try {
+            if (isTemplateMode && templateModeId) {
+              const res = await saveSeatMapTemplateAction(templateModeId, tName, tDesc, bp);
+              if (res.ok) {
+                saveOk = true;
+                okMessage = `Saved reusable seat map "${res.data?.meta.name ?? tName}".`;
+              } else {
+                errMessage = res.error;
+              }
+            } else {
+              const res = await saveLabBlueprintsAction(contest.slug, bp);
+              if (res.ok) {
+                saveOk = true;
+                okMessage = res.message;
+              } else {
+                errMessage = res.error;
+              }
+            }
+          } catch (err) {
+            errMessage = err instanceof Error ? err.message : "Network error while saving.";
+          }
+
+          if (!isMountedRef.current) return;
+
+          if (!saveOk) {
+            if (queuedManualSaveRef.current && editVersionRef.current !== savedAtVersion) {
+              queuedManualSaveRef.current = false;
+              currentTrigger = "manual";
+              shouldContinue = true;
+              continue;
+            }
+            persistLocalDraftNow(bp, tName, tDesc);
+            setAutosaveStatus("error");
+            setAutosaveDetail(errMessage);
+            if (
+              currentTrigger === "manual" ||
+              queuedManualSaveRef.current ||
+              latestSaveStateRef.current.mode !== "edit"
+            ) {
+              setFlash({ kind: "err", text: errMessage });
+            }
+            queuedManualSaveRef.current = false;
+            return;
+          }
+
+          savedSnapshotRef.current = bp;
+          savedBaseFingerprintRef.current = null;
+          if (isTemplateMode) {
+            savedTemplateMetaRef.current = { templateName: tName, templateDescription: tDesc };
+          }
+          setAwaitingManualPublish(false);
+
+          const stillLatest = editVersionRef.current === savedAtVersion;
+          if (stillLatest) {
+            dispatchHistory({ type: "MARK_SAVED" });
+            clearLocalDraft();
+            setRecoverableDraft(null);
+            const manualRequested = currentTrigger === "manual" || queuedManualSaveRef.current;
+            queuedManualSaveRef.current = false;
+            setAutosaveStatus(manualRequested ? "saved" : "autosaved");
+            setAutosaveDetail(null);
+            if (manualRequested) {
+              setFlash({ kind: "ok", text: okMessage });
+            }
+          }
+
+          if (
+            !isTemplateMode &&
+            (currentTrigger === "manual" || hasLabOrSeatNameChanges(prevSavedBlueprints, bp))
+          ) {
+            await fetchLive();
+            if (!isMountedRef.current) return;
+          }
+
+          if (!stillLatest || editVersionRef.current !== savedAtVersion) {
+            if (queuedManualSaveRef.current) {
+              queuedManualSaveRef.current = false;
+              currentTrigger = "manual";
+              shouldContinue = true;
+            } else {
+              setAutosaveStatus("idle");
+              if (latestSaveStateRef.current.autosaveEnabled) {
+                setAutosaveRetrySeq((n) => n + 1);
+              }
+            }
+          } else if (queuedManualSaveRef.current) {
+            queuedManualSaveRef.current = false;
+          }
+        }
+      } finally {
+        savingRef.current = false;
+        if (isMountedRef.current) {
+          setIsSaving(false);
+        }
       }
-      if (editVersionRef.current === savedAtVersion) {
-        savedSnapshotRef.current = blueprints;
-        dispatchHistory({ type: "MARK_SAVED" });
+    },
+    [
+      canManage,
+      isTemplateMode,
+      templateModeId,
+      contest.slug,
+      fetchLive,
+      clearLocalDraft,
+      persistLocalDraftNow,
+    ],
+  );
+
+  const handleSave = useCallback(() => {
+    void runSave("manual");
+  }, [runSave]);
+
+  // Run manual save after a Ctrl+S blur commits pending ClampedNumberInput / inline-rename edits
+  useEffect(() => {
+    if (manualSaveSeq === 0 || manualSaveSeq === lastHandledManualSaveSeqRef.current) return;
+    lastHandledManualSaveSeqRef.current = manualSaveSeq;
+    const id = setTimeout(() => {
+      void runSave("manual");
+    }, 0);
+    return () => clearTimeout(id);
+  }, [manualSaveSeq, runSave]);
+
+  // Debounced server autosave (~2.5s idle after edits settle; paused while dragging, typing, reviewing a restored draft, or after an error/validation failure)
+  useEffect(() => {
+    if (
+      !canManage ||
+      !dirty ||
+      !autosaveEnabled ||
+      canvasInteracting ||
+      pending ||
+      awaitingManualPublish ||
+      autosaveStatus === "error" ||
+      autosaveStatus === "invalid"
+    ) {
+      return;
+    }
+
+    const id = setTimeout(() => {
+      if (isTextInputFocused(document.activeElement)) return;
+      if (savingRef.current) return;
+      void runSave("auto");
+    }, SERVER_AUTOSAVE_DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [
+    canManage,
+    dirty,
+    autosaveEnabled,
+    canvasInteracting,
+    pending,
+    awaitingManualPublish,
+    autosaveStatus,
+    blueprints,
+    templateName,
+    templateDescription,
+    focusBlurTick,
+    autosaveRetrySeq,
+    runSave,
+  ]);
+
+  // Resume server autosave countdown when focus leaves a text input
+  useEffect(() => {
+    if (!canManage || !dirty || !autosaveEnabled || awaitingManualPublish) return;
+    const onFocusOut = (e: FocusEvent) => {
+      if (isTextInputFocused(e.target as Element | null)) {
+        setFocusBlurTick((n) => n + 1);
       }
-      setFlash({ kind: "ok", text: res.message });
-      await fetchLive();
+    };
+    document.addEventListener("focusout", onFocusOut);
+    return () => document.removeEventListener("focusout", onFocusOut);
+  }, [canManage, dirty, autosaveEnabled, awaitingManualPublish]);
+
+  // Global Ctrl+S / Cmd+S immediate manual save anywhere in Edit mode (blurring active inputs first so pending commits are captured)
+  useEffect(() => {
+    if (mode !== "edit" || !canManage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        const activeEl = document.activeElement;
+        if (isTextInputFocused(activeEl)) {
+          (activeEl as HTMLElement).blur();
+          setManualSaveSeq((n) => n + 1);
+        } else {
+          void runSave("manual");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode, canManage, runSave]);
+
+  const handleRestoreDraft = useCallback(() => {
+    if (!recoverableDraft || savingRef.current) return;
+    if (!isTemplateMode) setMode("edit");
+    commitBlueprints(() => recoverableDraft.blueprints);
+    if (isTemplateMode) {
+      const nextName = recoverableDraft.templateName ?? templateName;
+      const nextDesc = recoverableDraft.templateDescription ?? templateDescription;
+      if (nextName !== templateName || nextDesc !== templateDescription) {
+        setTemplateName(nextName);
+        setTemplateDescription(nextDesc);
+        editVersionRef.current += 1;
+        dispatchHistory({ type: "MARK_DIRTY" });
+      }
+    }
+    if (!recoverableDraft.blueprints.some((l) => l.id === activeLabId)) {
+      setActiveLabId(recoverableDraft.blueprints[0]?.id ?? "");
+    }
+    setSelectedIds(new Set());
+    setRecoverableDraft(null);
+    // Hold automatic server push until the organizer inspects & explicitly publishes (or edits further)
+    setAwaitingManualPublish(true);
+    setAutosaveStatus("idle");
+    setAutosaveDetail(null);
+    setFlash({
+      kind: "ok",
+      text: "Restored unsaved local draft. Review it, then click Save (Ctrl+S) to publish or Revert / Ctrl+Z to discard.",
     });
-  };
+  }, [recoverableDraft, isTemplateMode, commitBlueprints, templateName, templateDescription, activeLabId]);
+
+  const handleDiscardDraft = useCallback(() => {
+    if (!latestSaveStateRef.current.dirty) {
+      clearLocalDraft();
+    }
+    setRecoverableDraft(null);
+  }, [clearLocalDraft]);
 
   const handleAutoFill = () => {
     if (!activeLab || isTemplateMode) return;
@@ -1202,6 +1611,111 @@ export function SeatMapClient({
     Boolean(activeLab) &&
     editSubMode === "layout" &&
     (extrasOpen !== "none" || saveAsTemplateOpen);
+
+  const saveBusy = isSaving || pending;
+  const saveBtnCompactLabel = isSaving
+    ? "SAVING…"
+    : dirty && autosaveStatus === "error"
+      ? "⚠ RETRY SAVE"
+      : dirty && autosaveStatus === "invalid"
+        ? "⚠ FIX ISSUE"
+        : dirty
+          ? "💾 SAVE *"
+          : autosaveStatus === "autosaved"
+            ? "✓ AUTO-SAVED"
+            : "✓ SAVED";
+  const saveBtnFullLabel = isSaving
+    ? "SAVING…"
+    : dirty && autosaveStatus === "error"
+      ? "⚠ RETRY SAVE"
+      : dirty && autosaveStatus === "invalid"
+        ? "⚠ FIX & SAVE *"
+        : dirty
+          ? "💾 SAVE CHANGES *"
+          : autosaveStatus === "autosaved"
+            ? "✓ AUTO-SAVED"
+            : "✓ SAVED";
+  const saveBtnTitle = isSaving
+    ? "Saving layout to server…"
+    : dirty && autosaveStatus === "error"
+      ? `${autosaveDetail ?? "Auto-save failed."} Click or press Ctrl+S to retry.`
+      : dirty && autosaveStatus === "invalid"
+        ? `${autosaveDetail ?? "Fix layout issue to auto-save."} (Ctrl+S)`
+        : dirty && awaitingManualPublish
+          ? "Restored draft — review it, then click Save or press Ctrl+S to publish (or Revert / Ctrl+Z)."
+          : dirty && !autosaveEnabled
+            ? localDraftSaved
+              ? "Auto-save is off — local draft saved. Click or press Ctrl+S to publish."
+              : "Auto-save is off. Click or press Ctrl+S to save."
+            : dirty
+              ? localDraftSaved
+                ? "Local draft saved; auto-saving to server shortly (Ctrl+S to save now)"
+                : "Unsaved changes — auto-saving shortly (Ctrl+S to save now)"
+              : autosaveStatus === "autosaved"
+                ? "All changes auto-saved to server (Ctrl+S)"
+                : "All changes saved (Ctrl+S)";
+  const saveStatusHint: { text: string; tone: "muted" | "warn" | "err"; title?: string } | null =
+    mode === "edit" && canManage && dirty && !isSaving
+      ? autosaveStatus === "error"
+        ? {
+            text: localDraftSaved ? "Save failed · draft kept locally" : "Save failed",
+            tone: "err",
+            title: autosaveDetail ?? undefined,
+          }
+        : autosaveStatus === "invalid"
+          ? {
+              text: "Auto-save paused (fix issue)",
+              tone: "warn",
+              title: autosaveDetail ?? undefined,
+            }
+          : awaitingManualPublish
+            ? {
+                text: "Draft restored · Ctrl+S to publish",
+                tone: "warn",
+              }
+            : !autosaveEnabled
+              ? {
+                  text: localDraftSaved ? "Auto-save off · draft saved" : "Auto-save off",
+                  tone: "muted",
+                }
+              : localDraftSaved
+                ? { text: "Draft saved", tone: "muted" }
+                : null
+      : null;
+
+  const draftRecoveryBanner =
+    recoverableDraft && canManage && !isParticipantView ? (
+      <div
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-500/80 bg-amber-500/15 px-3 py-2 font-mono text-xs text-amber-950 dark:text-amber-100 print:hidden"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-bold">
+            💾 Unsaved local draft from {formatRelativeDraftAge(recoverableDraft.savedAtMs, draftNowMs)}
+          </span>
+          {recoverableDraft.serverChangedSinceDraft && (
+            <span className="opacity-85">(server layout changed since this draft)</span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={saveBusy}
+            onClick={handleRestoreDraft}
+            className="btn btn-primary whitespace-nowrap px-2.5 py-1 text-[11px]"
+          >
+            RESTORE DRAFT
+          </button>
+          <button
+            type="button"
+            onClick={handleDiscardDraft}
+            className="btn btn-ghost whitespace-nowrap px-2 py-1 text-[11px]"
+          >
+            DISCARD
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   return (
     <div
@@ -1474,22 +1988,33 @@ export function SeatMapClient({
               <button
                 type="button"
                 onClick={handleSave}
-                disabled={pending}
-                className={`btn px-2.5 py-1 text-[11px] ${dirty ? "btn-primary" : "btn-ghost"}`}
+                disabled={saveBusy}
+                title={saveBtnTitle}
+                className={`btn whitespace-nowrap px-2.5 py-1 text-[11px] ${dirty ? "btn-primary" : "btn-ghost"}`}
               >
-                {pending ? "SAVING…" : dirty ? "💾 SAVE *" : "✓ SAVED"}
+                {saveBtnCompactLabel}
               </button>
             )}
 
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="btn btn-ghost px-2.5 py-1 text-[11px] font-bold"
+              className="btn btn-ghost whitespace-nowrap px-2.5 py-1 text-[11px] font-bold"
               title="Exit Full-Screen Studio (Shift+F)"
             >
               ✕ EXIT
             </button>
           </div>
+        </div>
+      )}
+
+      {isFullscreen && draftRecoveryBanner && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="z-30 px-3 pt-2 print:hidden"
+        >
+          {draftRecoveryBanner}
         </div>
       )}
 
@@ -1544,14 +2069,32 @@ export function SeatMapClient({
               )}
 
               {mode === "edit" && canManage && (
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={pending}
-                  className={`btn text-xs ${dirty ? "btn-primary" : "btn-ghost"}`}
-                >
-                  {pending ? "SAVING…" : dirty ? "💾 SAVE CHANGES *" : "✓ SAVED"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saveBusy}
+                    title={saveBtnTitle}
+                    className={`btn whitespace-nowrap text-xs ${dirty ? "btn-primary" : "btn-ghost"}`}
+                  >
+                    {saveBtnFullLabel}
+                  </button>
+                  {saveStatusHint && (
+                    <span
+                      role="status"
+                      title={saveStatusHint.title}
+                      className={`font-mono text-[11px] ${
+                        saveStatusHint.tone === "err"
+                          ? "font-bold text-rose-800 dark:text-rose-200"
+                          : saveStatusHint.tone === "warn"
+                            ? "font-bold text-amber-800 dark:text-amber-300"
+                            : "hidden text-ink/60 sm:inline"
+                      }`}
+                    >
+                      {saveStatusHint.text}
+                    </span>
+                  )}
+                </div>
               )}
 
               {activeLab && (
@@ -1610,7 +2153,9 @@ export function SeatMapClient({
                   value={templateName}
                   onChange={(e) => {
                     setTemplateName(e.target.value);
+                    editVersionRef.current += 1;
                     dispatchHistory({ type: "MARK_DIRTY" });
+                    onUserMutatedLayout();
                   }}
                   maxLength={80}
                   className="w-full border-2 border-line/50 bg-surface px-2.5 py-1.5 text-xs text-ink"
@@ -1624,7 +2169,9 @@ export function SeatMapClient({
                   value={templateDescription}
                   onChange={(e) => {
                     setTemplateDescription(e.target.value);
+                    editVersionRef.current += 1;
                     dispatchHistory({ type: "MARK_DIRTY" });
+                    onUserMutatedLayout();
                   }}
                   maxLength={240}
                   className="w-full border-2 border-line/50 bg-surface px-2.5 py-1.5 text-xs text-ink"
@@ -1672,6 +2219,9 @@ export function SeatMapClient({
               )}
             </div>
           )}
+
+          {/* Unsaved Local Draft Recovery Banner */}
+          {draftRecoveryBanner}
 
           {/* Flash Message */}
           {flash && (
@@ -1858,13 +2408,22 @@ export function SeatMapClient({
                   {dirty && (
                     <button
                       type="button"
+                      disabled={isSaving}
                       onClick={() => {
                         editVersionRef.current += 1;
                         dispatchHistory({ type: "REVERT", saved: savedSnapshotRef.current });
+                        if (isTemplateMode) {
+                          setTemplateName(savedTemplateMetaRef.current.templateName);
+                          setTemplateDescription(savedTemplateMetaRef.current.templateDescription);
+                        }
+                        clearLocalDraft();
+                        setAwaitingManualPublish(false);
+                        setAutosaveStatus("idle");
+                        setAutosaveDetail(null);
                         setSelectedIds(new Set());
                         setFlash({ kind: "ok", text: "Reverted to last saved layout (Ctrl+Z to undo revert)." });
                       }}
-                      className="border border-signal/50 bg-surface px-2 py-1 font-bold text-rose-800 dark:text-rose-200 hover:bg-signal/10"
+                      className="border border-signal/50 bg-surface px-2 py-1 font-bold text-rose-800 dark:text-rose-200 disabled:opacity-40 hover:bg-signal/10"
                       title="Discard all unsaved edits and revert to last saved state"
                     >
                       ↩ REVERT
@@ -2118,7 +2677,7 @@ export function SeatMapClient({
                 <p><kbd className="border border-line/40 bg-surface px-1">Q</kbd> Rotate +15° (<kbd className="border border-line/40 bg-surface px-1">Shift+Q</kbd> +90°) · <kbd className="border border-line/40 bg-surface px-1">G</kbd> Snap · <kbd className="border border-line/40 bg-surface px-1">L</kbd> Lock Walls</p>
                 <p><kbd className="border border-line/40 bg-surface px-1">Ctrl+C</kbd> / <kbd className="border border-line/40 bg-surface px-1">Ctrl+V</kbd> Copy &amp; Paste</p>
                 <p><kbd className="border border-line/40 bg-surface px-1">Ctrl+D</kbd> Duplicate · <kbd className="border border-line/40 bg-surface px-1">Ctrl+A</kbd> Select All</p>
-                <p><kbd className="border border-line/40 bg-surface px-1">Ctrl+Z</kbd> / <kbd className="border border-line/40 bg-surface px-1">Ctrl+Y</kbd> Undo &amp; Redo</p>
+                <p><kbd className="border border-line/40 bg-surface px-1">Ctrl+Z</kbd> / <kbd className="border border-line/40 bg-surface px-1">Ctrl+Y</kbd> Undo &amp; Redo · <kbd className="border border-line/40 bg-surface px-1">Ctrl+S</kbd> Save</p>
                 <p><kbd className="border border-line/40 bg-surface px-1">Arrows</kbd> Nudge · <kbd className="border border-line/40 bg-surface px-1">Del</kbd> Delete</p>
               </div>
               <div className="space-y-1">
@@ -2610,25 +3169,49 @@ export function SeatMapClient({
                       ) : (
                         <button
                           type="button"
-                          disabled={pending}
+                          disabled={saveBusy}
                           onClick={() => {
+                            if (savingRef.current) return;
+                            savingRef.current = true;
+                            queuedManualSaveRef.current = false;
+                            setIsSaving(true);
                             startTransition(async () => {
-                              const res = await applySeatMapTemplateToContestAction(
-                                contest.slug,
-                                selectedTemplateId,
-                              );
-                              setConfirmApplyTemplate(false);
-                              if (!res.ok) {
-                                setFlash({ kind: "err", text: res.error });
-                                return;
+                              try {
+                                const res = await applySeatMapTemplateToContestAction(
+                                  contest.slug,
+                                  selectedTemplateId,
+                                );
+                                if (!isMountedRef.current) return;
+                                setConfirmApplyTemplate(false);
+                                if (!res.ok) {
+                                  setFlash({ kind: "err", text: res.error });
+                                  return;
+                                }
+                                const next = res.blueprints.map((b) => ensureCanvasLab(b));
+                                editVersionRef.current += 1;
+                                savedSnapshotRef.current = next;
+                                savedBaseFingerprintRef.current = null;
+                                queuedManualSaveRef.current = false;
+                                dispatchHistory({ type: "REPLACE_SAVED", next });
+                                clearLocalDraft();
+                                setRecoverableDraft(null);
+                                setAwaitingManualPublish(false);
+                                setAutosaveStatus("saved");
+                                setAutosaveDetail(null);
+                                setActiveLabId(next[0]?.id ?? "");
+                                setSelectedIds(new Set());
+                                setFlash({ kind: "ok", text: res.message });
+                              } catch (err) {
+                                if (!isMountedRef.current) return;
+                                setConfirmApplyTemplate(false);
+                                setFlash({
+                                  kind: "err",
+                                  text: err instanceof Error ? err.message : "Failed to apply template.",
+                                });
+                              } finally {
+                                savingRef.current = false;
+                                if (isMountedRef.current) setIsSaving(false);
                               }
-                              const next = res.blueprints.map((b) => ensureCanvasLab(b));
-                              editVersionRef.current += 1;
-                              savedSnapshotRef.current = next;
-                              dispatchHistory({ type: "REPLACE_SAVED", next });
-                              setActiveLabId(next[0]?.id ?? "");
-                              setSelectedIds(new Set());
-                              setFlash({ kind: "ok", text: res.message });
                             });
                           }}
                           className="btn btn-primary py-1 text-xs"
@@ -2650,6 +3233,33 @@ export function SeatMapClient({
                   )}
                 </div>
               )}
+
+              {/* Hybrid Auto-Save preference */}
+              <div className="space-y-1 sm:border-l sm:border-line/30 sm:pl-3">
+                <span className="block text-[10px] font-bold uppercase text-ink/70">Auto-Save</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autosaveEnabled}
+                    aria-label="Auto-save layout changes"
+                    onClick={() => setAutosaveEnabled((v) => !v)}
+                    className={`border px-2.5 py-1 text-[11px] font-bold ${
+                      autosaveEnabled
+                        ? "border-acm bg-acm text-white"
+                        : "border-line/50 bg-surface text-ink/75 hover:border-line"
+                    }`}
+                    title="Automatically save layout changes to the server ~2.5s after editing settles"
+                  >
+                    {autosaveEnabled ? "AUTO-SAVE: ON" : "AUTO-SAVE: OFF"}
+                  </button>
+                  <span className="text-[10px] text-ink/65">
+                    {autosaveEnabled
+                      ? "Saves ~2.5s after edits · local drafts always on"
+                      : "Manual Ctrl+S only · local drafts still saved"}
+                  </span>
+                </div>
+              </div>
               </div>
             </div>
           )}
@@ -2872,6 +3482,7 @@ export function SeatMapClient({
                 !studioPanelCollapsed &&
                 studioPanelSide === "left"
               }
+              onInteractingChange={setCanvasInteracting}
             />
           ) : (
             <div className="border-2 border-dashed border-line/40 bg-panel p-10 text-center font-mono text-xs text-ink/70">
