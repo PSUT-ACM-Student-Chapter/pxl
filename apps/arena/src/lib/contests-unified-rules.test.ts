@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  buildPsutRowMeta,
   contestKindBadge,
   contestMetaBadges,
   defaultDeliveryModeFor,
@@ -15,7 +16,9 @@ import {
   normalizeProblemSource,
   normalizeVenue,
   parseAmmanDate,
+  pickRowSecondaryBadge,
   problemSourceBadge,
+  resolveContestsRoute,
   shouldShowProblemSourceBadge,
   sortUnifiedClubContests,
   type UnifiedClubContest,
@@ -189,5 +192,118 @@ test("sortUnifiedClubContests puts live first, soonest active next, null starts 
   assert.deepEqual(
     sortUnifiedClubContests(pastTwo, "past").map((i) => i.key),
     ["newer", "minidiv-old"],
+  );
+});
+
+test("resolveContestsRoute maps canonical 3 tabs and all legacy URLs cleanly", () => {
+  // Default lands on unified feed, or live when a CF round is running
+  assert.deepEqual(resolveContestsRoute({}, false), {
+    tab: "all",
+    resultsView: "results",
+    source: "all",
+    kind: "all",
+    delivery: "all",
+    scope: "active",
+  });
+  assert.equal(resolveContestsRoute({}, true).tab, "live");
+
+  // Legacy ?tab=club and ?tab=upcoming preserve filters without duplicating tabs
+  const clubMinidivs = resolveContestsRoute({ tab: "club", kind: "minidiv", delivery: "onsite" }, false);
+  assert.equal(clubMinidivs.tab, "all");
+  assert.equal(clubMinidivs.source, "psut");
+  assert.equal(clubMinidivs.kind, "minidiv");
+  assert.equal(clubMinidivs.delivery, "onsite");
+
+  const legacySite = resolveContestsRoute({ tab: "upcoming", site: "atcoder" }, false);
+  assert.equal(legacySite.tab, "all");
+  assert.equal(legacySite.source, "atcoder");
+
+  const legacyMinidivs = resolveContestsRoute({ tab: "minidivs" }, false);
+  assert.equal(legacyMinidivs.tab, "all");
+  assert.equal(legacyMinidivs.source, "psut");
+  assert.equal(legacyMinidivs.kind, "minidiv");
+
+  // Legacy ?tab=analysis merges into Results & Analysis tab
+  const analysis = resolveContestsRoute({ tab: "analysis" }, false);
+  assert.equal(analysis.tab, "results");
+  assert.equal(analysis.resultsView, "analysis");
+
+  // ?round= opens Results directly
+  const round = resolveContestsRoute({ round: "2050" }, true);
+  assert.equal(round.tab, "results");
+  assert.equal(round.resultsView, "results");
+
+  // Past scope focuses on PSUT archive
+  const past = resolveContestsRoute({ tab: "all", scope: "past" }, false);
+  assert.equal(past.source, "psut");
+  assert.equal(past.scope, "past");
+
+  // Delivery filter alone scopes to PSUT; external sources clear PSUT-only filters
+  const deliveryOnly = resolveContestsRoute({ delivery: "ONSITE" }, false);
+  assert.equal(deliveryOnly.source, "psut");
+  assert.equal(deliveryOnly.delivery, "onsite");
+
+  const conflicting = resolveContestsRoute({ source: "codeforces", kind: "minidiv", delivery: "onsite" }, false);
+  assert.equal(conflicting.source, "codeforces");
+  assert.equal(conflicting.kind, "all");
+  assert.equal(conflicting.delivery, "all");
+
+  // Legacy source tabs and explicit results+analysis view + uppercase params
+  assert.equal(resolveContestsRoute({ tab: "codeforces" }, false).source, "codeforces");
+  assert.equal(resolveContestsRoute({ tab: "atcoder", delivery: "onsite" }, false).delivery, "all");
+  assert.equal(resolveContestsRoute({ tab: "psut", source: "atcoder" }, false).source, "atcoder");
+  const resultsAnalysis = resolveContestsRoute({ tab: "results", view: "ANALYSIS" }, false);
+  assert.equal(resultsAnalysis.tab, "results");
+  assert.equal(resultsAnalysis.resultsView, "analysis");
+  const upper = resolveContestsRoute({ kind: "ICPC", scope: "PAST" }, false);
+  assert.equal(upper.kind, "icpc");
+  assert.equal(upper.scope, "past");
+
+  // Explicit filters & ?view=analysis never get hijacked onto Live during a live CF round
+  assert.equal(resolveContestsRoute({ view: "analysis" }, false).tab, "results");
+  assert.equal(resolveContestsRoute({ view: "analysis" }, true).tab, "results");
+  assert.equal(resolveContestsRoute({ source: "psut" }, true).tab, "all");
+  assert.equal(resolveContestsRoute({ kind: "icpc" }, true).tab, "all");
+  assert.equal(resolveContestsRoute({ scope: "past" }, true).tab, "all");
+  assert.equal(resolveContestsRoute({ site: "atcoder" }, true).tab, "all");
+});
+
+test("pickRowSecondaryBadge enforces max 1 secondary badge with clear priority and buildPsutRowMeta stays concise", () => {
+  assert.equal(
+    pickRowSecondaryBadge({ status: "draft", deliveryMode: "onsite", venue: "Lab 302", registered: true })?.label,
+    "Draft",
+  );
+  assert.equal(
+    pickRowSecondaryBadge({ status: "scheduled", deliveryMode: "onsite", venue: "Lab 302", registered: true })?.label,
+    "Registered ✓",
+  );
+  assert.equal(
+    pickRowSecondaryBadge({ status: "scheduled", deliveryMode: "onsite", venue: "Lab 302" })?.label,
+    "Onsite · Lab 302",
+  );
+  assert.equal(
+    pickRowSecondaryBadge({ status: "registration", deliveryMode: "online", venue: null })?.label,
+    "Open",
+  );
+  assert.equal(pickRowSecondaryBadge({ status: "lobby", deliveryMode: "online", venue: null }), null);
+
+  assert.equal(
+    buildPsutRowMeta({ kind: "icpc", problemSource: "polygon", meta: "5h · Teams", isRated: true }),
+    "5h · Teams · Rated",
+  );
+  assert.equal(
+    buildPsutRowMeta({
+      kind: "icpc",
+      problemSource: "polygon",
+      meta: "5h · Teams",
+      deliveryMode: "onsite",
+      venue: "Lab 302",
+      registered: true,
+    }),
+    "5h · Teams · Onsite · Lab 302",
+  );
+  assert.equal(
+    buildPsutRowMeta({ kind: "tournament", problemSource: "polygon", meta: "Knockout · 8/16", isRated: false }),
+    "Knockout · 8/16 · Polygon",
   );
 });

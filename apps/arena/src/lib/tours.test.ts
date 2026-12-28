@@ -68,7 +68,7 @@ describe("toursForContext", () => {
     const essentials = tours.find((t) => t.id === "essentials")!;
     assert.ok(essentials.steps.every((s) => !s.member));
     assert.ok(essentials.steps.some((s) => s.path === "/hiit"));
-    assert.ok(essentials.steps.some((s) => s.path === "/contests?tab=upcoming"));
+    assert.ok(essentials.steps.some((s) => s.path === "/contests"));
   });
 
   it("gives students member tours without manager/admin/dev tours", () => {

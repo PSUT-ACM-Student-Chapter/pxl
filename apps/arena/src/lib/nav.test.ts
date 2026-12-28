@@ -142,7 +142,7 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
   assert.deepEqual(compete.items.map((i) => i.href), ["/contests", "/duels", "/teams"]);
   assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
   assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
-  assert.ok(hrefs(member).has("/contests?tab=club"), "PSUT Contests tab is searchable");
+  assert.ok(hrefs(member).has("/contests?tab=all"), "Contests tab is searchable");
   assert.ok(hrefs(member).has("/tournaments"), "Tournaments stays searchable via command palette");
   assert.ok(hrefs(member).has("/minidiv"), "Mini Div stays searchable via command palette");
   assert.ok(hrefs(staffViewer).has("/icpc?tab=domjudge"), "DOMjudge tab is searchable for judge staff");

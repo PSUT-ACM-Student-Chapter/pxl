@@ -248,10 +248,7 @@ export async function listUnifiedClubContests(opts: UnifiedClubQueryOptions): Pr
       primaryVariant: isLive ? "danger" : isActive ? "primary" : "secondary",
       secondaryHref: canManageIcpc ? `/icpc/${slugEncoded}/admin` : undefined,
       secondaryLabel: canManageIcpc ? "Studio" : undefined,
-      extraBadges: [
-        ...(effective === "draft" ? [{ label: "Draft", tone: "neutral" as const }] : []),
-        ...(c.arenaRated ? [{ label: "Rated", tone: "info" as const }] : []),
-      ],
+      isRated: c.arenaRated,
     });
   }
 
@@ -286,11 +283,7 @@ export async function listUnifiedClubContests(opts: UnifiedClubQueryOptions): Pr
             ? "Setup"
             : "Results",
       primaryVariant: isLive ? "danger" : t.status === "registration" ? "primary" : "secondary",
-      extraBadges: [
-        ...(isDraft ? [{ label: "Draft", tone: "neutral" as const }] : []),
-        ...(t.status === "registration" ? [{ label: "Open", tone: "warning" as const }] : []),
-        ...(t.arenaRated ? [{ label: "Rated", tone: "info" as const }] : []),
-      ],
+      isRated: t.arenaRated,
     });
   }
 
