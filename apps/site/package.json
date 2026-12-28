@@ -10,8 +10,10 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@pxl/analytics": "file:../../packages/pxl-analytics",
     "@pxl/ui": "file:../../packages/pxl-ui",
     "next": "16.5.0",
+    "posthog-js": "^1.458.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "server-only": "^0.0.1"
