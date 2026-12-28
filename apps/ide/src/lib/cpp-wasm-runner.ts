@@ -121,7 +121,7 @@ export async function isOfflineCppCached(): Promise<boolean> {
   if (typeof caches === "undefined") return false;
   try {
     const cache = await caches.open(CLANG_CACHE_NAME);
-    const hits = await Promise.all(REQUIRED_CLANG_CACHE_PATHS.map((url) => cache.match(url)));
+    const hits = await Promise.all(REQUIRED_CLANG_CACHE_PATHS.map((url) => cache.match(new Request(url))));
     return hits.every(Boolean);
   } catch {
     return false;

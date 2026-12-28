@@ -83,7 +83,7 @@ describe("executeRemoteRun", () => {
       const url = String(input);
       const headers = new Headers(init?.headers);
       seen.push({ url, auth: headers.get("authorization") });
-      if (url.startsWith("https://arena.psutacm.com")) {
+      if (url === "https://arena.psutacm.com/api/ide/public-run") {
         throw new TypeError("Failed to fetch");
       }
       return new Response(
@@ -120,7 +120,7 @@ describe("executeRemoteRun", () => {
     const mockFetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       seen.push(url);
-      if (url.startsWith("https://arena.psutacm.com")) {
+      if (url === "https://arena.psutacm.com/api/ide/public-run") {
         return new Response(JSON.stringify({ ok: false, error: "Upstream unavailable" }), { status: 503 });
       }
       return new Response(
@@ -161,7 +161,7 @@ describe("executeRemoteRun", () => {
     const mockFetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
       seen.push(url);
-      if (url.startsWith("https://arena.psutacm.com")) {
+      if (url === "https://arena.psutacm.com/api/ide/public-run") {
         throw new TypeError("Network down");
       }
       if (url === "/api/policy") {
@@ -196,7 +196,7 @@ describe("executeRemoteRun", () => {
     let policyCalls = 0;
     const mockFetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.startsWith("https://arena.psutacm.com")) {
+      if (url === "https://arena.psutacm.com/api/ide/public-run") {
         throw new TypeError("Network down");
       }
       if (url === "/api/policy") {
