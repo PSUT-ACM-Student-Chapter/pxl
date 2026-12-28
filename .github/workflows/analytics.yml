@@ -1,0 +1,101 @@
+# PXL Analytics (analytics.psutacm.com): checks every PR/push touching apps/analytics or its packages,
+# then deploys main to production via Coolify (DB migrations run on container startup).
+#
+# Repository secrets: COOLIFY_TOKEN and COOLIFY_ANALYTICS_WEBHOOK.
+# Without them the deploy is skipped (PRs/pushes still pass the checks).
+name: analytics
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/analytics/**"
+      - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
+      - "packages/pxl-analytics/**"
+      - "packages/pxl-experiments/**"
+      - ".dockerignore"
+      - ".github/workflows/analytics.yml"
+      - ".github/actions/build-and-push/**"
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/analytics/**"
+      - "packages/pxl-ui/**"
+      - "packages/pxl-policy/**"
+      - "packages/pxl-analytics/**"
+      - "packages/pxl-experiments/**"
+      - ".dockerignore"
+      - ".github/workflows/analytics.yml"
+      - ".github/actions/build-and-push/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/analytics
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/analytics/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: SKIP_TYPECHECK=1 npm run build
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      deployed: ${{ steps.trigger.outputs.deployed }}
+    env:
+      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ANALYTICS_WEBHOOK }}
+    steps:
+      - name: Not set up yet
+        if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
+        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ANALYTICS_WEBHOOK aren't set, so this push wasn't deployed."
+
+      - uses: actions/checkout@v4
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+
+      - name: Build and push image (analytics)
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        uses: ./.github/actions/build-and-push
+        with:
+          context: .
+          file: apps/analytics/Dockerfile
+          image: pxl-analytics
+          tag: latest
+          sha: ${{ github.sha }}
+          cache_scope: analytics
+          build_args: |
+            NEXT_PUBLIC_APP_URL=https://analytics.psutacm.com
+            NEXT_PUBLIC_ARENA_URL=https://arena.psutacm.com
+
+      - name: Trigger Coolify deploy
+        id: trigger
+        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"

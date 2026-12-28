@@ -8,6 +8,7 @@ export const POLICY_APP_LABELS: Record<string, string> = {
   arena: "Arena",
   reviews: "Reviews",
   ide: "IDE",
+  analytics: "Analytics",
   site: "Site",
 };
 

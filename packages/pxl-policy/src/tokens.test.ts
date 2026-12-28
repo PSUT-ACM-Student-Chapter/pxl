@@ -3,10 +3,12 @@ import { test } from "node:test";
 import {
   derivePolicyPullAuthToken,
   derivePolicyPushAuthToken,
+  mintAnalyticsSsoToken,
   mintJudgeSsoToken,
   mintPolicySnapshotToken,
   mintReviewsSsoToken,
   snapshotContentEtag,
+  verifyAnalyticsSsoToken,
   verifyJudgeSsoToken,
   verifyPolicySnapshotToken,
   verifyReviewsSsoToken,
@@ -15,7 +17,7 @@ import {
 const SECRET = "test-pxl-policy-secret-at-least-32-chars";
 const OTHER_SECRET = "another-secret-with-enough-length-32";
 
-test("Reviews and Judge SSO tokens round-trip with strict audience & secret isolation", () => {
+test("Reviews, Judge, and Analytics SSO tokens round-trip with strict audience & secret isolation", () => {
   const now = Date.parse("2026-12-24T12:00:00.000Z");
 
   const reviewsToken = mintReviewsSsoToken(
@@ -42,6 +44,7 @@ test("Reviews and Judge SSO tokens round-trip with strict audience & secret isol
   assert.equal(verifyReviewsSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 61_000 }), null);
   assert.equal(verifyReviewsSsoToken(reviewsToken, { secret: OTHER_SECRET, nowMs: now + 1000 }), null);
   assert.equal(verifyJudgeSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 1000 }), null);
+  assert.equal(verifyAnalyticsSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 1000 }), null);
   assert.equal(verifyPolicySnapshotToken(reviewsToken, { secret: SECRET, expectedAud: "reviews" }), null);
 
   // Judge token enforces CSRF state
@@ -63,6 +66,31 @@ test("Reviews and Judge SSO tokens round-trip with strict audience & secret isol
   assert.equal(verifiedJudge.aud, "judge");
   assert.equal(verifiedJudge.state, state);
   assert.equal(verifyReviewsSsoToken(judgeToken, { secret: SECRET, nowMs: now + 10_000 }), null);
+  assert.equal(verifyAnalyticsSsoToken(judgeToken, { secret: SECRET, nowMs: now + 10_000 }), null);
+
+  // Analytics token enforces CSRF state and strict aud: "analytics" isolation
+  assert.equal(
+    mintAnalyticsSsoToken(
+      { sub: "u-3", email: "staff@std.psut.edu.jo", name: "Carol", handle: "carol", roles: ["committee"], isSuper: false, state: "tiny" },
+      { secret: SECRET, nowMs: now },
+    ),
+    null,
+  );
+  const analyticsToken = mintAnalyticsSsoToken(
+    { sub: "u-3", email: "Staff@std.psut.edu.jo", name: "Carol", handle: "carol", roles: ["committee", "committee"], isSuper: false, state },
+    { secret: SECRET, nowMs: now },
+  );
+  assert.ok(analyticsToken);
+  const verifiedAnalytics = verifyAnalyticsSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 10_000 });
+  assert.ok(verifiedAnalytics);
+  assert.equal(verifiedAnalytics.aud, "analytics");
+  assert.equal(verifiedAnalytics.email, "staff@std.psut.edu.jo");
+  assert.deepEqual(verifiedAnalytics.roles, ["committee"]);
+  assert.equal(verifiedAnalytics.state, state);
+  assert.equal(verifyAnalyticsSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 61_000 }), null);
+  assert.equal(verifyAnalyticsSsoToken(analyticsToken, { secret: OTHER_SECRET, nowMs: now + 10_000 }), null);
+  assert.equal(verifyJudgeSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 10_000 }), null);
+  assert.equal(verifyReviewsSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 10_000 }), null);
 });
 
 test("PolicySnapshot tokens enforce signature, audience, anti-rollback version, maxAge, and deterministic ETag", () => {

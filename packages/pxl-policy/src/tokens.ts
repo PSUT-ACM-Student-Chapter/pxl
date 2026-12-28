@@ -247,6 +247,90 @@ export function verifyJudgeSsoToken(
 }
 
 // ---------------------------------------------------------------------------
+// Cross-domain SSO Handoff Tokens: Arena -> Analytics (`aud: "analytics"`)
+// Uses dedicated `PXL_ANALYTICS_SSO_SECRET` + CSRF `state` bound to a host-only cookie.
+// ---------------------------------------------------------------------------
+
+export type AnalyticsSsoPayload = {
+  v: 1;
+  aud: "analytics";
+  sub: string;
+  email: string;
+  name: string;
+  handle: string | null;
+  roles: string[];
+  isSuper: boolean;
+  state: string;
+  exp: number;
+  nonce: string;
+};
+
+/** Mint a 60-second HMAC-signed SSO handoff token for `analytics.psutacm.com`. */
+export function mintAnalyticsSsoToken(
+  input: Omit<AnalyticsSsoPayload, "v" | "aud" | "exp" | "nonce">,
+  opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
+): string | null {
+  const secret = normalizeSecret(opts.secret);
+  if (!secret || !isValidJudgeSsoState(input.state)) return null;
+  const nowMs = opts.nowMs ?? Date.now();
+  const payload: AnalyticsSsoPayload = {
+    v: 1,
+    aud: "analytics",
+    sub: input.sub,
+    email: input.email.trim().toLowerCase(),
+    name: input.name.trim().slice(0, 80),
+    handle: input.handle,
+    roles: [...new Set(input.roles)],
+    isSuper: Boolean(input.isSuper),
+    state: input.state,
+    exp: nowMs + (opts.ttlMs ?? SSO_TTL_MS),
+    nonce: randomBytes(12).toString("base64url"),
+  };
+  return encodeAndSign(SSO_DOMAIN, payload, secret, MAX_SSO_TOKEN_BYTES);
+}
+
+/** Verify a signed Analytics SSO handoff token and return its payload, or null if invalid/expired. */
+export function verifyAnalyticsSsoToken(
+  token: string | null | undefined,
+  opts: { secret: string | null | undefined; nowMs?: number },
+): AnalyticsSsoPayload | null {
+  const raw = verifyAndDecode(SSO_DOMAIN, token, opts.secret, MAX_SSO_TOKEN_BYTES);
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = raw as Partial<AnalyticsSsoPayload>;
+  const nowMs = opts.nowMs ?? Date.now();
+  if (
+    parsed.v !== 1 ||
+    parsed.aud !== "analytics" ||
+    typeof parsed.sub !== "string" ||
+    !parsed.sub ||
+    typeof parsed.email !== "string" ||
+    !parsed.email.includes("@") ||
+    typeof parsed.name !== "string" ||
+    !isValidJudgeSsoState(parsed.state) ||
+    typeof parsed.exp !== "number" ||
+    !Number.isFinite(parsed.exp) ||
+    parsed.exp <= nowMs ||
+    typeof parsed.nonce !== "string" ||
+    parsed.nonce.length < 8
+  ) {
+    return null;
+  }
+  return {
+    v: 1,
+    aud: "analytics",
+    sub: parsed.sub,
+    email: parsed.email.trim().toLowerCase(),
+    name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
+    handle: typeof parsed.handle === "string" ? parsed.handle : null,
+    roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
+    isSuper: Boolean(parsed.isSuper),
+    state: parsed.state,
+    exp: parsed.exp,
+    nonce: parsed.nonce,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Signed Policy Snapshot Envelopes (`pxl-policy-snapshot:v1`)
 // Used to distribute cached, verifiable, monotonically versioned PolicySnapshots
 // from Arena (control plane) to subscriber apps (Reviews, IDE, future apps).

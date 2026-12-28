@@ -1,6 +1,8 @@
 import {
+  ANALYTICS_FEATURES,
   IDE_FEATURES,
   REVIEWS_FEATURES,
+  isAnalyticsFeatureKey,
   isIdeFeatureKey,
   isReviewsFeatureKey,
   projectCapabilitiesForApp,
@@ -29,11 +31,11 @@ export type ArenaStaffCandidate = {
 
 /**
  * Project Arena's full policy snapshot + candidate staff list into a minimal,
- * least-privilege snapshot for a subscriber app ("reviews" or "ide").
+ * least-privilege snapshot for a subscriber app ("reviews", "analytics", or "ide").
  *
  * Security & privacy invariants:
- * - For "reviews": includes ONLY staff principals holding a super role/flag/bootstrap
- *   email, a Reviews-scoped role, or a Reviews feature override — NEVER regular students
+ * - For "reviews" & "analytics": includes ONLY staff principals holding a super role/flag/bootstrap
+ *   email, a target-app-scoped role, or a target-app feature override — NEVER regular students
  *   and NEVER banned/ephemeral test accounts (even if listed in `ADMIN_EMAILS`).
  *   Strips audience rules on `reviews.submissions`.
  * - For "ide": includes ONLY `ide.*` feature policies — NEVER `principals` (safe for public fetch).
@@ -57,14 +59,17 @@ export function projectSnapshotForApp(params: {
     return { roles: [], features: ideFeatures };
   }
 
-  // Reviews projection: keep super roles and roles granting at least one Reviews capability.
+  const targetFeatures = app === "analytics" ? ANALYTICS_FEATURES : REVIEWS_FEATURES;
+  const isTargetFeature = app === "analytics" ? isAnalyticsFeatureKey : isReviewsFeatureKey;
+
+  // Staff-app projection ("reviews" or "analytics"): keep super roles and roles granting at least one target capability.
   const projectedRoles: RoleRecord[] = [];
   const relevantRoleSlugs = new Set<string>();
   const superRoleSlugs = new Set<string>();
 
   for (const r of roles) {
     const isSuper = r.isSuper || r.capabilities.includes("*");
-    const projectedCaps = projectCapabilitiesForApp(r.capabilities, "reviews");
+    const projectedCaps = projectCapabilitiesForApp(r.capabilities, app);
     if (!isSuper && projectedCaps.length === 0) continue;
     projectedRoles.push({
       ...r,
@@ -75,15 +80,15 @@ export function projectSnapshotForApp(params: {
     if (isSuper) superRoleSlugs.add(r.slug);
   }
 
-  // Project only Reviews features; enforce anonymity invariant on reviews.submissions.
+  // Project only target app features; enforce anonymity invariant on reviews.submissions.
   const projectedFeatures: Record<string, FeaturePolicyRecord> = {};
-  for (const def of REVIEWS_FEATURES) {
+  for (const def of targetFeatures) {
     if (!Object.hasOwn(features, def.key)) continue;
     const row = features[def.key];
     projectedFeatures[def.key] = def.key === "reviews.submissions" ? { ...row, audience: {} } : row;
   }
 
-  // Project only active, non-banned, non-test staff principals relevant to Reviews.
+  // Project only active, non-banned, non-test staff principals relevant to the target app.
   const bootstrapSet = new Set((params.bootstrapAdminEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean));
   const excludedEmails = new Set<string>();
   const principalsByEmail = new Map<string, PolicyPrincipalRecord>();
@@ -105,14 +110,14 @@ export function projectSnapshotForApp(params: {
     const matchedRoles = [...allSlugs].filter((slug) => relevantRoleSlugs.has(slug));
     const isSuper = candidate.isAdmin || bootstrapSet.has(email) || matchedRoles.some((slug) => superRoleSlugs.has(slug));
 
-    const reviewsOverrides: Record<string, OverrideEffect> = {};
+    const appOverrides: Record<string, OverrideEffect> = {};
     for (const [key, effect] of Object.entries(candidate.featureOverrides)) {
-      if (isReviewsFeatureKey(key) && key !== "reviews.submissions") {
-        reviewsOverrides[key] = effect;
+      if (isTargetFeature(key) && key !== "reviews.submissions") {
+        appOverrides[key] = effect;
       }
     }
 
-    if (!isSuper && matchedRoles.length === 0 && Object.keys(reviewsOverrides).length === 0) {
+    if (!isSuper && matchedRoles.length === 0 && Object.keys(appOverrides).length === 0) {
       continue;
     }
 
@@ -121,11 +126,11 @@ export function projectSnapshotForApp(params: {
       name: candidate.name ? candidate.name.trim().slice(0, 80) : null,
       roles: matchedRoles.sort(),
       isSuper,
-      ...(Object.keys(reviewsOverrides).length > 0 ? { featureOverrides: reviewsOverrides } : {}),
+      ...(Object.keys(appOverrides).length > 0 ? { featureOverrides: appOverrides } : {}),
     });
   }
 
-  // Ensure bootstrap super-admins without an Arena DB row yet still retain super access in Reviews,
+  // Ensure bootstrap super-admins without an Arena DB row yet still retain super access,
   // unless their Arena account is explicitly banned or ephemeral.
   for (const email of bootstrapSet) {
     if (!email.includes("@") || principalsByEmail.has(email) || excludedEmails.has(email)) continue;
@@ -163,5 +168,6 @@ export function resolveReviewsPolicySyncUrl(opts?: {
 export function isAppFeatureKeyFor(app: PxlApp, key: string): boolean {
   if (app === "reviews") return isReviewsFeatureKey(key);
   if (app === "ide") return isIdeFeatureKey(key);
-  return !isReviewsFeatureKey(key) && !isIdeFeatureKey(key);
+  if (app === "analytics") return isAnalyticsFeatureKey(key);
+  return !isReviewsFeatureKey(key) && !isIdeFeatureKey(key) && !isAnalyticsFeatureKey(key);
 }
