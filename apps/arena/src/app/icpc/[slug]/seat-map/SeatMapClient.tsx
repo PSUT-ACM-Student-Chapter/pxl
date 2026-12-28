@@ -41,6 +41,12 @@ import {
   type SeatNumberingScheme,
   type SeatRotation,
 } from "@/lib/icpc-seat-map";
+import {
+  DEFAULT_TOOL_DOCK_PREFS,
+  parseToolDockPrefs,
+  SEAT_MAP_DOCK_STORAGE_KEY,
+  type ToolDockPrefs,
+} from "@/lib/seat-map-dock";
 import { createBlueprintHistoryState, historyReducer } from "@/lib/seat-map-history";
 import { saveSeatMapTemplateAction } from "../../seat-maps/actions";
 import { claimBalloonAction, deliverBalloonAction } from "../balloons/actions";
@@ -54,6 +60,7 @@ import {
 import { downloadLabPng } from "./export-png";
 import { LabCanvas, type CanvasLiveBalloon, type CanvasTool } from "./LabCanvas";
 import { ToolIcon } from "./SeatMapIcons";
+import { ToolDock } from "./ToolDock";
 
 type SeatMapLiveResponse = {
   ok: boolean;
@@ -229,6 +236,49 @@ export function SeatMapClient({
   const [flash, setFlash] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [pending, startTransition] = useTransition();
 
+  // Full-Screen Studio Mode & persisted moveable tool dock preferences
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [dockPrefs, setDockPrefs] = useState<ToolDockPrefs>(DEFAULT_TOOL_DOCK_PREFS);
+  const [studioPanelCollapsed, setStudioPanelCollapsed] = useState(false);
+  const studioStageRef = useRef<HTMLDivElement | null>(null);
+  const dockPrefsHydratedRef = useRef(false);
+
+  useEffect(() => {
+    const id = setTimeout(() => {
+      try {
+        const stored = window.localStorage.getItem(SEAT_MAP_DOCK_STORAGE_KEY);
+        if (stored) setDockPrefs(parseToolDockPrefs(stored));
+      } catch {
+        // Ignore storage restrictions
+      } finally {
+        dockPrefsHydratedRef.current = true;
+      }
+    }, 0);
+    return () => clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    if (!dockPrefsHydratedRef.current) return;
+    try {
+      window.localStorage.setItem(SEAT_MAP_DOCK_STORAGE_KEY, JSON.stringify(dockPrefs));
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [dockPrefs]);
+
+  const toggleFullscreen = useCallback(() => {
+    setIsFullscreen((v) => !v);
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFullscreen]);
+
   const editVersionRef = useRef(0);
   const savedSnapshotRef = useRef<LabBlueprint[]>(blueprints);
   const clipboardRef = useRef<BlueprintSeat[]>([]);
@@ -358,26 +408,59 @@ export function SeatMapClient({
   const isEditingLayout = mode === "edit" && canManage && editSubMode === "layout";
   const isAssigningTeams = !isTemplateMode && mode === "edit" && canManage && editSubMode === "assign";
 
-  // Keyboard shortcuts while editing layout (and Escape dismissal for lab-delete confirm in any edit submode)
+  const toggleLockBackground = useCallback(() => {
+    const next = !lockBackground;
+    setLockBackground(next);
+    if (next && activeLab) {
+      setSelectedIds((prev) => {
+        const kept = new Set<string>();
+        for (const s of activeLab.seats) {
+          if (s.kind === "seat" && prev.has(s.id)) kept.add(s.id);
+        }
+        return kept;
+      });
+    }
+  }, [lockBackground, activeLab]);
+
+  // Keyboard shortcuts while editing layout + layered Escape dismissal (confirm -> popovers -> selection/tool -> fullscreen)
   useEffect(() => {
-    if ((!isEditingLayout || !activeLab) && !confirmDeleteLabId) return;
+    if ((!isEditingLayout || !activeLab) && !confirmDeleteLabId && !isFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && confirmDeleteLabId) {
-        e.preventDefault();
-        setConfirmDeleteLabId(null);
-        return;
-      }
-      if (!isEditingLayout || !activeLab) return;
       const target = e.target as HTMLElement | null;
-      if (
+      const inEditable = Boolean(
         target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable),
+      );
+      if (e.key === "Escape") {
+        if (confirmDeleteLabId) {
+          e.preventDefault();
+          setConfirmDeleteLabId(null);
+          return;
+        }
+        if (inEditable) return;
+        if (extrasOpen !== "none" || saveAsTemplateOpen) {
+          e.preventDefault();
+          setExtrasOpen("none");
+          setSaveAsTemplateOpen(false);
+          return;
+        }
+        if (selectedIds.size > 0 || selectedTeamForTap || (isEditingLayout && tool !== "select")) {
+          e.preventDefault();
+          setSelectedIds(new Set());
+          setSelectedTeamForTap(null);
+          if (isEditingLayout) setTool("select");
+          return;
+        }
+        if (isFullscreen) {
+          e.preventDefault();
+          setIsFullscreen(false);
+        }
         return;
       }
+      if (!isEditingLayout || !activeLab || inEditable) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
@@ -484,12 +567,6 @@ export function SeatMapClient({
         }));
         return;
       }
-      if (e.key === "Escape") {
-        setSelectedIds(new Set());
-        setTool("select");
-        setExtrasOpen("none");
-        return;
-      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "?") {
         e.preventDefault();
@@ -509,7 +586,7 @@ export function SeatMapClient({
       else if (lower === "z") setTool("proctor");
       else if (lower === "e") setTool("erase");
       else if (lower === "g") setSnapEnabled((v) => !v);
-      else if (lower === "l") setLockBackground((v) => !v);
+      else if (lower === "l") toggleLockBackground();
       else if (lower === "q" && selectedIds.size > 0) {
         const step = e.shiftKey ? 90 : 15;
         updateActiveLab((lab) => ({
@@ -524,7 +601,21 @@ export function SeatMapClient({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isEditingLayout, activeLab, selectedIds, confirmDeleteLabId, handleUndo, handleRedo, updateActiveLab]);
+  }, [
+    isEditingLayout,
+    activeLab,
+    selectedIds,
+    selectedTeamForTap,
+    tool,
+    extrasOpen,
+    saveAsTemplateOpen,
+    confirmDeleteLabId,
+    isFullscreen,
+    handleUndo,
+    handleRedo,
+    toggleLockBackground,
+    updateActiveLab,
+  ]);
 
   // Place item(s) on canvas click or click-drag box
   const handlePlaceAt = useCallback(
@@ -935,249 +1026,570 @@ export function SeatMapClient({
     }
   }
 
-  return (
-    <div className="space-y-4">
-      {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/30 pb-3 print:hidden">
-        <div className="space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink/70">
-            {isTemplateMode ? (
-              <Link href="/icpc?tab=seat-maps" className="hover:text-ink hover:underline">
-                ← Reusable Seat Maps
-              </Link>
-            ) : (
-              <Link href={`/icpc/${contest.slug}`} className="hover:text-ink hover:underline">
-                ← {contest.title}
-              </Link>
-            )}
-            <span>·</span>
-            <span>{isParticipantView ? "Find My Seat" : "Interactive Lab Canvas"}</span>
-          </div>
-          <h1 className="font-pixel text-base text-title sm:text-lg">
-            {isTemplateMode ? templateName || "Seat Map Template" : `${contest.title} · Seat Map`}
-          </h1>
-        </div>
+  const hasStudioPanelContent = isEditingLayout
+    ? selectedItems.length > 0
+    : isAssigningTeams
+      ? true
+      : Boolean(singleSelected && singleSelected.kind === "seat");
+  const studioPanelSide: "left" | "right" = isEditingLayout
+    ? dockPrefs.mode === "right"
+      ? "left"
+      : "right"
+    : dockPrefs.drawerSide;
+  const showExtrasDrawer =
+    mode === "edit" &&
+    canManage &&
+    Boolean(activeLab) &&
+    editSubMode === "layout" &&
+    (extrasOpen !== "none" || saveAsTemplateOpen);
 
-        {/* Mode Switcher & Primary Save */}
-        <div className="flex flex-wrap items-center gap-2">
-          {!isTemplateMode && !isParticipantView && canManage && (
-            <div className="flex border-2 border-line bg-surface font-mono text-xs">
+  return (
+    <div
+      className={
+        isFullscreen
+          ? "fixed inset-0 z-50 flex flex-col overflow-hidden bg-panel print:static print:block print:h-auto"
+          : "space-y-4"
+      }
+    >
+      {/* Full-Screen Studio Slim Top Bar */}
+      {isFullscreen && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="z-30 flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/40 bg-surface/95 px-3 py-1.5 font-mono text-xs backdrop-blur-xs print:hidden"
+        >
+          {/* Left: Lab Tabs + Quick Lab Name + Stats */}
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {blueprints.map((lab) => {
+              const active = lab.id === activeLab?.id;
+              const s = summarizeLabBlueprint(lab);
+              return (
+                <button
+                  key={lab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveLabId(lab.id);
+                    setSelectedIds(new Set());
+                  }}
+                  className={`border px-2 py-1 text-[11px] font-bold transition-colors ${
+                    active
+                      ? "border-acm bg-acm text-white"
+                      : "border-line/40 bg-panel text-ink/85 hover:border-line"
+                  }`}
+                >
+                  {lab.name} <span className="opacity-75">({s.activePcs})</span>
+                </button>
+              );
+            })}
+            {mode === "edit" && canManage && (
               <button
                 type="button"
-                aria-pressed={mode === "live"}
-                onClick={() => {
-                  setMode("live");
-                  setSelectedTeamForTap(null);
-                }}
-                className={`px-3 py-1.5 font-bold ${mode === "live" ? "bg-ink text-surface" : "text-ink/75 hover:bg-panel"}`}
+                onClick={handleAddLab}
+                className="border border-dashed border-line/50 bg-panel px-2 py-1 text-[11px] font-bold text-ink/75 hover:border-acm hover:text-acm"
+                title="Add a new lab"
               >
-                LIVE OPS
+                + LAB
               </button>
+            )}
+            {activeLab && labSummary && (
+              <span className="hidden items-center gap-1.5 pl-1 text-[11px] text-ink/65 xl:inline-flex">
+                <span>
+                  <strong className="text-title">{labSummary.activePcs}</strong> PCs
+                </span>
+                {!isTemplateMode && (
+                  <>
+                    <span>·</span>
+                    <span>
+                      <strong className="text-title">{teamBySeatId.size}</strong> seated
+                    </span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+
+          {/* Center: Mode Switches or Search */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!isTemplateMode && !isParticipantView && canManage && (
+              <div className="flex border border-line bg-panel text-[11px]">
+                <button
+                  type="button"
+                  aria-pressed={mode === "live"}
+                  onClick={() => {
+                    setMode("live");
+                    setSelectedTeamForTap(null);
+                    setExtrasOpen("none");
+                  }}
+                  className={`px-2 py-1 font-bold ${mode === "live" ? "bg-ink text-surface" : "text-ink/75 hover:bg-surface"}`}
+                >
+                  LIVE
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === "edit"}
+                  onClick={() => setMode("edit")}
+                  className={`px-2 py-1 font-bold ${mode === "edit" ? "bg-acm text-white" : "text-ink/75 hover:bg-surface"}`}
+                >
+                  EDIT
+                </button>
+              </div>
+            )}
+
+            {mode === "edit" && canManage && !isTemplateMode && (
+              <div className="flex border border-line bg-panel text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditSubMode("layout");
+                    setSelectedTeamForTap(null);
+                  }}
+                  className={`px-2 py-1 font-bold ${
+                    editSubMode === "layout" ? "bg-acm text-white" : "text-ink/75 hover:bg-surface"
+                  }`}
+                >
+                  1. LAYOUT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditSubMode("assign");
+                    setTool("select");
+                    setExtrasOpen("none");
+                    setStudioPanelCollapsed(false);
+                  }}
+                  className={`px-2 py-1 font-bold ${
+                    editSubMode === "assign" ? "bg-acm text-white" : "text-ink/75 hover:bg-surface"
+                  }`}
+                >
+                  2. ASSIGN ({unseatedTeams.length})
+                </button>
+              </div>
+            )}
+
+            {isParticipantView && participantSeatInfo && (
               <button
                 type="button"
-                aria-pressed={mode === "edit"}
-                onClick={() => setMode("edit")}
-                className={`px-3 py-1.5 font-bold ${mode === "edit" ? "bg-acm text-white" : "text-ink/75 hover:bg-panel"}`}
+                onClick={() => {
+                  setActiveLabId(participantSeatInfo.labId);
+                  setSelectedIds(new Set([participantSeatInfo.seatId]));
+                  setFocusRequest({ seatId: participantSeatInfo.seatId, seq: Date.now() });
+                }}
+                className="btn btn-primary px-2.5 py-1 text-[11px]"
+                title={`Center map on ${participantSeatInfo.labName} · ${participantSeatInfo.seatLabel}`}
               >
-                EDIT MAP
+                🎯 {participantSeatInfo.seatLabel}
+              </button>
+            )}
+
+            {!isEditingLayout && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  jumpToSearchMatch();
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="search"
+                  value={mapSearch}
+                  onChange={(e) => setMapSearch(e.target.value)}
+                  placeholder={`Find seat or ${occupantNoun.toLowerCase()}…`}
+                  className="w-36 border border-line/50 bg-panel px-2 py-1 text-[11px] text-ink sm:w-44"
+                />
+              </form>
+            )}
+          </div>
+
+          {/* Right: Compact Edit Utilities + Save + Exit Fullscreen */}
+          <div className="flex flex-wrap items-center gap-1">
+            {isEditingLayout && activeLab && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={undoStack.length === 0}
+                  className="border border-line/40 bg-panel px-2 py-1 text-[11px] font-bold text-ink disabled:opacity-35 hover:border-line"
+                  title="Undo (Ctrl+Z)"
+                  aria-label="Undo"
+                >
+                  ↶
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={redoStack.length === 0}
+                  className="border border-line/40 bg-panel px-2 py-1 text-[11px] font-bold text-ink disabled:opacity-35 hover:border-line"
+                  title="Redo (Ctrl+Y)"
+                  aria-label="Redo"
+                >
+                  ↷
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSnapEnabled((v) => !v)}
+                  className={`border px-2 py-1 text-[11px] font-bold ${
+                    snapEnabled
+                      ? "border-acm bg-acm/20 text-title"
+                      : "border-line/40 bg-panel text-ink/70"
+                  }`}
+                  title="Toggle snap-to-grid (G)"
+                  aria-label="Toggle snap-to-grid"
+                  aria-pressed={snapEnabled}
+                >
+                  🧲
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleLockBackground}
+                  className={`border px-2 py-1 text-[11px] font-bold ${
+                    lockBackground
+                      ? "border-amber-500 bg-amber-500/20 text-title"
+                      : "border-line/40 bg-panel text-ink/75"
+                  }`}
+                  title="Lock walls, desks & landmarks (L)"
+                  aria-label={lockBackground ? "Unlock walls and desks" : "Lock walls and desks"}
+                  aria-pressed={lockBackground}
+                >
+                  {lockBackground ? "🔒" : "🔓"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmPreset(false);
+                    setExtrasOpen((v) => (v === "presets" ? "none" : "presets"));
+                  }}
+                  aria-expanded={extrasOpen === "presets"}
+                  className={`border px-2 py-1 text-[11px] font-bold ${
+                    extrasOpen === "presets"
+                      ? "border-acm bg-acm text-white"
+                      : "border-line/40 bg-panel text-ink/85 hover:border-line"
+                  }`}
+                >
+                  PRESET
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExtrasOpen((v) => (v === "renumber" ? "none" : "renumber"))}
+                  title="Renumber seats"
+                  aria-label="Renumber seats"
+                  aria-expanded={extrasOpen === "renumber"}
+                  className={`border px-2 py-1 text-[11px] font-bold ${
+                    extrasOpen === "renumber"
+                      ? "border-acm bg-acm text-white"
+                      : "border-line/40 bg-panel text-ink/85 hover:border-line"
+                  }`}
+                >
+                  #
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExtrasOpen((v) => (v === "room" ? "none" : "room"))}
+                  aria-expanded={extrasOpen === "room"}
+                  className={`border px-2 py-1 text-[11px] font-bold ${
+                    extrasOpen === "room"
+                      ? "border-acm bg-acm text-white"
+                      : "border-line/40 bg-panel text-ink/85 hover:border-line"
+                  }`}
+                >
+                  ⚙ ROOM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExtrasOpen((v) => (v === "shortcuts" ? "none" : "shortcuts"))}
+                  title="Keyboard shortcuts (?)"
+                  aria-label="Keyboard shortcuts"
+                  aria-expanded={extrasOpen === "shortcuts"}
+                  className={`border px-2 py-1 text-[11px] font-bold ${
+                    extrasOpen === "shortcuts"
+                      ? "border-acm bg-acm text-white"
+                      : "border-line/40 bg-panel text-ink/85 hover:border-line"
+                  }`}
+                >
+                  ?
+                </button>
+              </>
+            )}
+
+            {mode === "edit" && canManage && (
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={pending}
+                className={`btn px-2.5 py-1 text-[11px] ${dirty ? "btn-primary" : "btn-ghost"}`}
+              >
+                {pending ? "SAVING…" : dirty ? "💾 SAVE *" : "✓ SAVED"}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="btn btn-ghost px-2.5 py-1 text-[11px] font-bold"
+              title="Exit Full-Screen Studio (Shift+F)"
+            >
+              ✕ EXIT
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Normal-Mode Header, Template Info, Participant Banner, Flash & Lab Tabs */}
+      {!isFullscreen && (
+        <>
+          {/* Header Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/30 pb-3 print:hidden">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink/70">
+                {isTemplateMode ? (
+                  <Link href="/icpc?tab=seat-maps" className="hover:text-ink hover:underline">
+                    ← Reusable Seat Maps
+                  </Link>
+                ) : (
+                  <Link href={`/icpc/${contest.slug}`} className="hover:text-ink hover:underline">
+                    ← {contest.title}
+                  </Link>
+                )}
+                <span>·</span>
+                <span>{isParticipantView ? "Find My Seat" : "Interactive Lab Canvas"}</span>
+              </div>
+              <h1 className="font-pixel text-base text-title sm:text-lg">
+                {isTemplateMode ? templateName || "Seat Map Template" : `${contest.title} · Seat Map`}
+              </h1>
+            </div>
+
+            {/* Mode Switcher & Primary Save */}
+            <div className="flex flex-wrap items-center gap-2">
+              {!isTemplateMode && !isParticipantView && canManage && (
+                <div className="flex border-2 border-line bg-surface font-mono text-xs">
+                  <button
+                    type="button"
+                    aria-pressed={mode === "live"}
+                    onClick={() => {
+                      setMode("live");
+                      setSelectedTeamForTap(null);
+                    }}
+                    className={`px-3 py-1.5 font-bold ${mode === "live" ? "bg-ink text-surface" : "text-ink/75 hover:bg-panel"}`}
+                  >
+                    LIVE OPS
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={mode === "edit"}
+                    onClick={() => setMode("edit")}
+                    className={`px-3 py-1.5 font-bold ${mode === "edit" ? "bg-acm text-white" : "text-ink/75 hover:bg-panel"}`}
+                  >
+                    EDIT MAP
+                  </button>
+                </div>
+              )}
+
+              {mode === "edit" && canManage && (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={pending}
+                  className={`btn text-xs ${dirty ? "btn-primary" : "btn-ghost"}`}
+                >
+                  {pending ? "SAVING…" : dirty ? "💾 SAVE CHANGES *" : "✓ SAVED"}
+                </button>
+              )}
+
+              {activeLab && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  className="btn btn-ghost text-xs"
+                  title="Expand into Full-Screen Studio Mode (Shift+F)"
+                >
+                  ⤢ FULLSCREEN
+                </button>
+              )}
+
+              {activeLab && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadLabPng(
+                      activeLab,
+                      teamBySeatId,
+                      isTemplateMode ? templateName : contest.title,
+                    ).catch((err) =>
+                      setFlash({
+                        kind: "err",
+                        text: err instanceof Error ? err.message : "Failed to export PNG.",
+                      }),
+                    );
+                  }}
+                  className="btn btn-ghost text-xs"
+                  title="Download crisp 2× PNG image for Discord or WhatsApp"
+                >
+                  ⬇ PNG
+                </button>
+              )}
+
+              {!isTemplateMode && (
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="btn btn-ghost text-xs"
+                  title="Print lab seat map"
+                >
+                  🖨 PRINT
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Template Name / Description Bar (when editing a reusable template) */}
+          {isTemplateMode && (
+            <div className="grid gap-3 border-2 border-line/40 bg-panel/60 p-3 font-mono text-xs sm:grid-cols-2 print:hidden">
+              <label className="space-y-1">
+                <span className="block text-[10px] font-bold uppercase text-ink/70">Template Name</span>
+                <input
+                  type="text"
+                  value={templateName}
+                  onChange={(e) => {
+                    setTemplateName(e.target.value);
+                    dispatchHistory({ type: "MARK_DIRTY" });
+                  }}
+                  maxLength={80}
+                  className="w-full border-2 border-line/50 bg-surface px-2.5 py-1.5 text-xs text-ink"
+                  placeholder="e.g. PSUT CS Labs 301 & 302"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block text-[10px] font-bold uppercase text-ink/70">Description</span>
+                <input
+                  type="text"
+                  value={templateDescription}
+                  onChange={(e) => {
+                    setTemplateDescription(e.target.value);
+                    dispatchHistory({ type: "MARK_DIRTY" });
+                  }}
+                  maxLength={240}
+                  className="w-full border-2 border-line/50 bg-surface px-2.5 py-1.5 text-xs text-ink"
+                  placeholder="Optional note (e.g. L-shaped lab, 3-chair pods)"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* Participant "Find My Seat" Banner */}
+          {isParticipantView && participantTeam && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-acm bg-acm/10 px-4 py-3">
+              <div className="space-y-0.5">
+                <p className="font-pixel text-[10px] text-acm">★ YOUR ASSIGNED SEAT</p>
+                <p className="font-term text-base text-title">
+                  <strong>{participantTeam.name}</strong>
+                  {participantSeatInfo ? (
+                    <>
+                      {" "}
+                      — <strong>{participantSeatInfo.labName}</strong> · Seat{" "}
+                      <strong className="underline">{participantSeatInfo.seatLabel}</strong>
+                    </>
+                  ) : participantTeam.lab && participantTeam.seat ? (
+                    <>
+                      {" "}
+                      — <strong>{participantTeam.lab}</strong> · Seat <strong>{participantTeam.seat}</strong>
+                    </>
+                  ) : (
+                    <span className="text-ink/70"> — Seat not assigned yet. Check back soon!</span>
+                  )}
+                </p>
+              </div>
+              {participantSeatInfo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveLabId(participantSeatInfo.labId);
+                    setSelectedIds(new Set([participantSeatInfo.seatId]));
+                    setFocusRequest({ seatId: participantSeatInfo.seatId, seq: Date.now() });
+                  }}
+                  className="btn btn-primary text-xs"
+                >
+                  🎯 CENTER ON MY SEAT
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Flash Message */}
+          {flash && (
+            <div
+              className={`flex items-center justify-between gap-2 border-2 px-3 py-2 font-mono text-xs print:hidden ${
+                flash.kind === "ok"
+                  ? "border-emerald-600 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
+                  : "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
+              }`}
+            >
+              <span>{flash.text}</span>
+              <button type="button" onClick={() => setFlash(null)} className="font-bold opacity-70 hover:opacity-100">
+                ✕
               </button>
             </div>
           )}
 
-          {mode === "edit" && canManage && (
-            <button
-              type="button"
-              onClick={handleSave}
-              disabled={pending}
-              className={`btn text-xs ${dirty ? "btn-primary" : "btn-ghost"}`}
-            >
-              {pending ? "SAVING…" : dirty ? "💾 SAVE CHANGES *" : "✓ SAVED"}
-            </button>
-          )}
-
-          {activeLab && (
-            <button
-              type="button"
-              onClick={() => {
-                void downloadLabPng(
-                  activeLab,
-                  teamBySeatId,
-                  isTemplateMode ? templateName : contest.title,
-                ).catch((err) =>
-                  setFlash({
-                    kind: "err",
-                    text: err instanceof Error ? err.message : "Failed to export PNG.",
-                  }),
+          {/* Lab Tabs + Quick Search + Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {blueprints.map((lab) => {
+                const active = lab.id === activeLab?.id;
+                const s = summarizeLabBlueprint(lab);
+                return (
+                  <button
+                    key={lab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveLabId(lab.id);
+                      setSelectedIds(new Set());
+                    }}
+                    className={`border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
+                      active
+                        ? "border-acm bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
+                        : "border-line/40 bg-surface text-ink/85 hover:border-line"
+                    }`}
+                  >
+                    {lab.name}{" "}
+                    <span className="opacity-80">({s.activePcs})</span>
+                  </button>
                 );
-              }}
-              className="btn btn-ghost text-xs"
-              title="Download crisp 2× PNG image for Discord or WhatsApp"
-            >
-              ⬇ PNG
-            </button>
-          )}
-
-          {!isTemplateMode && (
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="btn btn-ghost text-xs"
-              title="Print lab seat map"
-            >
-              🖨 PRINT
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Template Name / Description Bar (when editing a reusable template) */}
-      {isTemplateMode && (
-        <div className="grid gap-3 border-2 border-line/40 bg-panel/60 p-3 font-mono text-xs sm:grid-cols-2 print:hidden">
-          <label className="space-y-1">
-            <span className="block text-[10px] font-bold uppercase text-ink/70">Template Name</span>
-            <input
-              type="text"
-              value={templateName}
-              onChange={(e) => {
-                setTemplateName(e.target.value);
-                dispatchHistory({ type: "MARK_DIRTY" });
-              }}
-              maxLength={80}
-              className="w-full border-2 border-line/50 bg-surface px-2.5 py-1.5 text-xs text-ink"
-              placeholder="e.g. PSUT CS Labs 301 & 302"
-            />
-          </label>
-          <label className="space-y-1">
-            <span className="block text-[10px] font-bold uppercase text-ink/70">Description</span>
-            <input
-              type="text"
-              value={templateDescription}
-              onChange={(e) => {
-                setTemplateDescription(e.target.value);
-                dispatchHistory({ type: "MARK_DIRTY" });
-              }}
-              maxLength={240}
-              className="w-full border-2 border-line/50 bg-surface px-2.5 py-1.5 text-xs text-ink"
-              placeholder="Optional note (e.g. L-shaped lab, 3-chair pods)"
-            />
-          </label>
-        </div>
-      )}
-
-      {/* Participant "Find My Seat" Banner */}
-      {isParticipantView && participantTeam && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-acm bg-acm/10 px-4 py-3">
-          <div className="space-y-0.5">
-            <p className="font-pixel text-[10px] text-acm">★ YOUR ASSIGNED SEAT</p>
-            <p className="font-term text-base text-title">
-              <strong>{participantTeam.name}</strong>
-              {participantSeatInfo ? (
-                <>
-                  {" "}
-                  — <strong>{participantSeatInfo.labName}</strong> · Seat{" "}
-                  <strong className="underline">{participantSeatInfo.seatLabel}</strong>
-                </>
-              ) : participantTeam.lab && participantTeam.seat ? (
-                <>
-                  {" "}
-                  — <strong>{participantTeam.lab}</strong> · Seat <strong>{participantTeam.seat}</strong>
-                </>
-              ) : (
-                <span className="text-ink/70"> — Seat not assigned yet. Check back soon!</span>
+              })}
+              {mode === "edit" && canManage && (
+                <button
+                  type="button"
+                  onClick={handleAddLab}
+                  className="border-2 border-dashed border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink/75 hover:border-acm hover:text-acm"
+                >
+                  + LAB
+                </button>
               )}
-            </p>
-          </div>
-          {participantSeatInfo && (
-            <button
-              type="button"
-              onClick={() => {
-                setActiveLabId(participantSeatInfo.labId);
-                setSelectedIds(new Set([participantSeatInfo.seatId]));
-                setFocusRequest({ seatId: participantSeatInfo.seatId, seq: Date.now() });
+            </div>
+
+            {/* Search / Find Seat */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                jumpToSearchMatch();
               }}
-              className="btn btn-primary text-xs"
+              className="flex items-center gap-1.5"
             >
-              🎯 CENTER ON MY SEAT
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Flash Message */}
-      {flash && (
-        <div
-          className={`flex items-center justify-between gap-2 border-2 px-3 py-2 font-mono text-xs print:hidden ${
-            flash.kind === "ok"
-              ? "border-emerald-600 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
-              : "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
-          }`}
-        >
-          <span>{flash.text}</span>
-          <button type="button" onClick={() => setFlash(null)} className="font-bold opacity-70 hover:opacity-100">
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* Lab Tabs + Quick Search + Summary */}
-      <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {blueprints.map((lab) => {
-            const active = lab.id === activeLab?.id;
-            const s = summarizeLabBlueprint(lab);
-            return (
-              <button
-                key={lab.id}
-                type="button"
-                onClick={() => {
-                  setActiveLabId(lab.id);
-                  setSelectedIds(new Set());
-                }}
-                className={`border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
-                  active
-                    ? "border-acm bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                    : "border-line/40 bg-surface text-ink/85 hover:border-line"
-                }`}
-              >
-                {lab.name}{" "}
-                <span className="opacity-80">({s.activePcs})</span>
+              <input
+                type="search"
+                value={mapSearch}
+                onChange={(e) => setMapSearch(e.target.value)}
+                placeholder={`Find seat or ${occupantNoun.toLowerCase()}…`}
+                className="w-48 border-2 border-line/50 bg-surface px-2.5 py-1 font-mono text-xs text-ink sm:w-56"
+              />
+              <button type="submit" className="btn btn-ghost px-2.5 py-1 text-xs">
+                FIND
               </button>
-            );
-          })}
-          {mode === "edit" && canManage && (
-            <button
-              type="button"
-              onClick={handleAddLab}
-              className="border-2 border-dashed border-line/50 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold text-ink/75 hover:border-acm hover:text-acm"
-            >
-              + LAB
-            </button>
-          )}
-        </div>
+            </form>
+          </div>
+        </>
+      )}
 
-        {/* Search / Find Seat */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            jumpToSearchMatch();
-          }}
-          className="flex items-center gap-1.5"
-        >
-          <input
-            type="search"
-            value={mapSearch}
-            onChange={(e) => setMapSearch(e.target.value)}
-            placeholder={`Find seat or ${occupantNoun.toLowerCase()}…`}
-            className="w-48 border-2 border-line/50 bg-surface px-2.5 py-1 font-mono text-xs text-ink sm:w-56"
-          />
-          <button type="submit" className="btn btn-ghost px-2.5 py-1 text-xs">
-            FIND
-          </button>
-        </form>
-      </div>
-
-      {/* Edit Mode Sub-Bar: Layout vs Seat Teams + Lab Settings + Templates */}
-      {mode === "edit" && canManage && activeLab && (
+      {/* Normal-Mode Edit Sub-Bar: Layout vs Seat Teams + Lab Settings + Palette */}
+      {!isFullscreen && mode === "edit" && canManage && activeLab && (
         <div className="space-y-2 border-2 border-line/50 bg-panel/70 p-3 print:hidden">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Sub-mode switch: Edit Layout vs Seat Teams */}
@@ -1312,21 +1724,7 @@ export function SeatMapClient({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setLockBackground((v) => {
-                        const next = !v;
-                        if (next && activeLab) {
-                          setSelectedIds((prev) => {
-                            const kept = new Set<string>();
-                            for (const s of activeLab.seats) {
-                              if (s.kind === "seat" && prev.has(s.id)) kept.add(s.id);
-                            }
-                            return kept;
-                          });
-                        }
-                        return next;
-                      });
-                    }}
+                    onClick={toggleLockBackground}
                     className={`border px-2 py-1 font-bold ${
                       lockBackground
                         ? "border-amber-500 bg-amber-500/20 text-title"
@@ -1484,10 +1882,58 @@ export function SeatMapClient({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Workspace area strictly below the top bar (anchors fullscreen popovers safely even when top bar wraps) */}
+      <div
+        className={
+          isFullscreen
+            ? "relative flex min-h-0 flex-1 flex-col overflow-hidden print:overflow-visible"
+            : "space-y-4"
+        }
+      >
+        {/* Extras Drawers: inline strip in normal mode, floating popover in Full-Screen Studio Mode */}
+        {showExtrasDrawer && activeLab && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className={
+              isFullscreen
+                ? "pointer-events-auto absolute left-1/2 top-3 z-30 max-h-[72vh] w-[min(92vw,760px)] -translate-x-1/2 overflow-y-auto rounded-md border-2 border-line bg-surface/95 p-3 shadow-[4px_4px_0_0_var(--color-shadow)] backdrop-blur-xs print:hidden"
+                : "border-2 border-line/50 bg-panel/70 p-3 print:hidden"
+            }
+          >
+          {isFullscreen && (
+            <div className="mb-2 flex items-center justify-between border-b border-line/20 pb-1.5 font-mono text-[11px]">
+              <span className="font-bold uppercase text-title">
+                {extrasOpen === "presets"
+                  ? "Starter Presets"
+                  : extrasOpen === "renumber"
+                    ? "Renumber Seats"
+                    : extrasOpen === "room"
+                      ? "Room & Lab Settings"
+                      : extrasOpen === "shortcuts"
+                        ? "Keyboard Shortcuts"
+                        : "Save as Template"}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setExtrasOpen("none");
+                  setSaveAsTemplateOpen(false);
+                }}
+                aria-label="Close panel"
+                className="rounded px-1.5 py-0.5 font-bold text-ink/70 hover:bg-panel hover:text-ink"
+              >
+                ✕
+              </button>
+            </div>
+          )}
 
           {/* Collapsible Drawer: Keyboard Shortcuts Reference */}
           {editSubMode === "layout" && extrasOpen === "shortcuts" && (
-            <div className="grid gap-3 border-t border-line/20 pt-2.5 font-mono text-[11px] sm:grid-cols-3">
+            <div className="grid gap-3 font-mono text-[11px] sm:grid-cols-3">
               <div className="space-y-1">
                 <p className="font-bold uppercase text-title">Tools</p>
                 <p><kbd className="border border-line/40 bg-surface px-1">V</kbd> Select / Box-select · <kbd className="border border-line/40 bg-surface px-1">H</kbd> Pan</p>
@@ -1505,7 +1951,7 @@ export function SeatMapClient({
               </div>
               <div className="space-y-1">
                 <p className="font-bold uppercase text-title">Canvas &amp; Resize</p>
-                <p><kbd className="border border-line/40 bg-surface px-1">Space</kbd> + drag: Pan · <kbd className="border border-line/40 bg-surface px-1">F</kbd> Fit view</p>
+                <p><kbd className="border border-line/40 bg-surface px-1">Space</kbd> + drag: Pan · <kbd className="border border-line/40 bg-surface px-1">F</kbd> Fit · <kbd className="border border-line/40 bg-surface px-1">Shift+F</kbd> Studio</p>
                 <p><kbd className="border border-line/40 bg-surface px-1">+</kbd> / <kbd className="border border-line/40 bg-surface px-1">-</kbd> / <kbd className="border border-line/40 bg-surface px-1">0</kbd> Zoom in, out, 100%</p>
                 <p><strong>Click-drag</strong> with Wall/Desk/Zone to draw exact size</p>
                 <p><strong>Double-click</strong> any item to rename · <strong>Hold Shift</strong> to unsnap</p>
@@ -1681,7 +2127,58 @@ export function SeatMapClient({
 
           {/* Collapsible Drawer: Room Size, Background Image & Templates */}
           {editSubMode === "layout" && extrasOpen === "room" && (
-            <div className="flex flex-wrap items-end gap-4 border-t border-line/20 pt-2.5 font-mono text-xs">
+            <div className="flex flex-wrap items-end gap-4 font-mono text-xs">
+              {isFullscreen && (
+                <>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-bold uppercase text-ink/70">Lab Name</span>
+                    <input
+                      type="text"
+                      value={activeLab.name}
+                      onChange={(e) => {
+                        const val = e.target.value.slice(0, 60);
+                        updateActiveLab((lab) => ({ ...lab, name: val }), "room:name");
+                      }}
+                      className="w-36 border-2 border-line/50 bg-surface px-2 py-1 font-bold text-title"
+                      placeholder="Lab name"
+                    />
+                  </label>
+                  <div className="space-y-1">
+                    <span className="block text-[10px] font-bold uppercase text-ink/70">Occupancy</span>
+                    <div className="flex border-2 border-line/50 bg-surface text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveLab((lab) => ({ ...lab, occupancyMode: "team" as LabOccupancyMode }))
+                        }
+                        className={`px-2 py-1 font-bold ${
+                          activeLab.occupancyMode !== "individual"
+                            ? "bg-acm text-white"
+                            : "text-ink/70 hover:bg-panel"
+                        }`}
+                      >
+                        👥 Teams
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateActiveLab((lab) => ({
+                            ...lab,
+                            occupancyMode: "individual" as LabOccupancyMode,
+                          }))
+                        }
+                        className={`px-2 py-1 font-bold ${
+                          activeLab.occupancyMode === "individual"
+                            ? "bg-acm text-white"
+                            : "text-ink/70 hover:bg-panel"
+                        }`}
+                      >
+                        👤 Solo
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
               <label className="space-y-1">
                 <span className="block text-[10px] font-bold uppercase text-ink/70">Canvas Width (px)</span>
                 <input
@@ -1899,11 +2396,18 @@ export function SeatMapClient({
         </div>
       )}
 
-      {/* Main Workspace: 2D Interactive Canvas + Contextual Right Inspector */}
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <div className="min-w-0 space-y-2">
-          {/* Compact Lab Stats Strip */}
-          {activeLab && labSummary && (
+      {/* Main Workspace: 2D Interactive Canvas + Contextual Inspector / Floating Studio Overlays */}
+      <div
+        ref={studioStageRef}
+        className={
+          isFullscreen
+            ? "relative min-h-0 flex-1 overflow-hidden print:overflow-visible"
+            : "grid gap-4 lg:grid-cols-[1fr_320px]"
+        }
+      >
+        <div className={isFullscreen ? "h-full w-full" : "min-w-0 space-y-2"}>
+          {/* Compact Lab Stats Strip (normal mode; fullscreen shows stats in top bar) */}
+          {!isFullscreen && activeLab && labSummary && (
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-ink/75">
               <div className="flex flex-wrap items-center gap-3">
                 <span>
@@ -1931,51 +2435,73 @@ export function SeatMapClient({
             </div>
           )}
 
-          {/* Floating Multi-Select Alignment Bar right above the canvas */}
-          {isEditingLayout && selectedItems.length >= 2 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border-2 border-acm bg-acm/10 px-2.5 py-1.5 font-mono text-xs print:hidden">
-              <span className="font-bold text-title">
-                {selectedItems.length} selected · Align:
-              </span>
-              <div className="flex flex-wrap items-center gap-1">
-                <button type="button" onClick={() => handleAlign("left")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align left edges">
-                  ⇤ Left
-                </button>
-                <button type="button" onClick={() => handleAlign("center-x")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align horizontal centers">
-                  ↔ Center
-                </button>
-                <button type="button" onClick={() => handleAlign("right")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align right edges">
-                  ⇥ Right
-                </button>
-                <span className="mx-0.5 h-4 w-px bg-line/30" />
-                <button type="button" onClick={() => handleAlign("top")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align top edges">
-                  ⤒ Top
-                </button>
-                <button type="button" onClick={() => handleAlign("center-y")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align vertical centers">
-                  ↕ Middle
-                </button>
-                <button type="button" onClick={() => handleAlign("bottom")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align bottom edges">
-                  ⤓ Bottom
-                </button>
-                <span className="mx-0.5 h-4 w-px bg-line/30" />
-                <button
-                  type="button"
-                  disabled={selectedItems.length < 3}
-                  onClick={() => handleAlign("distribute-x")}
-                  className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink disabled:opacity-40 hover:border-acm"
-                  title="Distribute horizontally evenly (3+ items)"
-                >
-                  ⇔ Space X
-                </button>
-                <button
-                  type="button"
-                  disabled={selectedItems.length < 3}
-                  onClick={() => handleAlign("distribute-y")}
-                  className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink disabled:opacity-40 hover:border-acm"
-                  title="Distribute vertically evenly (3+ items)"
-                >
-                  ⇕ Space Y
-                </button>
+          {/* Multi-Select Alignment Bar: inline above canvas in normal mode, floating clear of open drawers in fullscreen */}
+          {isEditingLayout && selectedItems.length >= 2 && (!isFullscreen || !showExtrasDrawer) && (
+            <div
+              className={
+                isFullscreen
+                  ? `pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center print:hidden ${
+                      hasStudioPanelContent && !studioPanelCollapsed
+                        ? studioPanelSide === "right"
+                          ? "sm:pr-[336px]"
+                          : "sm:pl-[336px]"
+                        : ""
+                    }`
+                  : "print:hidden"
+              }
+            >
+              <div
+                onPointerDown={isFullscreen ? (e) => e.stopPropagation() : undefined}
+                onWheel={isFullscreen ? (e) => e.stopPropagation() : undefined}
+                className={
+                  isFullscreen
+                    ? "pointer-events-auto flex max-w-[min(86vw,640px)] flex-wrap items-center justify-between gap-2 rounded-md border-2 border-acm bg-surface/95 px-2.5 py-1.5 font-mono text-xs shadow-[3px_3px_0_0_var(--color-shadow)] backdrop-blur-xs"
+                    : "flex flex-wrap items-center justify-between gap-2 rounded-md border-2 border-acm bg-acm/10 px-2.5 py-1.5 font-mono text-xs"
+                }
+              >
+                <span className="font-bold text-title">
+                  {selectedItems.length} selected · Align:
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button type="button" onClick={() => handleAlign("left")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align left edges">
+                    ⇤ Left
+                  </button>
+                  <button type="button" onClick={() => handleAlign("center-x")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align horizontal centers">
+                    ↔ Center
+                  </button>
+                  <button type="button" onClick={() => handleAlign("right")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align right edges">
+                    ⇥ Right
+                  </button>
+                  <span className="mx-0.5 h-4 w-px bg-line/30" />
+                  <button type="button" onClick={() => handleAlign("top")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align top edges">
+                    ⤒ Top
+                  </button>
+                  <button type="button" onClick={() => handleAlign("center-y")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align vertical centers">
+                    ↕ Middle
+                  </button>
+                  <button type="button" onClick={() => handleAlign("bottom")} className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-acm" title="Align bottom edges">
+                    ⤓ Bottom
+                  </button>
+                  <span className="mx-0.5 h-4 w-px bg-line/30" />
+                  <button
+                    type="button"
+                    disabled={selectedItems.length < 3}
+                    onClick={() => handleAlign("distribute-x")}
+                    className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink disabled:opacity-40 hover:border-acm"
+                    title="Distribute horizontally evenly (3+ items)"
+                  >
+                    ⇔ Space X
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedItems.length < 3}
+                    onClick={() => handleAlign("distribute-y")}
+                    className="rounded border border-line/40 bg-surface px-2 py-0.5 text-ink disabled:opacity-40 hover:border-acm"
+                    title="Distribute vertically evenly (3+ items)"
+                  >
+                    ⇕ Space Y
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2023,6 +2549,15 @@ export function SeatMapClient({
               highlightTeamId={participantTeam?.id ?? null}
               focusRequest={focusRequest}
               showLiveTelemetry={!isTemplateMode && !isParticipantView}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
+              hideHintBar={isFullscreen && isEditingLayout && dockPrefs.mode === "bottom"}
+              shiftReadoutRight={
+                isFullscreen &&
+                hasStudioPanelContent &&
+                !studioPanelCollapsed &&
+                studioPanelSide === "left"
+              }
             />
           ) : (
             <div className="border-2 border-dashed border-line/40 bg-panel p-10 text-center font-mono text-xs text-ink/70">
@@ -2031,8 +2566,119 @@ export function SeatMapClient({
           )}
         </div>
 
-        {/* Right Panel: Inspector / Unseated Teams / Participant Legend */}
-        <aside className="space-y-3 print:hidden">
+        {/* Fullscreen Floating Flash Toast */}
+        {isFullscreen && flash && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className={`pointer-events-auto absolute left-1/2 z-40 flex max-w-[min(90vw,520px)] -translate-x-1/2 items-center justify-between gap-3 rounded border-2 px-3 py-1.5 font-mono text-xs shadow-[3px_3px_0_0_var(--color-shadow)] print:hidden ${
+              isEditingLayout && dockPrefs.mode === "bottom" ? "bottom-20" : "bottom-14"
+            } ${
+              flash.kind === "ok"
+                ? "border-emerald-600 bg-surface text-emerald-900 dark:text-emerald-200"
+                : "border-signal bg-surface text-rose-800 dark:text-rose-200"
+            }`}
+          >
+            <span>{flash.text}</span>
+            <button
+              type="button"
+              onClick={() => setFlash(null)}
+              aria-label="Dismiss message"
+              className="font-bold opacity-70 hover:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Fullscreen Moveable / Edge-Snappable Tool Dock (Layout Edit Mode) */}
+        {isFullscreen && isEditingLayout && activeLab && (
+          <ToolDock
+            tools={TOOL_BUTTONS}
+            activeTool={tool}
+            onSelectTool={setTool}
+            prefs={dockPrefs}
+            onChangePrefs={setDockPrefs}
+            containerRef={studioStageRef}
+            rowStampCount={rowStampCount}
+            rowStampDirection={rowStampDirection}
+            onChangeRowStampCount={setRowStampCount}
+            onToggleRowStampDirection={() =>
+              setRowStampDirection((d) => (d === "horizontal" ? "vertical" : "horizontal"))
+            }
+          />
+        )}
+
+        {/* Fullscreen Collapsed Inspector / Drawer Re-open Pill */}
+        {isFullscreen && hasStudioPanelContent && studioPanelCollapsed && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setStudioPanelCollapsed(false)}
+            className={`pointer-events-auto absolute top-3 z-20 flex items-center gap-1.5 rounded-md border-2 border-line bg-surface/95 px-2.5 py-1.5 font-mono text-xs font-bold text-title shadow-[2px_2px_0_0_var(--color-shadow)] hover:border-acm print:hidden ${
+              studioPanelSide === "left" ? "left-3" : "right-3"
+            }`}
+          >
+            {isEditingLayout
+              ? `⚙ Inspector (${selectedItems.length})`
+              : isAssigningTeams
+                ? `👥 ${occupantPlural} (${unseatedTeams.length})`
+                : `💺 ${singleSelected?.label ?? "Seat Info"}`}
+          </button>
+        )}
+
+        {/* Right Panel: Inspector / Unseated Teams / Participant Legend (floating collapsible drawer in fullscreen) */}
+        <aside
+          onPointerDown={isFullscreen ? (e) => e.stopPropagation() : undefined}
+          onWheel={isFullscreen ? (e) => e.stopPropagation() : undefined}
+          className={
+            isFullscreen
+              ? !hasStudioPanelContent || studioPanelCollapsed
+                ? "hidden"
+                : `pointer-events-auto absolute top-3 z-20 max-h-[calc(100%-72px)] w-72 space-y-2.5 overflow-y-auto pr-0.5 sm:w-80 print:hidden ${
+                    studioPanelSide === "left" ? "left-3" : "right-3"
+                  }`
+              : "space-y-3 print:hidden"
+          }
+        >
+          {isFullscreen && hasStudioPanelContent && (
+            <div className="flex items-center justify-between gap-2 rounded-t border-2 border-line bg-surface/95 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-ink/75 shadow-[2px_2px_0_0_var(--color-shadow)] backdrop-blur-xs">
+              <span>
+                {isEditingLayout
+                  ? "Inspector"
+                  : isAssigningTeams
+                    ? `Assign ${occupantPlural}`
+                    : "Seat Details"}
+              </span>
+              <div className="flex items-center gap-1">
+                {!isEditingLayout && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDockPrefs((prev) => ({
+                        ...prev,
+                        drawerSide: prev.drawerSide === "right" ? "left" : "right",
+                      }))
+                    }
+                    title={`Move panel to ${studioPanelSide === "right" ? "left" : "right"} side`}
+                    aria-label="Flip drawer side"
+                    className="rounded px-1.5 py-0.5 hover:bg-panel hover:text-ink"
+                  >
+                    ⇄
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStudioPanelCollapsed(true)}
+                  title="Collapse panel"
+                  aria-label="Collapse panel"
+                  className="rounded px-1.5 py-0.5 hover:bg-panel hover:text-ink"
+                >
+                  —
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1) Edit Layout — Multi-Selection Actions */}
           {isEditingLayout && selectedItems.length > 1 && (
             <div className="space-y-3 border-2 border-line bg-surface p-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
@@ -2715,7 +3361,7 @@ export function SeatMapClient({
           )}
 
           {/* 5) Compact Quick-Help / Legend Card when nothing else is shown */}
-          {selectedItems.length === 0 && !isAssigningTeams && (
+          {!isFullscreen && selectedItems.length === 0 && !isAssigningTeams && (
             <div className="space-y-2 border-2 border-line/40 bg-panel/60 p-3.5 font-mono text-xs text-ink/80">
               <h2 className="font-pixel text-[10px] text-title">
                 {isEditingLayout ? "CANVAS TIPS" : "MAP LEGEND"}
@@ -2750,6 +3396,7 @@ export function SeatMapClient({
             </div>
           )}
         </aside>
+      </div>
       </div>
     </div>
   );

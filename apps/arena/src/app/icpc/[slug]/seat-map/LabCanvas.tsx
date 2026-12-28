@@ -178,6 +178,10 @@ export function LabCanvas({
   highlightTeamId,
   focusRequest,
   showLiveTelemetry,
+  isFullscreen = false,
+  onToggleFullscreen,
+  hideHintBar = false,
+  shiftReadoutRight = false,
 }: {
   lab: LabBlueprint;
   editable: boolean;
@@ -203,6 +207,10 @@ export function LabCanvas({
   highlightTeamId?: string | null;
   focusRequest?: { seatId: string; seq: number } | null;
   showLiveTelemetry: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  hideHintBar?: boolean;
+  shiftReadoutRight?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasW = lab.canvasWidth ?? 1200;
@@ -364,6 +372,17 @@ export function LabCanvas({
     return () => clearTimeout(id);
   }, [lab.id, fitToView]);
 
+  // Refit cleanly when entering or exiting Full-Screen Studio Mode
+  const prevFullscreenRef = useRef(isFullscreen);
+  useEffect(() => {
+    if (prevFullscreenRef.current === isFullscreen) return;
+    const id = setTimeout(() => {
+      fitToView();
+      prevFullscreenRef.current = isFullscreen;
+    }, 30);
+    return () => clearTimeout(id);
+  }, [isFullscreen, fitToView]);
+
   // Focus/center on requested seat — fires strictly once per focusRequest.seq so user zoom/pan is never hijacked
   const lastHandledFocusSeqRef = useRef<number | null>(null);
   useEffect(() => {
@@ -387,7 +406,7 @@ export function LabCanvas({
     return () => clearTimeout(id);
   }, [focusRequest]);
 
-  // Spacebar pan + viewport zoom/fit shortcuts (+, -, 0, F) + window blur safety
+  // Spacebar pan + viewport zoom/fit shortcuts (+, -, 0, F, Shift+F) + window blur safety
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableInput(e.target)) return;
@@ -407,8 +426,13 @@ export function LabCanvas({
         e.preventDefault();
         setZoom(1);
       } else if (e.key.toLowerCase() === "f") {
-        e.preventDefault();
-        fitToView();
+        if (e.shiftKey && onToggleFullscreen) {
+          e.preventDefault();
+          onToggleFullscreen();
+        } else if (!e.shiftKey) {
+          e.preventDefault();
+          fitToView();
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -423,7 +447,7 @@ export function LabCanvas({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [zoomBy, fitToView]);
+  }, [zoomBy, fitToView, onToggleFullscreen]);
 
   // Wheel zoom centered on cursor
   useEffect(() => {
@@ -868,9 +892,21 @@ export function LabCanvas({
   const drawBoxH = drawBox ? Math.max(20, Math.abs(drawBox.currentY - drawBox.startY)) : 0;
 
   return (
-    <div className="relative overflow-hidden border-2 border-line bg-panel shadow-[4px_4px_0_0_var(--color-shadow)]">
-      {/* Floating Zoom & Fit Controls */}
-      <div className="pointer-events-auto absolute right-3 top-3 z-20 flex items-center gap-1 rounded-md border-2 border-line bg-surface/95 px-1.5 py-1 font-mono text-xs text-ink shadow-[2px_2px_0_0_var(--color-shadow)] print:hidden">
+    <div
+      className={`relative overflow-hidden bg-panel ${
+        isFullscreen
+          ? "h-full w-full"
+          : "border-2 border-line shadow-[4px_4px_0_0_var(--color-shadow)]"
+      }`}
+    >
+      {/* Floating Zoom, Fit & Fullscreen Controls */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
+        className={`pointer-events-auto absolute right-3 z-20 flex items-center gap-1 rounded-md border-2 border-line bg-surface/95 px-1.5 py-1 font-mono text-xs text-ink shadow-[2px_2px_0_0_var(--color-shadow)] print:hidden ${
+          isFullscreen ? "bottom-3" : "top-3"
+        }`}
+      >
         <button
           type="button"
           onClick={() => zoomBy(-0.15)}
@@ -906,11 +942,30 @@ export function LabCanvas({
         >
           FIT
         </button>
+        {onToggleFullscreen && (
+          <>
+            <span className="mx-0.5 h-4 w-px bg-line/30" />
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              className="rounded px-1.5 py-0.5 text-[11px] font-bold hover:bg-panel"
+              title={isFullscreen ? "Exit Full-Screen Studio (Shift+F)" : "Full-Screen Studio Mode (Shift+F)"}
+              aria-label={isFullscreen ? "Exit Full-Screen Studio" : "Enter Full-Screen Studio"}
+              aria-pressed={isFullscreen}
+            >
+              {isFullscreen ? "⤡" : "⤢"}
+            </button>
+          </>
+        )}
       </div>
 
       {/* Live drag / resize / rotate / draw readout pill */}
       {(rotateState || resizeState || drawBox || (dragMove && dragMove.moved)) && (
-        <div className="pointer-events-none absolute left-3 top-3 z-20 rounded border-2 border-acm bg-surface/95 px-2.5 py-1 font-mono text-xs font-bold text-title shadow-[2px_2px_0_0_var(--color-shadow)]">
+        <div
+          className={`pointer-events-none absolute top-3 z-20 rounded border-2 border-acm bg-surface/95 px-2.5 py-1 font-mono text-xs font-bold text-title shadow-[2px_2px_0_0_var(--color-shadow)] ${
+            shiftReadoutRight ? "right-3" : "left-3"
+          }`}
+        >
           {rotateState
             ? `↻ ${rotateState.angle}°${rotateState.freeAngle ? " (free 1°)" : " (15° snap · Shift for free)"}`
             : drawBox
@@ -922,11 +977,13 @@ export function LabCanvas({
       )}
 
       {/* Subtle hint bar bottom-left */}
-      <div className="pointer-events-none absolute bottom-2 left-3 z-20 hidden rounded border border-line/30 bg-surface/90 px-2 py-0.5 font-mono text-[10px] text-ink/70 sm:block print:hidden">
-        {editable && !assignMode
-          ? "Drag 4 corners to resize · Drag top ↻ handle to rotate freely (Shift = 1°) · Double-click to rename"
-          : "Drag to pan · Scroll or +/- to zoom · F to fit · Click a seat to inspect"}
-      </div>
+      {!hideHintBar && (
+        <div className="pointer-events-none absolute bottom-2 left-3 z-20 hidden rounded border border-line/30 bg-surface/90 px-2 py-0.5 font-mono text-[10px] text-ink/70 sm:block print:hidden">
+          {editable && !assignMode
+            ? "Drag 4 corners to resize · Drag top ↻ handle to rotate freely (Shift = 1°) · Double-click to rename"
+            : "Drag to pan · Scroll or +/- to zoom · F to fit · Click a seat to inspect"}
+        </div>
+      )}
 
       {/* Interactive Stage */}
       <div
@@ -945,7 +1002,9 @@ export function LabCanvas({
         onPointerLeave={() => {
           if (hoverWorld) setHoverWorld(null);
         }}
-        className={`relative h-[62vh] min-h-[440px] max-h-[760px] w-full select-none touch-none overflow-hidden ${cursorClass}`}
+        className={`relative w-full select-none touch-none overflow-hidden ${
+          isFullscreen ? "h-full print:h-[600px]" : "h-[62vh] min-h-[440px] max-h-[760px]"
+        } ${cursorClass}`}
       >
         {/* Transformed World Plane */}
         <div
