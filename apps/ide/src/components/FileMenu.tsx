@@ -72,7 +72,8 @@ function Dropdown({
   );
 }
 
-const ITEM = "flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-sm hover:bg-acm hover:text-white";
+const ITEM =
+  "flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-sm hover:bg-acm hover:text-white focus-visible:bg-acm focus-visible:text-white focus-visible:outline-none";
 const KBD = "ml-auto font-mono text-[11px] opacity-60";
 
 export function FileMenu({
@@ -286,6 +287,12 @@ export function PrefsMenu({
   onToggleAutoTimer,
   catsEnabled,
   onToggleCats,
+  offlineCppCached = false,
+  offlineCppWarmingLabel = null,
+  onWarmOfflineCpp,
+  preferLocalCpp = false,
+  onTogglePreferLocalCpp,
+  icpcActive = false,
 }: {
   onSaveTemplate: () => void;
   onResetTemplate: () => void;
@@ -296,6 +303,12 @@ export function PrefsMenu({
   onToggleAutoTimer: () => void;
   catsEnabled: boolean;
   onToggleCats: () => void;
+  offlineCppCached?: boolean;
+  offlineCppWarmingLabel?: string | null;
+  onWarmOfflineCpp?: () => void;
+  preferLocalCpp?: boolean;
+  onTogglePreferLocalCpp?: () => void;
+  icpcActive?: boolean;
 }) {
   const [vimMode, , toggleVim] = useVimMode();
   return (
@@ -307,7 +320,7 @@ export function PrefsMenu({
         </>
       }
       ariaLabel="Preferences and shortcuts"
-      width="w-64"
+      width="w-72"
     >
       {(close) => {
         const pick = (fn: () => void) => () => {
@@ -325,7 +338,7 @@ export function PrefsMenu({
               className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-45`}
               title={templatesDisabled ? "Templates are disabled during Contest Mode" : `Use this code whenever you create a new ${languageLabel} file`}
             >
-              <span className="w-3.5 shrink-0 text-center">★</span>
+              <span aria-hidden="true" className="w-3.5 shrink-0 text-center">★</span>
               <span>{templatesDisabled ? `Default ${languageLabel} (locked)` : `Set as default ${languageLabel}`}</span>
             </button>
             {hasCustomTemplate && (
@@ -337,14 +350,14 @@ export function PrefsMenu({
                 className={`${ITEM} text-xs text-ink/80 disabled:cursor-not-allowed disabled:opacity-45`}
                 title={templatesDisabled ? "Templates are disabled during Contest Mode" : `Restore built-in ${languageLabel} starter`}
               >
-                <span className="w-3.5 shrink-0 text-center">↺</span>
+                <span aria-hidden="true" className="w-3.5 shrink-0 text-center">↺</span>
                 <span>Reset default {languageLabel}</span>
               </button>
             )}
             <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">TIMER</p>
             <button type="button" role="menuitemcheckbox" aria-checked={autoTimer} onClick={onToggleAutoTimer} className={ITEM} title="Automatically start the timer whenever you create a new file">
-              <span className="w-3.5 shrink-0 text-center">{autoTimer ? "✓" : "⏱"}</span>
+              <span aria-hidden="true" className="w-3.5 shrink-0 text-center">{autoTimer ? "✓" : "⏱"}</span>
               <span>Auto-start on new file</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
@@ -357,7 +370,7 @@ export function PrefsMenu({
               className={ITEM}
               title="Toggle Luna, Whiskers & Socks popping up with tips"
             >
-              <span className="w-3.5 shrink-0 text-center">{catsEnabled ? "✓" : "🐾"}</span>
+              <span aria-hidden="true" className="w-3.5 shrink-0 text-center">{catsEnabled ? "✓" : "🐾"}</span>
               <span>PXL Cats (Luna, Whiskers, Socks)</span>
             </button>
             <div className="my-1 border-t-2 border-line/30" />
@@ -370,10 +383,57 @@ export function PrefsMenu({
               className={ITEM}
               title="Toggle Vim keybindings (Normal, Insert, Visual, Ex commands)"
             >
-              <span className="w-3.5 shrink-0 text-center font-bold">{vimMode ? "✓" : ""}</span>
+              <span aria-hidden="true" className="w-3.5 shrink-0 text-center font-bold">{vimMode ? "✓" : ""}</span>
               <span>Vim motions</span>
               <span className={KBD}>VIM</span>
             </button>
+            {onWarmOfflineCpp && (
+              <>
+                <div className="my-1 border-t-2 border-line/30" />
+                <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">OFFLINE C++ (CLANG 22)</p>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(offlineCppWarmingLabel)}
+                  onClick={onWarmOfflineCpp}
+                  className={`${ITEM} disabled:cursor-wait disabled:opacity-65`}
+                  title="Download Clang 22 (~28 MB) and prepare <bits/stdc++.h> in this browser so C++ works completely offline"
+                >
+                  <span aria-hidden="true" className="w-3.5 shrink-0 text-center font-bold">
+                    {offlineCppWarmingLabel ? "⟳" : offlineCppCached ? "✓" : "⤓"}
+                  </span>
+                  <span className="truncate">
+                    {offlineCppWarmingLabel
+                      ? offlineCppWarmingLabel
+                      : offlineCppCached
+                        ? "Offline C++ cached"
+                        : "Cache offline C++ (~28 MB)"}
+                  </span>
+                </button>
+                {onTogglePreferLocalCpp && (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={preferLocalCpp}
+                    disabled={icpcActive}
+                    onClick={onTogglePreferLocalCpp}
+                    className={`${ITEM} disabled:cursor-not-allowed disabled:opacity-50`}
+                    title={
+                      icpcActive
+                        ? "Online ICPC contests use Arena g++ for judge parity (browser C++ still kicks in offline)"
+                        : "Compile and run C++ directly in your browser even while online"
+                    }
+                  >
+                    <span aria-hidden="true" className="w-3.5 shrink-0 text-center font-bold">
+                      {preferLocalCpp ? "✓" : ""}
+                    </span>
+                    <span className="truncate">
+                      {icpcActive ? "Run C++ in browser (Arena in ICPC)" : "Run C++ in browser"}
+                    </span>
+                  </button>
+                )}
+              </>
+            )}
 
             <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>

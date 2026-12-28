@@ -505,6 +505,25 @@ export type EvaluateExperimentOptions = {
   resolved?: Readonly<Record<string, ExperimentDecision>>;
 };
 
+/**
+ * Translate an internal experiment variant key to PostHog's wire variant key.
+ * PostHog Experiments require the baseline/control variant key to literally be `"control"`.
+ * Invariant: experiments with `defaultVariant !== "control"` must not also define a separate variant keyed `"control"`.
+ */
+export function toPostHogVariantKey(def: ExperimentDefinition, variantKey: string): string {
+  return variantKey === def.defaultVariant ? "control" : variantKey;
+}
+
+/**
+ * Translate a PostHog feature-flag variant key back to an internal variant key
+ * (mapping `"control"` back to `def.defaultVariant` when `"control"` is not itself a separate variant).
+ */
+export function fromPostHogVariantKey(def: ExperimentDefinition, phVariantKey: string): string | null {
+  if (isVariantOfExperiment(def, phVariantKey)) return phVariantKey;
+  if (phVariantKey === "control") return def.defaultVariant;
+  return null;
+}
+
 export function evaluateExperiment(
   def: ExperimentDefinition,
   rawConfig: ExperimentConfig | undefined,
@@ -576,8 +595,9 @@ export function evaluateExperiment(
     const phVal = opts.posthogFlags && Object.hasOwn(opts.posthogFlags, flagKey)
       ? opts.posthogFlags[flagKey]
       : undefined;
-    if (typeof phVal === "string" && isVariantOfExperiment(def, phVal)) {
-      return baseDecision(phVal, "posthog", "posthog_flag", true);
+    const mapped = typeof phVal === "string" ? fromPostHogVariantKey(def, phVal) : null;
+    if (mapped) {
+      return baseDecision(mapped, "posthog", "posthog_flag", true);
     }
     // If PostHog flag is boolean `false`, hold out to default.
     if (phVal === false) {
@@ -654,12 +674,13 @@ export function evaluateAllExperiments(
     variants[def.key] = d.variant;
     if (d.isOverride) hasOverrides = true;
     if (d.enrolled && !d.isOverride && (d.source === "arena" || d.source === "posthog")) {
-      posthogFlags[d.flagKey] = d.variant;
-      posthogSuperProperties[`$feature/${d.flagKey}`] = d.variant;
+      const phVariant = toPostHogVariantKey(def, d.variant);
+      posthogFlags[d.flagKey] = phVariant;
+      posthogSuperProperties[`$feature/${d.flagKey}`] = phVariant;
       exposures.push({
         experimentKey: d.key,
         flagKey: d.flagKey,
-        variant: d.variant,
+        variant: phVariant,
         source: d.source,
       });
     }

@@ -22,9 +22,14 @@ A free online compiler and collaborative coding workspace for **C++ 20, Java 21,
 - **Central Policy Gating (`@pxl/policy`):**
   - **Server (`server/policy.mjs`, `GET /api/policy`):** Polls Arena's zero-PII ETag/HMAC public snapshot (`GET /api/policy/snapshot?app=ide`) with stale-while-revalidate, exponential backoff, and offline open defaults. Gates `/api/rooms` and live `/ws/rooms/:id` joins/mutations/sync on `ide.collab` (closing active sockets with terminal code `4403` when disabled, or locking writes in `read_only` mode).
   - **Browser (`src/lib/policy.ts`):** Caches public snapshots in `localStorage`, merges authenticated per-user policy & capabilities (`ide.unlimited_runs`, `ide.contest_host`) from `/api/ide/contest/active`, and renders accessible Calm Retro paused/read-only banners and muted amber Run/Test controls across light and dark themes.
-- **Running code (Pyodide + Arena `pxl-worker` fleet / Piston fallback):**
-  - **Python 3** runs **in-browser first via Pyodide WASM** in a Web Worker (`src/lib/pyodide-runner.ts`, 5 s timeout), falling back to Arena if needed.
-  - **C++ 20, Java 21, and Python fallback** call `POST https://arena.psutacm.com/api/ide/public-run`, which routes to the primary native `pxl-worker` fleet (with optional Piston fallback via `IDE_RUNNER_URL`). Enforces `ide.public_run`, per-network / team / global limits (`ide.unlimited_runs` bypasses the per-network cap), and Contest Protection Mode shedding.
+- **Offline & Arena-down resilience (`public/sw.js`, `src/lib/collab-offline-store.ts`, `src/lib/icpc-submit-queue.ts`, `src/lib/runner-client.ts`):**
+  - **Offline app shell:** Production builds register `/sw.js` (+ `src/app/manifest.ts`) to cache `/`, visited `/r/[id]` shells, immutable `/_next/static/*` assets, and `/pyodide-worker.js` so refreshing or reopening the IDE works with no internet.
+  - **Live Room offline persistence:** Returning room members persist encoded Yjs snapshots in IndexedDB (`pxl-ide-collab-v1`) so offline reloads/closes keep unsynced edits and merge automatically via Yjs on reconnect.
+  - **ICPC offline submission queue:** Network/gateway-failed submissions stay queued per team in `localStorage` reusing their original `clientDedupKey` and auto-flush on reconnect without double-submitting.
+- **Running code (Pyodide + Clang 22 WASM + Arena `pxl-worker` fleet / fallback runner):**
+  - **Python 3** runs **in-browser first via Pyodide WASM** in a same-origin Web Worker (`/pyodide-worker.js`, `src/lib/pyodide-runner.ts`, 5 s timeout). Once loaded once online, `/sw.js` caches the Pyodide CDN assets so Python keeps running even with zero internet and zero Arena.
+  - **C++ 20** runs on Arena's native `g++` (`pxl-worker` with precompiled `/opt/pxl-pch/bits/stdc++.h.gch`) by default when online for fastest execution and exact judge parity, and **falls back automatically to in-browser Clang 22 WASM** (`/clang-worker.js`, `src/lib/cpp-wasm-runner.ts`) whenever offline or when Arena + backup runners are unreachable. The worker injects a synthetic `<bits/stdc++.h>`, precompiles it into an IndexedDB-cached `bits_stdc.pch`, and caches the ~28 MB Clang toolchain in `pxl-ide-clang-v1` (users can pre-cache it or enable "Prefer local C++" under **Prefs**).
+  - **Java 21 & remote C++** call `POST https://arena.psutacm.com/api/ide/public-run`, which routes to the primary native `pxl-worker` fleet (with optional Piston fallback via `IDE_RUNNER_URL`). If Arena is unreachable or returns a gateway error (`502`–`504`/`52x`), `src/lib/runner-client.ts` fails over automatically to `NEXT_PUBLIC_FALLBACK_RUN_URL(S)` or the IDE server's same-origin `POST /api/run-fallback` proxy (`IDE_FALLBACK_RUN_URL`), without leaking Arena Bearer tokens across origins. Enforces `ide.public_run`, per-network / team / global limits (`ide.unlimited_runs` bypasses the per-network cap), and Contest Protection Mode shedding.
 - **Shared workspace packages:**
   - `@pxl/ui` — Calm Retro UI primitives & design tokens.
   - `@pxl/policy` — Cross-app policy evaluator & `ide.*` feature catalog.
@@ -59,6 +64,8 @@ Deployed on our VPS as the **`ide`** Coolify application built from `apps/ide/Do
 | Env var | Needed | What |
 | --- | --- | --- |
 | `NEXT_PUBLIC_RUN_URL` | no (Build Variable) | Arena runner URL (default `https://arena.psutacm.com/api/ide/public-run`) |
+| `IDE_FALLBACK_RUN_URL` | optional (Runtime) | Backup C++/Java runner URL proxied at same-origin `POST /api/run-fallback` when Arena is unreachable (no rebuild or CSP change needed) |
+| `NEXT_PUBLIC_FALLBACK_RUN_URL` / `NEXT_PUBLIC_FALLBACK_RUN_URLS` | optional (Build Variable) | Direct browser fallback runner URL(s) (comma-separated); origins are added to CSP `connect-src` automatically |
 | `DATABASE_URL` | for live rooms | Postgres connection string (`ide_prod`) for persistent collaborative Yjs rooms (`ide_rooms`) |
 | `PXL_SSO_SECRET` | optional (recommended) | Shared 32+ char HMAC secret matching Arena so `server.mjs` verifies signed `/api/policy/snapshot?app=ide` tokens |
 | `IDE_POLICY_SNAPSHOT_URL` | optional | Override pull URL for server-side IDE policy snapshots (recommended internal Docker URL: `http://pxl-arena-prod:3000/api/policy/snapshot?app=ide`) |

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import { connection } from "next/server";
 import { LookFx } from "@/components/LookFx";
+import { OfflineShellRegister } from "@/components/OfflineShellRegister";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { readPostHogConfig } from "@/lib/posthog";
 import { themeScript } from "@/lib/themes";
@@ -45,6 +46,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           {children}
         </main>
         <LookFx />
+        <OfflineShellRegister />
         {posthog && <PostHogAnalytics apiKey={posthog.apiKey} uiHost={posthog.hosts.uiHost} />}
         {CF_BEACON_TOKEN && (
           <script

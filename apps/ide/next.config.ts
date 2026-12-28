@@ -9,7 +9,31 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 // party controls is ever rendered as HTML (code and output are plain text).
 const RUN_ORIGIN = new URL(process.env.NEXT_PUBLIC_RUN_URL || "https://arena.psutacm.com/api/ide/public-run").origin;
 const DEV_ARENA_ORIGIN = "https://dev-arena.psutacm.com";
-const CONNECT_ORIGINS = Array.from(new Set([RUN_ORIGIN, DEV_ARENA_ORIGIN])).join(" ");
+const JUDGE_ARENA_ORIGIN = "https://judge.psutacm.com";
+
+function parseOriginList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol === "https:" || u.protocol === "http:") out.push(u.origin);
+    } catch {
+      // ignore invalid URLs
+    }
+  }
+  return out;
+}
+
+const FALLBACK_RUN_ORIGINS = [
+  ...parseOriginList(process.env.NEXT_PUBLIC_FALLBACK_RUN_URL),
+  ...parseOriginList(process.env.NEXT_PUBLIC_FALLBACK_RUN_URLS),
+];
+const CONNECT_ORIGINS = Array.from(
+  new Set([RUN_ORIGIN, DEV_ARENA_ORIGIN, JUDGE_ARENA_ORIGIN, ...FALLBACK_RUN_ORIGINS]),
+).join(" ");
 
 const PYODIDE_ORIGIN = "https://cdn.jsdelivr.net";
 
@@ -53,7 +77,16 @@ const nextConfig: NextConfig = {
     ignoreBuildErrors: process.env.SKIP_TYPECHECK === "1",
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      {
+        source: "/sw.js",
+        headers: [
+          { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+          { key: "Service-Worker-Allowed", value: "/" },
+        ],
+      },
+    ];
   },
 };
 

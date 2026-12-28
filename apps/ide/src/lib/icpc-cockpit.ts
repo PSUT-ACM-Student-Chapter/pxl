@@ -479,7 +479,8 @@ export async function submitIcpcSolution(
       | { ok: false; error?: string; retryAfterSec?: number }
       | null;
     if (!res.ok || !data || !data.ok) {
-      const isGatewayErr = res.status >= 502 && res.status <= 504;
+      const isGatewayErr =
+        (res.status >= 502 && res.status <= 504) || (res.status >= 520 && res.status <= 524);
       return {
         ok: false,
         error:

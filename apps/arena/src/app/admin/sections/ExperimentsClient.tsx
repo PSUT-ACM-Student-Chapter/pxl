@@ -23,6 +23,7 @@ import {
   type ExperimentActionResult,
 } from "../experiment-actions";
 import { ExperimentWeightEditor } from "./ExperimentWeightEditor";
+import { PostHogSyncButton } from "./PostHogSyncButton";
 import {
   EXPERIMENT_SEGMENT_COLORS as SEGMENT_COLORS,
   POLICY_APP_LABELS as APP_LABELS,
@@ -75,7 +76,9 @@ export function ExperimentsClient({
   kinds,
   posthogActive,
   posthogLocalEvalReady,
+  posthogSyncConfigured,
   posthogBaseUi,
+  posthogExperimentsUrl,
   navMenuSummary,
 }: {
   definitions: readonly ExperimentDefinition[];
@@ -89,7 +92,9 @@ export function ExperimentsClient({
   kinds: Array<{ slug: string; label: string }>;
   posthogActive: boolean;
   posthogLocalEvalReady: boolean;
+  posthogSyncConfigured: boolean;
   posthogBaseUi: string | null;
+  posthogExperimentsUrl: string | null;
   navMenuSummary: NavMenuSummaryData | null;
 }) {
   const router = useRouter();
@@ -197,13 +202,21 @@ export function ExperimentsClient({
             );
           })}
         </select>
-        <div className="ml-auto flex items-center gap-2.5 text-xs text-ink/70">
+        <div className="ml-auto flex flex-wrap items-center gap-2.5 text-xs text-ink/70">
           <span className="font-mono">
             v{version} · {posthogActive ? (posthogLocalEvalReady ? "PostHog ready" : "Arena-driven") : "Local"}
           </span>
-          {posthogBaseUi && (
+          {posthogSyncConfigured && visibleDefs.length > 0 && (
+            <PostHogSyncButton
+              appFilter={appFilter}
+              label="Sync PostHog"
+              pendingText="Syncing…"
+              variant="secondary"
+            />
+          )}
+          {posthogExperimentsUrl && (
             <a
-              href={`${posthogBaseUi}/experiments`}
+              href={posthogExperimentsUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="font-medium text-acm-dark hover:underline"
@@ -415,11 +428,19 @@ export function ExperimentsClient({
                         ))}
                       </select>
                     </label>
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
                       {previewed && def.app === "arena" && (
                         <Link href="/" className="font-medium text-acm-dark hover:underline">
                           View on Arena →
                         </Link>
+                      )}
+                      {posthogSyncConfigured && (
+                        <PostHogSyncButton
+                          experimentKey={def.key}
+                          label={cfg.posthogDashboardUrl ? "Sync PostHog" : "Create in PostHog"}
+                          pendingText="Syncing…"
+                          variant="ghost"
+                        />
                       )}
                       {cfg.posthogDashboardUrl && (
                         <a

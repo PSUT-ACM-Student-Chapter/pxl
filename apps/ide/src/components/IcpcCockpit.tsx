@@ -39,6 +39,17 @@ import {
 } from "@/lib/icpc-presubmit-check";
 import { loadIcpcDraft, saveIcpcDraft, type IcpcSavedDraft } from "@/lib/icpc-drafts";
 import {
+  clearQueuedIcpcSubmissions,
+  createClientDedupKey,
+  enqueueIcpcSubmission,
+  loadQueuedIcpcSubmissions,
+  markQueuedIcpcSubmissionAttempt,
+  QUEUED_SUBMISSION_TTL_MS,
+  removeQueuedIcpcSubmission,
+  saveQueuedIcpcSubmissions,
+  type QueuedIcpcSubmission,
+} from "@/lib/icpc-submit-queue";
+import {
   clampProblemPaneWidth,
   createBlobUrlLru,
   createValueLru,
@@ -163,7 +174,7 @@ export function IcpcCockpit({
   const [state, setState] = useState<IcpcContestState | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
-  const [confirmCockpitAction, setConfirmCockpitAction] = useState<"print" | "disconnect" | null>(null);
+  const [confirmCockpitAction, setConfirmCockpitAction] = useState<"print" | "disconnect" | "clear-queue" | null>(null);
   const appliedInitialProblemRef = useRef<string | null>(null);
   const [probSort, setProbSort] = useState<"letter" | "solves_desc">("letter");
   const [sideView, setSideView] = useState<SideConsoleView | null>(null);
@@ -437,7 +448,8 @@ export function IcpcCockpit({
   );
   const hasVisibleConfirm =
     (confirmCockpitAction === "print" && canEscapePrintConfirm) ||
-    (confirmCockpitAction === "disconnect" && canEscapeDisconnectConfirm);
+    (confirmCockpitAction === "disconnect" && canEscapeDisconnectConfirm) ||
+    confirmCockpitAction === "clear-queue";
 
   useEffect(() => {
     const hasModalPane = sideView === "problem" && stmtDock === "modal";
@@ -575,6 +587,10 @@ export function IcpcCockpit({
   } | null>(null);
   const [confirmResubmit, setConfirmResubmit] = useState(false);
   const [cooldownUntilMs, setCooldownUntilMs] = useState(0);
+  const cooldownUntilMsRef = useRef(0);
+  useEffect(() => {
+    cooldownUntilMsRef.current = cooldownUntilMs;
+  }, [cooldownUntilMs]);
   const [submitBanner, setSubmitBanner] = useState<{
     tone: "pending" | "ac" | "wrong" | "error";
     text: string;
@@ -586,6 +602,169 @@ export function IcpcCockpit({
   useEffect(() => {
     submitBannerRef.current = submitBanner;
   }, [submitBanner]);
+
+  // Offline submission retry queue (persisted per contest + team token, reusing clientDedupKey).
+  const [queuedSubmissions, setQueuedSubmissions] = useState<QueuedIcpcSubmission[]>([]);
+  const [flushingQueue, setFlushingQueue] = useState(false);
+  const queuedSubmissionsRef = useRef<QueuedIcpcSubmission[]>([]);
+  const flushQueueInFlightRef = useRef(false);
+  const flushQueuedSubmissionsRef = useRef<((manual?: boolean) => Promise<void>) | null>(null);
+  const cockpitMountedRef = useRef(true);
+  const activeCredsKeyRef = useRef(`${creds.slug}:${creds.token}`);
+
+  useEffect(() => {
+    cockpitMountedRef.current = true;
+    activeCredsKeyRef.current = `${creds.slug}:${creds.token}`;
+    return () => {
+      cockpitMountedRef.current = false;
+    };
+  }, [creds.slug, creds.token]);
+
+  const updateQueuedSubmissions = useCallback(
+    (updater: (prev: QueuedIcpcSubmission[]) => QueuedIcpcSubmission[]) => {
+      const next = updater(queuedSubmissionsRef.current);
+      queuedSubmissionsRef.current = next;
+      setQueuedSubmissions(next);
+      saveQueuedIcpcSubmissions(creds.slug, creds.token, next);
+      return next;
+    },
+    [creds.slug, creds.token],
+  );
+
+  useEffect(() => {
+    queuedSubmissionsRef.current = [];
+    const t = setTimeout(() => {
+      const restored = loadQueuedIcpcSubmissions(creds.slug, creds.token);
+      queuedSubmissionsRef.current = restored;
+      setQueuedSubmissions(restored);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [creds.slug, creds.token]);
+
+  const flushQueuedSubmissions = useCallback(
+    async (manual = false) => {
+      if (flushQueueInFlightRef.current) return;
+      if (queuedSubmissionsRef.current.length === 0) return;
+
+      // Drop stale queued entries that exceeded TTL before sending.
+      const nowWall = Date.now();
+      const nonExpired = queuedSubmissionsRef.current.filter(
+        (item) => nowWall - item.queuedAtMs <= QUEUED_SUBMISSION_TTL_MS,
+      );
+      if (nonExpired.length !== queuedSubmissionsRef.current.length) {
+        updateQueuedSubmissions(() => nonExpired);
+      }
+      if (nonExpired.length === 0) return;
+
+      // Respect active submission cooldown on automatic flushes to avoid avoidable 429s.
+      const serverNow = Date.now() + clockOffsetRef.current;
+      if (!manual && cooldownUntilMsRef.current > serverNow) {
+        return;
+      }
+
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        if (manual) {
+          setSubmitBanner({
+            tone: "error",
+            text: "Still offline — queued submissions will send automatically once reconnected.",
+          });
+        }
+        return;
+      }
+
+      const sessionKey = `${creds.slug}:${creds.token}`;
+      flushQueueInFlightRef.current = true;
+      setFlushingQueue(true);
+      try {
+        while (queuedSubmissionsRef.current.length > 0) {
+          if (!cockpitMountedRef.current || activeCredsKeyRef.current !== sessionKey) break;
+          const item = queuedSubmissionsRef.current[0];
+          if (Date.now() - item.queuedAtMs > QUEUED_SUBMISSION_TTL_MS) {
+            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
+            continue;
+          }
+          const res = await submitIcpcSolution(arenaOrigin, creds, {
+            problemId: item.problemId,
+            language: item.language,
+            code: item.code,
+            filename: item.filename,
+            ...(item.allowDuplicate ? { allowDuplicate: true } : {}),
+            clientDedupKey: item.clientDedupKey,
+          });
+          if (!cockpitMountedRef.current || activeCredsKeyRef.current !== sessionKey) break;
+          if (res.ok) {
+            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
+            lastSubmittedByProblemRef.current.set(item.problemId, {
+              codeHash: computeCodeFingerprint(item.code),
+              language: item.language,
+            });
+            try {
+              const obj = Object.fromEntries(lastSubmittedByProblemRef.current.entries());
+              sessionStorage.setItem(icpcLastSubCacheKey(creds.slug, creds.token), JSON.stringify(obj));
+            } catch {
+              // ignore storage errors
+            }
+            const cd = res.cooldownSec ?? stateRef.current?.contest.submissionCooldownSec ?? 0;
+            if (cd > 0) {
+              const until = Date.now() + clockOffsetRef.current + cd * 1000;
+              cooldownUntilMsRef.current = until;
+              setCooldownUntilMs(until);
+            }
+            if (knownVerdictsRef.current && res.submission?.id) {
+              knownVerdictsRef.current.set(res.submission.id, "PENDING");
+            }
+            hasPendingRef.current = true;
+            hasFastPendingRef.current = true;
+            setSubmitBanner({
+              tone: "pending",
+              submissionId: res.submission?.id,
+              problemLetter: item.problemLetter,
+              language: item.language.toUpperCase(),
+              text: res.deduplicated
+                ? `Queued submission for Problem ${item.problemLetter} (${item.language.toUpperCase()}) was already received — judging…`
+                : `Sent queued Problem ${item.problemLetter} (${item.language.toUpperCase()}) — judging…`,
+            });
+            kickPollRef.current?.(1_500);
+            if (cd > 0 && queuedSubmissionsRef.current.length > 0) break;
+          } else if (res.networkError) {
+            updateQueuedSubmissions((prev) =>
+              markQueuedIcpcSubmissionAttempt(prev, item.clientDedupKey, res.error),
+            );
+            if (manual) {
+              setSubmitBanner({ tone: "error", text: res.error });
+            }
+            break;
+          } else if (res.retryAfterSec && res.retryAfterSec > 0) {
+            const until = Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000;
+            cooldownUntilMsRef.current = until;
+            setCooldownUntilMs(until);
+            updateQueuedSubmissions((prev) =>
+              markQueuedIcpcSubmissionAttempt(prev, item.clientDedupKey, res.error),
+            );
+            if (manual) {
+              setSubmitBanner({ tone: "error", text: res.error });
+            }
+            break;
+          } else {
+            // Permanent server rejection (e.g. contest ended, invalid problem/language): dequeue and surface error.
+            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
+            setSubmitBanner({
+              tone: "error",
+              text: `Queued Problem ${item.problemLetter} could not be submitted: ${res.error}`,
+            });
+          }
+        }
+      } finally {
+        flushQueueInFlightRef.current = false;
+        if (cockpitMountedRef.current) setFlushingQueue(false);
+      }
+    },
+    [arenaOrigin, creds, updateQueuedSubmissions],
+  );
+
+  useEffect(() => {
+    flushQueuedSubmissionsRef.current = flushQueuedSubmissions;
+  }, [flushQueuedSubmissions]);
 
   // PC² Code Printing state & Per-Problem Local Draft Auto-Save state
   const [printing, setPrinting] = useState(false);
@@ -664,12 +843,18 @@ export function IcpcCockpit({
       if (res.status === "unauthorized") {
         saveIcpcSession(null);
         clearCachedIcpcState(creds.slug, undefined, creds.token);
+        clearQueuedIcpcSubmissions(creds.slug, creds.token);
+        queuedSubmissionsRef.current = [];
+        setQueuedSubmissions([]);
         lastSubmittedByProblemRef.current.clear();
         setSessionExpired(true);
       }
       return;
     }
     setSessionExpired(false);
+    if (queuedSubmissionsRef.current.length > 0) {
+      void flushQueuedSubmissionsRef.current?.(false);
+    }
     if (res.notModified) {
       stateEtagRef.current = res.etag;
       if (res.serverNowMs !== null) {
@@ -917,6 +1102,9 @@ export function IcpcCockpit({
     const onOnline = () => {
       if (!cancelled) {
         schedule(Math.round(Math.random() * 400), ++loopGen);
+        if (queuedSubmissionsRef.current.length > 0) {
+          void flushQueuedSubmissionsRef.current?.(false);
+        }
       }
     };
 
@@ -1798,15 +1986,50 @@ export function IcpcCockpit({
       setSampleGatePaused(null);
       setSubmitting(true);
       setSubmitBanner(null);
+      const existingQueued = queuedSubmissionsRef.current.find(
+        (q) => q.problemId === activeProblem.id && q.language === currentLanguage && q.code === currentCode,
+      );
+      const clientDedupKey = existingQueued?.clientDedupKey ?? createClientDedupKey();
+      const queueFailedSubmission = (errorText: string) => {
+        updateQueuedSubmissions((prev) =>
+          enqueueIcpcSubmission(prev, {
+            clientDedupKey,
+            problemId: activeProblem.id,
+            problemLetter: activeProblem.letter,
+            language: currentLanguage,
+            code: currentCode,
+            filename: currentFileName ?? undefined,
+            ...(allowDuplicate ? { allowDuplicate: true } : {}),
+            queuedAtMs: Date.now(),
+            attempts: 1,
+            lastError: errorText,
+          }),
+        );
+        setSubmitBanner({
+          tone: "pending",
+          problemLetter: activeProblem.letter,
+          language: currentLanguage.toUpperCase(),
+          text: `Arena unreachable — queued Problem ${activeProblem.letter} (${currentLanguage.toUpperCase()}) for automatic retry.`,
+        });
+      };
+
       try {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          queueFailedSubmission("Offline — waiting for connection.");
+          return;
+        }
         const res = await submitIcpcSolution(arenaOrigin, creds, {
           problemId: activeProblem.id,
           language: currentLanguage,
           code: currentCode,
           filename: currentFileName ?? undefined,
           ...(allowDuplicate ? { allowDuplicate: true } : {}),
+          clientDedupKey,
         });
         if (res.ok) {
+          if (existingQueued) {
+            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, existingQueued.clientDedupKey));
+          }
           lastSubmittedByProblemRef.current.set(activeProblem.id, {
             codeHash: computeCodeFingerprint(currentCode),
             language: currentLanguage,
@@ -1832,6 +2055,8 @@ export function IcpcCockpit({
             text: `Submitted Problem ${activeProblem.letter} (${currentLanguage.toUpperCase()}) — judging…`,
           });
           kickPollRef.current?.(1_500);
+        } else if (res.networkError) {
+          queueFailedSubmission(res.error);
         } else {
           if (res.retryAfterSec && res.retryAfterSec > 0) {
             setCooldownUntilMs(Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000);
@@ -2152,12 +2377,19 @@ export function IcpcCockpit({
           role="alert"
           className="flex flex-wrap items-center justify-between gap-2 border-t border-signal bg-signal/15 px-3 py-1.5 font-mono text-xs text-ink"
         >
-          <span>Disconnect from ICPC contest ({state.contest.title})? Your local code files stay saved in this browser.</span>
+          <span>
+            Disconnect from ICPC contest ({state.contest.title})? Your local code files stay saved in this browser.
+            {queuedSubmissions.length > 0 && (
+              <strong className="ml-1 text-signal">
+                {queuedSubmissions.length} queued offline submission{queuedSubmissions.length === 1 ? "" : "s"} will be discarded.
+              </strong>
+            )}
+          </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setConfirmCockpitAction(null)}
-              className="border border-line/50 bg-surface px-2.5 py-0.5 font-semibold hover:border-line"
+              className="border border-line/50 bg-surface px-2.5 py-0.5 font-semibold hover:border-line focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
             >
               Cancel
             </button>
@@ -2166,12 +2398,47 @@ export function IcpcCockpit({
               onClick={() => {
                 setConfirmCockpitAction(null);
                 clearCachedIcpcState(creds.slug, undefined, creds.token);
+                clearQueuedIcpcSubmissions(creds.slug, creds.token);
+                queuedSubmissionsRef.current = [];
+                setQueuedSubmissions([]);
                 lastSubmittedByProblemRef.current.clear();
                 onDisconnect();
               }}
-              className="border border-line bg-signal px-2.5 py-0.5 font-bold text-white hover:brightness-110"
+              className="border border-line bg-signal px-2.5 py-0.5 font-bold text-white hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
             >
               Leave Contest
+            </button>
+          </div>
+        </div>
+      )}
+
+      {confirmCockpitAction === "clear-queue" && queuedSubmissions.length > 0 && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-signal/70 bg-signal/15 px-3 py-1.5 font-mono text-xs text-ink"
+        >
+          <span>
+            Discard {queuedSubmissions.length} queued offline submission
+            {queuedSubmissions.length === 1 ? "" : "s"}? They will not be sent when Arena reconnects.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmCockpitAction(null)}
+              className="border border-line/60 bg-surface px-2.5 py-1 font-semibold hover:border-line focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+            >
+              Keep queued
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmCockpitAction(null);
+                updateQueuedSubmissions(() => []);
+                setSubmitBanner({ tone: "error", text: "Cleared queued offline submissions." });
+              }}
+              className="border border-line bg-signal px-2.5 py-1 font-bold text-white hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+            >
+              Discard queue
             </button>
           </div>
         </div>
@@ -2404,6 +2671,46 @@ export function IcpcCockpit({
                 : cooldownRemSec > 0
                   ? `Wait ${cooldownRemSec}s`
                   : "Submit anyway"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Offline Queued Submissions Bar */}
+      {queuedSubmissions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber/70 bg-amber/15 px-3 py-1.5 font-mono text-xs text-ink">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex min-w-48 flex-1 flex-wrap items-center gap-x-2 gap-y-1"
+          >
+            <span className="font-bold">
+              {queuedSubmissions.length} submission{queuedSubmissions.length === 1 ? "" : "s"} queued offline
+            </span>
+            <span className="opacity-80">
+              (
+              {queuedSubmissions
+                .map((q) => `Problem ${q.problemLetter} · ${q.language.toUpperCase()}`)
+                .join(", ")}
+              ) — auto-sends safely when you reconnect
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={flushingQueue}
+              onClick={() => void flushQueuedSubmissions(true)}
+              className="border border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber disabled:opacity-50"
+            >
+              {flushingQueue ? "Sending…" : "Retry now"}
+            </button>
+            <button
+              type="button"
+              disabled={flushingQueue}
+              onClick={() => setConfirmCockpitAction("clear-queue")}
+              className="ml-2 border border-line/60 bg-surface px-2.5 py-1 hover:border-line focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber disabled:opacity-50"
+            >
+              Cancel all
             </button>
           </div>
         </div>

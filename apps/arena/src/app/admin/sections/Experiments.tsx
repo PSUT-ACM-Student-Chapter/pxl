@@ -8,6 +8,7 @@ import {
 } from "@/lib/experiments";
 import { getPolicySnapshot, getPolicyVersion } from "@/lib/policy";
 import { readPostHogConfig } from "@/lib/posthog";
+import { getPostHogExperimentSyncConfig } from "@/lib/posthog-experiments";
 import { isPostHogLocalEvalConfigured } from "@/lib/posthog-server";
 import { ExperimentsClient } from "./ExperimentsClient";
 
@@ -34,6 +35,13 @@ export async function ExperimentsSection({
     policyVersion,
   });
   const posthog = readPostHogConfig();
+  const posthogSyncConfig = getPostHogExperimentSyncConfig();
+  const posthogBaseUi = posthog?.hosts.uiHost ?? posthogSyncConfig.uiHost ?? null;
+  const posthogExperimentsUrl = posthogBaseUi
+    ? posthogSyncConfig.configured
+      ? `${posthogBaseUi}/project/${posthogSyncConfig.projectId}/experiments`
+      : `${posthogBaseUi}/experiments`
+    : null;
 
   return (
     <ExperimentsClient
@@ -48,7 +56,9 @@ export async function ExperimentsSection({
       kinds={kinds.map((k) => ({ slug: k.slug, label: k.label }))}
       posthogActive={Boolean(posthog)}
       posthogLocalEvalReady={isPostHogLocalEvalConfigured()}
-      posthogBaseUi={posthog?.hosts.uiHost ?? null}
+      posthogSyncConfigured={posthogSyncConfig.configured}
+      posthogBaseUi={posthogBaseUi}
+      posthogExperimentsUrl={posthogExperimentsUrl}
       navMenuSummary={navMenuSummary}
     />
   );
