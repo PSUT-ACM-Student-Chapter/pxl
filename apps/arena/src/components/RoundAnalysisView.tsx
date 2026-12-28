@@ -61,7 +61,7 @@ export function RoundAnalysisView({
             return (
               <Link
                 key={w.id}
-                href={`/contests?tab=analysis&window=${w.id}`}
+                href={`/contests?tab=results&view=analysis&window=${w.id}`}
                 aria-current={active ? "page" : undefined}
                 className={active ? "btn !py-1.5 !text-[9px]" : "chip"}
               >

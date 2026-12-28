@@ -151,8 +151,8 @@ export const TOURS: TourDef[] = [
       {
         section: "COMPETE · ROUNDS",
         title: "Before, during, and after every round",
-        text: "Everything about official rounds lives in one place: UPCOMING (Codeforces, AtCoder & Mini Divs with calendar sync), LIVE (real-time PSUT standings), and ROUND RESULTS (rating changes & rank-ups).",
-        path: "/contests?tab=upcoming",
+        text: "Everything about contests lives in one place: CONTESTS (PSUT events, Codeforces & AtCoder with calendar sync), LIVE (real-time PSUT standings), and RESULTS & ANALYSIS (rating deltas & club trends).",
+        path: "/contests",
         targets: ["contests-tabs"],
       },
       {
@@ -231,14 +231,14 @@ export const TOURS: TourDef[] = [
       {
         section: "COMPETE · ROUNDS",
         title: "Never miss a round",
-        text: "See Codeforces, AtCoder and Mini Div rounds in one timeline. Subscribe once to the calendar link so your phone reminds you 1 hour and 10 minutes before every round.",
-        path: "/contests?tab=upcoming",
+        text: "See PSUT contests, Codeforces, and AtCoder rounds in one timeline. Click Calendar to subscribe once so your phone reminds you 1 hour and 10 minutes before every round.",
+        path: "/contests?tab=all",
         targets: ["contests-cal", "contests-cf"],
       },
       {
         section: "COMPETE · ROUNDS",
         title: "Live standings & round results",
-        text: "Follow PSUT submissions and awards live during official rounds, then switch to ROUND RESULTS afterwards to see rating gains and rank-ups.",
+        text: "Follow PSUT submissions and awards live during official rounds, then switch to RESULTS & ANALYSIS afterwards to see rating gains and rank-ups.",
         path: "/contests?tab=live",
         targets: ["live", "contests-tabs"],
       },
@@ -839,7 +839,7 @@ export function getRoleTips(ctx: TourContext): QuickTip[] {
     icon: "📅",
     title: "Never miss a round",
     text: "Subscribe once to the calendar link on Rounds so your phone alerts you 1h and 10m before rounds.",
-    href: "/contests?tab=upcoming",
+    href: "/contests?tab=all",
     hrefLabel: "ROUNDS ▶",
   });
 

@@ -23,7 +23,7 @@ export async function RoundResultsView({ roundParam }: { roundParam?: string }) 
   if (rounds.length === 0) {
     return (
       <Window title="RATINGS.LOG" tour="round-results">
-        <Empty action={{ href: "/contests?tab=upcoming", label: "NEXT ROUNDS ▶" }}>
+        <Empty action={{ href: "/contests?tab=all", label: "NEXT ROUNDS ▶" }}>
           no rated rounds yet. play one and come back when the ratings are out.
         </Empty>
       </Window>
@@ -37,7 +37,7 @@ export async function RoundResultsView({ roundParam }: { roundParam?: string }) 
   if (!result) {
     return (
       <Window title="RATINGS.LOG" tour="round-results">
-        <Empty action={{ href: "/contests?tab=upcoming", label: "NEXT ROUNDS ▶" }}>
+        <Empty action={{ href: "/contests?tab=all", label: "NEXT ROUNDS ▶" }}>
           no rated rounds yet. play one and come back when the ratings are out.
         </Empty>
       </Window>

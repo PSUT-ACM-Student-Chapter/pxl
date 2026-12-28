@@ -12,6 +12,7 @@ import {
   type DeliveryMode,
   type ProblemSource,
 } from "@/lib/contests-unified-rules";
+import { GIT_GUD_TAGS } from "@/lib/gitgud";
 import type { SeatMapTemplateMeta } from "@/lib/icpc-seat-map";
 import { createUnifiedContestAction } from "./actions";
 
@@ -516,15 +517,28 @@ export function UnifiedContestCreator({
               )}
 
               {kind === "minidiv" && minidivMode === "rating" && (
-                <label className={labelCls}>
-                  <span>Difficulty offset (relative to lobby average)</span>
-                  <select name="ratingOffset" defaultValue="100" className={inputCls}>
-                    <option value="-100">−100 (easier)</option>
-                    <option value="0">0 (at average)</option>
-                    <option value="100">+100 (standard)</option>
-                    <option value="200">+200 (harder)</option>
-                  </select>
-                </label>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className={labelCls}>
+                    <span>Difficulty offset (vs lobby average)</span>
+                    <select name="ratingOffset" defaultValue="100" className={inputCls}>
+                      <option value="-100">−100 (easier)</option>
+                      <option value="0">0 (at average)</option>
+                      <option value="100">+100 (standard)</option>
+                      <option value="200">+200 (harder)</option>
+                    </select>
+                  </label>
+                  <label className={labelCls}>
+                    <span>Topic (optional)</span>
+                    <select name="tag" defaultValue="" className={inputCls}>
+                      <option value="">Mixed topics</option>
+                      {GIT_GUD_TAGS.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
               )}
 
               {kind === "minidiv" && minidivMode === "letters" && (

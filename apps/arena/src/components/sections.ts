@@ -15,11 +15,9 @@ export const GIT_GUD_SECTIONS: SubItem[] = [
 
 // /contests?tab=
 export const CONTEST_TABS = {
-  club: { label: "PSUT CONTESTS", icon: "🏆", hint: "ICPC contests, tournaments and Mini Divs in one place" },
-  upcoming: { label: "SCHEDULE", icon: "📅", hint: "upcoming PSUT, Codeforces and AtCoder contests + calendar" },
+  all: { label: "CONTESTS", icon: "🏆", hint: "PSUT contests, Codeforces and AtCoder rounds in one timeline" },
   live: { label: "LIVE", icon: "●", hint: "follow PSUT live during a Codeforces round, or replay the last one" },
-  results: { label: "RESULTS", icon: "▲", hint: "rating changes: who gained, lost and ranked up in each rated round" },
-  analysis: { label: "ANALYSIS", icon: "📈", hint: "club-wide round trends, division splits, upsolve pulse and problem walls" },
+  results: { label: "RESULTS & ANALYSIS", icon: "▲", hint: "rated round deltas, rank-ups and club-wide analysis" },
 } as const;
 
 // /minidiv?tab=: JOIN (open lobbies and running rounds, then past ones) and
