@@ -4,6 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import next from "next";
 import { WebSocketServer } from "ws";
+import {
+  createWindowLimiter,
+  proxyFallbackRun,
+  resolveFallbackRunUrl,
+  validateFallbackRunPayload,
+} from "./server/fallback-run.mjs";
 import { createIdeServerPolicyCache } from "./server/policy.mjs";
 import { createRoomHub, isValidRoomId } from "./server/rooms.mjs";
 import { createRoomStore } from "./server/store.mjs";
@@ -13,27 +19,16 @@ const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME || "0.0.0.0";
 const port = Number(process.env.PORT) || 3000;
 const MAX_JSON_BYTES = 512 * 1024;
+const MAX_FALLBACK_RUN_BYTES = 256 * 1024;
 const MAX_WS_PAYLOAD = 128 * 1024;
 const CREATE_WINDOW_MS = 60_000;
 const CREATE_MAX_PER_WINDOW = 10;
+const FALLBACK_RUN_WINDOW_MS = 60_000;
+const FALLBACK_RUN_MAX_PER_WINDOW = 60;
+const FALLBACK_RUN_TIMEOUT_MS = 25_000;
 
-const createLimits = new Map();
-function checkCreateRateLimit(ip) {
-  const now = Date.now();
-  if (createLimits.size > 1000) {
-    for (const [k, v] of createLimits) {
-      if (now > v.resetAt) createLimits.delete(k);
-    }
-  }
-  const rec = createLimits.get(ip);
-  if (!rec || now > rec.resetAt) {
-    createLimits.set(ip, { count: 1, resetAt: now + CREATE_WINDOW_MS });
-    return true;
-  }
-  if (rec.count >= CREATE_MAX_PER_WINDOW) return false;
-  rec.count++;
-  return true;
-}
+const checkCreateRateLimit = createWindowLimiter(CREATE_WINDOW_MS, CREATE_MAX_PER_WINDOW);
+const checkFallbackRunRateLimit = createWindowLimiter(FALLBACK_RUN_WINDOW_MS, FALLBACK_RUN_MAX_PER_WINDOW);
 
 function parsePathname(rawUrl) {
   try {
@@ -51,13 +46,13 @@ function safeDecode(segment) {
   }
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_JSON_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on("data", (chunk) => {
       total += chunk.length;
-      if (total > MAX_JSON_BYTES) {
+      if (total > maxBytes) {
         const err = new Error("Request body too large.");
         err.status = 413;
         reject(err);
@@ -93,15 +88,15 @@ function sendJson(res, status, data) {
 /** Prefer reverse-proxy headers (Traefik/Cloudflare append rightmost in x-forwarded-for). */
 function clientIp(req) {
   const cf = req.headers["cf-connecting-ip"];
-  if (typeof cf === "string" && cf.trim()) return cf.trim();
+  if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
   const real = req.headers["x-real-ip"];
-  if (typeof real === "string" && real.trim()) return real.trim();
+  if (typeof real === "string" && real.trim()) return real.trim().slice(0, 64);
   const xff = req.headers["x-forwarded-for"];
   if (typeof xff === "string" && xff.trim()) {
     const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length) return parts[parts.length - 1];
+    if (parts.length) return parts[parts.length - 1].slice(0, 64);
   }
-  return req.socket?.remoteAddress || "unknown";
+  return (req.socket?.remoteAddress || "unknown").slice(0, 64);
 }
 
 async function main() {
@@ -110,6 +105,13 @@ async function main() {
   console.log(`[pxl-ide] room store ready (${store.kind})`);
 
   const policyCache = createIdeServerPolicyCache();
+  const rawFallbackEnv = (process.env.IDE_FALLBACK_RUN_URL || "").trim();
+  const fallbackRunUrl = resolveFallbackRunUrl();
+  if (fallbackRunUrl) {
+    console.log(`[pxl-ide] fallback runner enabled (${new URL(fallbackRunUrl).origin})`);
+  } else if (rawFallbackEnv) {
+    console.warn("[pxl-ide] ignoring invalid IDE_FALLBACK_RUN_URL (must be https:// or internal http:// host)");
+  }
 
   // In standalone production builds, Next.js strips build-time modules (including
   // next/dist/compiled/webpack/webpack-lib) and expects the pre-serialized config
@@ -143,7 +145,50 @@ async function main() {
 
     // Serve cached public IDE policy snapshot (same-origin fallback when Arena is restarting)
     if (pathname === "/api/policy" && req.method === "GET") {
-      sendJson(res, 200, policyCache.getStatus());
+      sendJson(res, 200, {
+        ...policyCache.getStatus(),
+        fallbackRunAvailable: Boolean(fallbackRunUrl),
+      });
+      return;
+    }
+
+    // Optional same-origin fallback runner proxy (enabled when runtime IDE_FALLBACK_RUN_URL is set).
+    if (pathname === "/api/run-fallback" && req.method === "POST") {
+      if (!fallbackRunUrl) {
+        sendJson(res, 503, { ok: false, error: "No backup runner is configured on this IDE server." });
+        return;
+      }
+      const runGate = policyCache.getFeature("ide.public_run");
+      if (!runGate.visible) {
+        sendJson(res, 503, {
+          ok: false,
+          error: runGate.message || "Code execution is temporarily paused by admins.",
+        });
+        return;
+      }
+      if (!checkFallbackRunRateLimit(clientIp(req))) {
+        sendJson(res, 429, { ok: false, error: "Too many runs on the backup runner. Please wait a minute." });
+        return;
+      }
+      let rawBody;
+      try {
+        rawBody = await readJsonBody(req, MAX_FALLBACK_RUN_BYTES);
+      } catch (err) {
+        sendJson(res, err?.status || 400, { ok: false, error: err?.message || "Invalid request body." });
+        return;
+      }
+      const validated = validateFallbackRunPayload(rawBody);
+      if (!validated.ok) {
+        sendJson(res, 400, { ok: false, error: validated.error });
+        return;
+      }
+      await proxyFallbackRun({
+        res,
+        fallbackRunUrl,
+        payload: validated.payload,
+        timeoutMs: FALLBACK_RUN_TIMEOUT_MS,
+        sendJson,
+      });
       return;
     }
 

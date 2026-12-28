@@ -33,6 +33,7 @@ export type CollabPhase =
 
 export type CollabState = {
   phase: CollabPhase;
+  synced: boolean;
   role: CollabRole | null;
   myTokenHash: string | null;
   myColor: string;
@@ -68,6 +69,7 @@ export class CollabClient {
   private password = "";
   private arena: ArenaProfile | null = null;
   private activeFileId: string | null = null;
+  private started = false;
   private destroyed = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -85,6 +87,7 @@ export class CollabClient {
 
     this.state = {
       phase: "connecting",
+      synced: false,
       role: null,
       myTokenHash: null,
       myColor: "#2563eb",
@@ -119,6 +122,7 @@ export class CollabClient {
 
   connect() {
     if (this.destroyed) return;
+    this.started = true;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -152,12 +156,12 @@ export class CollabClient {
       if (this.ws !== ws || this.destroyed) return;
       this.ws = null;
       if (ev.code === 4009) {
-        this.setState({ phase: "error", errorMessage: "This join request was replaced by another tab." });
+        this.setState({ phase: "error", synced: false, errorMessage: "This join request was replaced by another tab." });
         return;
       }
       if (TERMINAL_CODES.has(ev.code)) return;
       if (this.state.phase === "denied" || this.state.phase === "kicked" || this.state.phase === "closed" || this.state.phase === "not_found") return;
-      this.setState({ phase: this.state.phase === "connected" ? "reconnecting" : "connecting" });
+      this.setState({ phase: this.state.phase === "connected" ? "reconnecting" : "connecting", synced: false });
       const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 8000);
       this.reconnectAttempts++;
       this.reconnectTimer = setTimeout(() => this.connect(), delay);
@@ -166,6 +170,25 @@ export class CollabClient {
     ws.onerror = () => {
       // onclose handles reconnect
     };
+  }
+
+  /** Immediately attempt to reconnect (e.g., when browser `online` fires) without waiting for backoff. */
+  reconnectNow() {
+    if (this.destroyed || !this.started) return;
+    if (this.state.phase === "connected" || this.state.phase === "error") return;
+    if (
+      this.state.phase === "denied" ||
+      this.state.phase === "kicked" ||
+      this.state.phase === "closed" ||
+      this.state.phase === "not_found"
+    ) {
+      return;
+    }
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    this.reconnectAttempts = 0;
+    this.connect();
   }
 
   submitCredentials(name: string, password: string, arena?: ArenaProfile | null) {
@@ -273,7 +296,7 @@ export class CollabClient {
   }
 
   private onDocUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === "remote") return;
+    if (origin === "remote" || origin === "local-cache") return;
     if (this.state.phase !== "connected" || this.state.role === "viewer") return;
     const enc = encoding.createEncoder();
     encoding.writeVarUint(enc, MSG_SYNC);
@@ -335,13 +358,17 @@ export class CollabClient {
     if (msgType === MSG_SYNC) {
       const enc = encoding.createEncoder();
       encoding.writeVarUint(enc, MSG_SYNC);
+      let syncMsgType: number;
       try {
-        syncProtocol.readSyncMessage(decoder, enc, this.doc, "remote");
+        syncMsgType = syncProtocol.readSyncMessage(decoder, enc, this.doc, "remote");
       } catch {
         return;
       }
       if (encoding.length(enc) > 1 && this.state.role !== "viewer") {
         this.sendRaw(encoding.toUint8Array(enc));
+      }
+      if (syncMsgType === syncProtocol.messageYjsSyncStep2 && !this.state.synced) {
+        this.setState({ synced: true });
       }
       return;
     }
@@ -373,6 +400,7 @@ export class CollabClient {
         const myTokenHash = (msg.tokenHash as string) || null;
         this.setState({
           phase: "connected",
+          synced: false,
           role,
           myTokenHash,
           myColor,

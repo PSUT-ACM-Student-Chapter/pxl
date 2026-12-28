@@ -101,6 +101,19 @@ import {
   writeCachedIdePolicy,
   type IdePolicyState,
 } from "@/lib/policy";
+import {
+  isOfflineCppCached,
+  readPreferLocalCpp,
+  runCppInBrowser,
+  warmOfflineCppCompiler,
+  writePreferLocalCpp,
+  type CppWarmProgress,
+} from "@/lib/cpp-wasm-runner";
+import {
+  configuredFallbackRunUrls,
+  executeRemoteRun,
+  resetRunnerFailover,
+} from "@/lib/runner-client";
 import { decodeShare, encodeShare } from "@/lib/share";
 import {
   MAX_TRASH,
@@ -271,6 +284,75 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     onConfirm: () => void;
   } | null>(null);
   const [autoTimer, setAutoTimer] = useState(false);
+  const [offlineCppCached, setOfflineCppCached] = useState(false);
+  const [offlineCppWarmingLabel, setOfflineCppWarmingLabel] = useState<string | null>(null);
+  const [preferLocalCpp, setPreferLocalCpp] = useState(false);
+  const preferLocalCppRef = useRef(false);
+  const warmingOfflineCppRef = useRef(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const pref = readPreferLocalCpp();
+      preferLocalCppRef.current = pref;
+      setPreferLocalCpp(pref);
+      void isOfflineCppCached().then((cached) => {
+        if (cached) setOfflineCppCached(true);
+      });
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  const formatCppWarmProgress = useCallback((p: CppWarmProgress) => {
+    if (p.stage === "pch") return "Preparing C++ headers…";
+    if (p.stage === "ready") return "Offline C++ ready";
+    return `Caching C++ (${Math.max(1, Math.min(99, Math.round(p.fraction * 100)))}%)…`;
+  }, []);
+
+  const reportCppWarmProgress = useCallback(
+    (p: CppWarmProgress) => {
+      const label = formatCppWarmProgress(p);
+      setOfflineCppWarmingLabel(label);
+      if (p.stage !== "ready") {
+        setNote({ text: label });
+      }
+    },
+    [formatCppWarmProgress],
+  );
+
+  const warmOfflineCpp = useCallback(async () => {
+    if (warmingOfflineCppRef.current) return;
+    warmingOfflineCppRef.current = true;
+    setOfflineCppWarmingLabel("Caching C++…");
+    setNote({ text: "Downloading offline C++ compiler (~28 MB) and preparing headers…" });
+    try {
+      const res = await warmOfflineCppCompiler(reportCppWarmProgress);
+      if (res.ok) {
+        setOfflineCppCached(true);
+        setNote({
+          text: res.hasPch
+            ? "Offline C++ ready — Clang 22 and <bits/stdc++.h> cached in this browser."
+            : "Offline C++ ready — Clang 22 cached in this browser.",
+        });
+      } else {
+        setNote({ text: res.error || "Could not cache offline C++ — check your connection and try again." });
+      }
+    } finally {
+      warmingOfflineCppRef.current = false;
+      setOfflineCppWarmingLabel(null);
+    }
+  }, [reportCppWarmProgress]);
+
+  const togglePreferLocalCpp = useCallback(() => {
+    const next = !preferLocalCppRef.current;
+    preferLocalCppRef.current = next;
+    setPreferLocalCpp(next);
+    writePreferLocalCpp(next);
+    setNote({
+      text: next
+        ? "Browser C++ enabled — C++ now compiles and runs directly in your browser."
+        : "Switched C++ back to Arena g++ (browser C++ still kicks in offline).",
+    });
+  }, []);
   const [timerStart, setTimerStart] = useState(0);
   const [timerPrompt, setTimerPrompt] = useState<string | null>(null);
   const [showExpected, setShowExpected] = useState(false);
@@ -1395,6 +1477,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
 
     const onOnline = () => {
+      resetRunnerFailover();
       setNetOffline(false);
       setReconnecting(true);
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
@@ -2337,12 +2420,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setNote({ text: ideFeatureMessage(runGate, "Code execution is temporarily paused.") });
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      setNetOffline(true);
-      setNote({ text: "You're offline — reconnect to run code (your files are safely saved in this browser)." });
-      return;
-    }
-    if (netOffline) setNetOffline(false);
 
     const sampleOverride =
       override && typeof override === "object" && ("input" in override || "expected" in override)
@@ -2351,23 +2428,52 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const effectiveInput = sampleOverride?.input ?? file.input;
     const effectiveExpectedRaw = sampleOverride?.expected !== undefined ? sampleOverride.expected : showExpected ? file.expected : "";
     const expected = effectiveExpectedRaw.trim() ? effectiveExpectedRaw : undefined;
-
-    setShowIo(true);
-    snapshotActiveFile("run");
-    captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
-    enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
-    enqueueContestSnapshot("run", file);
-    void flushContestEvents();
-
     const cacheKey = `${file.language}\0${file.code}\0${effectiveInput}`;
     const cachedRun = lastRunRef.current;
     if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
+      setShowIo(true);
       const r0 = cachedRun.data.runs[0];
       const baseVerdict = r0.verdict === "accepted" || r0.verdict === "wrong-answer" ? "ok" : r0.verdict;
       const verdict = baseVerdict === "ok" && expected !== undefined ? (sameOutput(r0.stdout, expected) ? "accepted" : "wrong-answer") : baseVerdict;
       setResult({ language: file.language, data: { ...cachedRun.data, runs: [{ ...r0, verdict, expected }] } });
       return;
     }
+
+    const browserOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (browserOffline && file.language === "java") {
+      setNetOffline(true);
+      setNote({ text: "You're offline — reconnect to run Java (your files are safely saved in this browser)." });
+      return;
+    }
+    if (!browserOffline && netOffline) setNetOffline(false);
+
+    setShowIo(true);
+    snapshotActiveFile("run");
+    captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
+    enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
+    enqueueContestSnapshot("run", file);
+    if (!browserOffline) void flushContestEvents();
+
+    const tryLocalCpp = async (reason: "offline" | "prefer-local" | "arena-down"): Promise<boolean> => {
+      const local = await runCppInBrowser(
+        file.code,
+        [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }],
+        { onProgress: reportCppWarmProgress },
+      );
+      setOfflineCppWarmingLabel(null);
+      if (local) {
+        setOfflineCppCached(true);
+        lastRunRef.current = { key: cacheKey, data: local };
+        setResult({ language: file.language, data: local });
+        if (reason === "offline") {
+          setNote({ text: "Compiled & ran offline in your browser (Clang 22)." });
+        } else if (reason === "arena-down") {
+          setNote({ text: "Compiled & ran in your browser (Clang 22) — Arena is unreachable." });
+        }
+        return true;
+      }
+      return false;
+    };
 
     runningRef.current = true;
     setRunning(true);
@@ -2381,24 +2487,54 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           setResult({ language: file.language, data: local });
           return;
         }
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          setNetOffline(true);
+          const msg = "You're offline and Python's offline runtime isn't cached yet — run Python once while online to cache it.";
+          setNote({ text: msg });
+          setResult({ language: file.language, data: { ok: false, error: msg } });
+          return;
+        }
       }
+
+      if (file.language === "cpp") {
+        if (browserOffline) {
+          setNetOffline(true);
+          if (await tryLocalCpp("offline")) return;
+          const msg = "You're offline and Offline C++ isn't cached yet — click Prefs ▸ Cache offline C++ once while online.";
+          setNote({ text: msg });
+          setResult({ language: file.language, data: { ok: false, error: msg } });
+          return;
+        }
+        if (preferLocalCppRef.current && !icpcTokenRef.current) {
+          if (await tryLocalCpp("prefer-local")) return;
+        }
+      }
+
       const runToken = icpcTokenRef.current || arenaTokenRef.current;
-      const res = await fetch(endpointsRef.current.runUrl, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(runToken ? { Authorization: `Bearer ${runToken}` } : {}),
-        },
-        body: JSON.stringify({
+      const primaryUrl = endpointsRef.current.runUrl;
+      const outcome = await executeRemoteRun({
+        primaryUrl,
+        fallbackUrls: configuredFallbackRunUrls(primaryUrl),
+        authToken: runToken,
+        payload: {
           language: file.language,
           code: file.code,
           inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }],
-        } satisfies PublicRunRequest),
+        } satisfies PublicRunRequest,
       });
-      markConnectivityOk();
-      const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
-      if (data.ok) lastRunRef.current = { key: cacheKey, data };
-      setResult({ language: file.language, data });
+      if (outcome.primaryReachable) {
+        markConnectivityOk();
+      } else {
+        markConnectivityLost();
+        if (!outcome.reachable && file.language === "cpp") {
+          if (await tryLocalCpp("arena-down")) return;
+        }
+        if (outcome.usedFallback && outcome.data.ok) {
+          setNote({ text: "Ran on backup runner — Arena is currently unreachable." });
+        }
+      }
+      if (outcome.data.ok) lastRunRef.current = { key: cacheKey, data: outcome.data };
+      setResult({ language: file.language, data: outcome.data });
     } catch {
       markConnectivityLost();
       setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
@@ -2406,7 +2542,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       runningRef.current = false;
       setRunning(false);
     }
-  }, [running, file, netOffline, showExpected, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk]);
+  }, [running, file, netOffline, showExpected, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress]);
 
   const runSamples = useCallback(
     async (samples: { input: string; expected: string }[]): Promise<RunResult> => {
@@ -2431,18 +2567,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         return cachedSamples;
       }
 
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      const browserOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+      if (browserOffline && file.language === "java") {
         setNetOffline(true);
-        const msg = "You're offline — reconnect to run code (your files are safely saved in this browser).";
+        const msg = "You're offline — reconnect to run Java (your files are safely saved in this browser).";
         setNote({ text: msg });
         return { ok: false, error: msg };
       }
-      if (netOffline) setNetOffline(false);
+      if (!browserOffline && netOffline) setNetOffline(false);
 
       captureIdeEvent("ide_run", { language: file.language, has_expected: true });
       enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
       enqueueContestSnapshot("run", file);
-      void flushContestEvents();
+      if (!browserOffline) void flushContestEvents();
 
       const rememberSampleRun = (data: RunResult) => {
         if (!data.ok) return;
@@ -2454,6 +2591,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           if (oldest === undefined) break;
           map.delete(oldest);
         }
+      };
+
+      const tryLocalCppSamples = async (reason: "offline" | "prefer-local" | "arena-down"): Promise<RunResult | null> => {
+        const local = await runCppInBrowser(
+          file.code,
+          bounded.map((s) => ({ input: s.input, expected: s.expected })),
+          { onProgress: reportCppWarmProgress },
+        );
+        setOfflineCppWarmingLabel(null);
+        if (local) {
+          setOfflineCppCached(true);
+          rememberSampleRun(local);
+          if (reason === "offline") {
+            setNote({ text: "Ran samples offline in your browser (Clang 22)." });
+          } else if (reason === "arena-down") {
+            setNote({ text: "Ran samples in your browser (Clang 22) — Arena is unreachable." });
+          }
+          return local;
+        }
+        return null;
       };
 
       runningRef.current = true;
@@ -2477,28 +2634,55 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             rememberSampleRun(result);
             return result;
           }
+          if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            setNetOffline(true);
+            const msg = "You're offline and Python's offline runtime isn't cached yet — run Python once while online to cache it.";
+            setNote({ text: msg });
+            return { ok: false, error: msg };
+          }
+        }
+
+        if (file.language === "cpp") {
+          if (browserOffline) {
+            setNetOffline(true);
+            const local = await tryLocalCppSamples("offline");
+            if (local) return local;
+            const msg = "You're offline and Offline C++ isn't cached yet — click Prefs ▸ Cache offline C++ once while online.";
+            setNote({ text: msg });
+            return { ok: false, error: msg };
+          }
+          if (preferLocalCppRef.current && !icpcTokenRef.current) {
+            const local = await tryLocalCppSamples("prefer-local");
+            if (local) return local;
+          }
         }
 
         const runToken = icpcTokenRef.current || arenaTokenRef.current;
-        const res = await fetch(endpointsRef.current.runUrl, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            ...(runToken ? { Authorization: `Bearer ${runToken}` } : {}),
-          },
-          body: JSON.stringify({
+        const primaryUrl = endpointsRef.current.runUrl;
+        const outcome = await executeRemoteRun({
+          primaryUrl,
+          fallbackUrls: configuredFallbackRunUrls(primaryUrl),
+          authToken: runToken,
+          payload: {
             language: file.language,
             code: file.code,
             inputs: bounded.map((s) => ({ input: s.input, expected: s.expected })),
-          } satisfies PublicRunRequest),
+          } satisfies PublicRunRequest,
         });
-        markConnectivityOk();
-        const data = (await res.json().catch(() => ({
-          ok: false,
-          error: `The runner answered ${res.status}.`,
-        }))) as RunResult;
-        rememberSampleRun(data);
-        return data;
+        if (outcome.primaryReachable) {
+          markConnectivityOk();
+        } else {
+          markConnectivityLost();
+          if (!outcome.reachable && file.language === "cpp") {
+            const local = await tryLocalCppSamples("arena-down");
+            if (local) return local;
+          }
+          if (outcome.usedFallback && outcome.data.ok) {
+            setNote({ text: "Ran samples on backup runner — Arena is currently unreachable." });
+          }
+        }
+        rememberSampleRun(outcome.data);
+        return outcome.data;
       } catch {
         markConnectivityLost();
         return {
@@ -2510,7 +2694,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setRunning(false);
       }
     },
-    [file, netOffline, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk],
+    [file, netOffline, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress],
   );
 
   const share = async () => {
@@ -3272,6 +3456,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onToggleAutoTimer={() => setAutoTimer((v) => !v)}
               catsEnabled={cats.enabled}
               onToggleCats={cats.requestToggle}
+              offlineCppCached={offlineCppCached}
+              offlineCppWarmingLabel={offlineCppWarmingLabel}
+              onWarmOfflineCpp={() => void warmOfflineCpp()}
+              preferLocalCpp={preferLocalCpp}
+              onTogglePreferLocalCpp={togglePreferLocalCpp}
+              icpcActive={Boolean(icpcSession)}
             />
 
             <span className="ml-auto flex min-w-0 items-center gap-1.5 font-term text-lg sm:gap-2">

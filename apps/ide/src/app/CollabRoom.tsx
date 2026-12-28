@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as Y from "yjs";
 import { RoomGate, RoomPanelModal } from "@/components/CollabModals";
 import {
   CompareOptionsBar,
@@ -36,10 +37,16 @@ import {
   updateFileInDoc,
   type ArenaProfile,
   type CollabFile,
+  type CollabRole,
   type CollabTrashedFile,
   type PeerPresence,
   type RoomInfo,
 } from "@/lib/collab-doc";
+import {
+  clearCollabRoomSnapshot,
+  loadCollabRoomSnapshot,
+  saveCollabRoomSnapshot,
+} from "@/lib/collab-offline-store";
 import {
   readSessionArenaTarget,
   resolveArenaEndpoints,
@@ -62,7 +69,13 @@ import {
   writeCachedIdePolicy,
   type IdePolicyState,
 } from "@/lib/policy";
+import { readPreferLocalCpp, runCppInBrowser } from "@/lib/cpp-wasm-runner";
 import { runPythonInBrowser } from "@/lib/pyodide-runner";
+import {
+  configuredFallbackRunUrls,
+  executeRemoteRun,
+  resetRunnerFailover,
+} from "@/lib/runner-client";
 import { appendTrashItemToLocalStorage, TRASH_TTL_DAYS, type TrashedRoomItem } from "@/lib/workspace";
 
 const Editor = dynamic(() => import("@/components/Editor").then((m) => m.Editor), {
@@ -148,10 +161,16 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const uploadRef = useRef<HTMLInputElement>(null);
   const lastRunRef = useRef<{ key: string; data: RunResult } | null>(null);
 
+  const [cachedRole, setCachedRole] = useState<CollabRole | null>(null);
+  const [hasUnsyncedOfflineEdits, setHasUnsyncedOfflineEdits] = useState(false);
+  const [browserOffline, setBrowserOffline] = useState(false);
+
   const idePolicyRef = useRef<IdePolicyState>(DEFAULT_IDE_POLICY_STATE);
   const policyEtagRef = useRef<string | null>(null);
   const policyVersionRef = useRef<number>(0);
   const arenaTokenRef = useRef<string | null>(null);
+  const unsyncedOfflineRef = useRef<boolean>(false);
+  const cachedRoleRef = useRef<CollabRole | null>(null);
 
   const collabPolicy = idePolicy.features["ide.collab"];
   const runPolicy = idePolicy.features["ide.public_run"];
@@ -165,7 +184,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
   const files = collabFiles.length ? collabFiles : [LOADING_FILE];
   const file = files.find((f) => f.id === activeId) ?? files[0];
-  const isViewer = policyCollabReadOnly || (collabState?.phase === "connected" && !canEdit(collabState.role));
+  const effectiveRole = collabState?.role ?? cachedRole;
+  const isViewer =
+    policyCollabReadOnly ||
+    (collabState?.phase === "connected"
+      ? !canEdit(collabState.role)
+      : effectiveRole !== null && !canEdit(effectiveRole));
   const runBusy = running || Boolean(file.runningBy);
 
   // Stop WebSocket reconnect loops immediately when live rooms are paused mid-session.
@@ -326,7 +350,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     }
   }, [collabState?.phase, arenaName, arenaProfile]);
 
-  // Connect to the collaborative room.
+  // Connect to the collaborative room & persist Yjs state to IndexedDB for offline resilience.
   useEffect(() => {
     let cancelled = false;
     let existingToken: string | null = null;
@@ -341,6 +365,36 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const client = new CollabClient(roomId, token, initialName, initialRoomKey, arenaProfileRef.current);
     collabRef.current = client;
 
+    let persistTimer: ReturnType<typeof setTimeout> | null = null;
+    let admittedOnce = false;
+    let revoked = false;
+
+    const persistSnapshotNow = () => {
+      if (revoked) return;
+      if (persistTimer) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+      const list = readDocFiles(client.doc);
+      if (list.length === 0) return;
+      const st = client.getState();
+      const role = st.role ?? cachedRoleRef.current;
+      void saveCollabRoomSnapshot({
+        roomId,
+        update: Y.encodeStateAsUpdate(client.doc),
+        dirty: unsyncedOfflineRef.current,
+        role,
+      });
+    };
+
+    const schedulePersist = () => {
+      if (revoked || persistTimer) return;
+      persistTimer = setTimeout(() => {
+        persistTimer = null;
+        persistSnapshotNow();
+      }, 400);
+    };
+
     const syncFiles = () => {
       const list = readDocFiles(client.doc);
       setCollabFiles(list);
@@ -350,6 +404,18 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     };
     const syncTrash = () => {
       setCollabTrash(readDocTrash(client.doc));
+    };
+
+    const onDocUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin === "local-cache") return;
+      const st = client.getState();
+      if (origin !== "remote" && (st.phase !== "connected" || !st.synced)) {
+        unsyncedOfflineRef.current = true;
+        setHasUnsyncedOfflineEdits(true);
+      }
+      if (admittedOnce || unsyncedOfflineRef.current) {
+        schedulePersist();
+      }
     };
 
     const yOrder = client.doc.getArray("fileOrder");
@@ -365,22 +431,98 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
     const unsub = client.subscribe((st) => {
       setCollabState(st);
+      if (st.role) {
+        cachedRoleRef.current = st.role;
+        setCachedRole(st.role);
+      }
+      if (st.phase === "connected") {
+        admittedOnce = true;
+        if (st.synced) {
+          const canPushEdits =
+            canEdit(st.role) && !idePolicyRef.current.features["ide.collab"].readOnly;
+          if (unsyncedOfflineRef.current) {
+            if (canPushEdits) {
+              unsyncedOfflineRef.current = false;
+              setHasUnsyncedOfflineEdits(false);
+            } else {
+              setNote({
+                text: "This room is read-only — your offline edits couldn't sync. Click Save local copy to keep them.",
+              });
+            }
+          }
+          schedulePersist();
+        }
+      }
+      if (st.phase === "kicked" || st.phase === "denied" || st.phase === "not_found") {
+        revoked = true;
+        unsyncedOfflineRef.current = false;
+        setHasUnsyncedOfflineEdits(false);
+        void clearCollabRoomSnapshot(roomId);
+      }
       if (st.errorCode === "policy_disabled") {
         setCollabDisabledMessage(st.errorMessage || "Live rooms are temporarily paused.");
         return;
       }
       if (st.phase === "connected" && st.errorMessage) setNote({ text: st.errorMessage });
     });
+    client.doc.on("update", onDocUpdate);
     yOrder.observe(onOrderChange);
     yFiles.observeDeep(onFilesChange);
     yTrash.observe(onTrashChange);
 
+    const onOffline = () => setBrowserOffline(true);
+    const onOnline = () => {
+      setBrowserOffline(false);
+      resetRunnerFailover();
+      client.reconnectNow();
+    };
+    const onPageHide = () => persistSnapshotNow();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") persistSnapshotNow();
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (unsyncedOfflineRef.current) {
+        persistSnapshotNow();
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("beforeunload", onBeforeUnload);
+
     const t = setTimeout(async () => {
       if (cancelled) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setBrowserOffline(true);
+      }
       if (!idePolicyRef.current.features["ide.collab"].visible) return;
       setCollabClient(client);
       setCollabState(client.getState());
-      if ((existingToken && existingToken.length >= 16) || initialRoomKey) {
+      const returningMember = Boolean((existingToken && existingToken.length >= 16) || initialRoomKey);
+      if (returningMember) {
+        const cached = await loadCollabRoomSnapshot(roomId);
+        if (cancelled) return;
+        if (cached) {
+          admittedOnce = true;
+          if (cached.role) {
+            cachedRoleRef.current = cached.role;
+            setCachedRole(cached.role);
+          }
+          if (cached.dirty) {
+            unsyncedOfflineRef.current = true;
+            setHasUnsyncedOfflineEdits(true);
+          }
+          try {
+            Y.applyUpdate(client.doc, cached.update, "local-cache");
+            syncFiles();
+            syncTrash();
+          } catch {
+            void clearCollabRoomSnapshot(roomId);
+          }
+        }
         setNeedsNamePrompt(false);
         client.connect();
         return;
@@ -405,7 +547,15 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     return () => {
       cancelled = true;
       clearTimeout(t);
+      persistSnapshotNow();
+      if (persistTimer) clearTimeout(persistTimer);
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       unsub();
+      client.doc.off("update", onDocUpdate);
       yOrder.unobserve(onOrderChange);
       yFiles.unobserveDeep(onFilesChange);
       yTrash.unobserve(onTrashChange);
@@ -415,6 +565,10 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       setCollabFiles([]);
       setCollabTrash([]);
       setPreviewRoom(null);
+      unsyncedOfflineRef.current = false;
+      cachedRoleRef.current = null;
+      setCachedRole(null);
+      setHasUnsyncedOfflineEdits(false);
     };
   }, [roomId]);
 
@@ -544,6 +698,42 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       return;
     }
 
+    const offlineNow = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (offlineNow && file.language === "java") {
+      setBrowserOffline(true);
+      const msg = "You're offline — reconnect to run Java (room edits are cached in this browser).";
+      setNote({ text: msg });
+      publish({ ok: false, error: msg });
+      return;
+    }
+
+    const tryLocalCpp = async (reason: "offline" | "prefer-local" | "arena-down"): Promise<boolean> => {
+      const local = await runCppInBrowser(
+        liveCode,
+        [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }],
+        {
+          onProgress: (p) => {
+            if (p.stage === "downloading") {
+              setNote({ text: `Downloading offline C++ compiler (${Math.round(p.fraction * 100)}%)…` });
+            } else if (p.stage === "pch") {
+              setNote({ text: "Precompiling C++ <bits/stdc++.h>…" });
+            }
+          },
+        },
+      );
+      if (local) {
+        lastRunRef.current = { key: cacheKey, data: local };
+        publish(local);
+        if (reason === "offline") {
+          setNote({ text: "Compiled & ran offline in your browser (Clang 22 WASM)." });
+        } else if (reason === "arena-down") {
+          setNote({ text: "Compiled & ran locally in browser (Clang 22 WASM) — Arena is unreachable." });
+        }
+        return true;
+      }
+      return false;
+    };
+
     setRunning(true);
     setFileRunningInDoc(doc, file.id, runnerName);
     try {
@@ -554,22 +744,46 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           publish(local);
           return;
         }
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          setBrowserOffline(true);
+          const msg = "You're offline and Python's offline runtime isn't cached yet — run Python once while online to cache it.";
+          setNote({ text: msg });
+          publish({ ok: false, error: msg });
+          return;
+        }
       }
-      const res = await fetch(endpointsRef.current.runUrl, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(arenaTokenRef.current ? { authorization: `Bearer ${arenaTokenRef.current}` } : {}),
-        },
-        body: JSON.stringify({
+      if (file.language === "cpp") {
+        if (offlineNow) {
+          setBrowserOffline(true);
+          if (await tryLocalCpp("offline")) return;
+          const msg = "You're offline and Offline C++ isn't cached yet — open the local IDE and click Prefs ▸ Cache offline C++ once while online.";
+          setNote({ text: msg });
+          publish({ ok: false, error: msg });
+          return;
+        }
+        if (readPreferLocalCpp()) {
+          if (await tryLocalCpp("prefer-local")) return;
+        }
+      }
+      const primaryUrl = endpointsRef.current.runUrl;
+      const outcome = await executeRemoteRun({
+        primaryUrl,
+        fallbackUrls: configuredFallbackRunUrls(primaryUrl),
+        authToken: arenaTokenRef.current,
+        payload: {
           language: file.language,
           code: liveCode,
           inputs: [{ input: file.input, ...(expected !== undefined ? { expected } : {}) }],
-        } satisfies PublicRunRequest),
+        } satisfies PublicRunRequest,
       });
-      const data = (await res.json().catch(() => ({ ok: false, error: `The runner answered ${res.status}.` }))) as RunResult;
-      if (data.ok) lastRunRef.current = { key: cacheKey, data };
-      publish(data);
+      if (!outcome.reachable && file.language === "cpp") {
+        if (await tryLocalCpp("arena-down")) return;
+      }
+      if (outcome.usedFallback && outcome.data.ok) {
+        setNote({ text: "Ran on backup runner — Arena is currently unreachable." });
+      }
+      if (outcome.data.ok) lastRunRef.current = { key: cacheKey, data: outcome.data };
+      publish(outcome.data);
     } catch {
       publish({ ok: false, error: "Couldn't reach the runner. Check your connection and try again." });
     } finally {
@@ -685,7 +899,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     window.addEventListener("pointerup", up);
   };
 
-  const activeYText = collabClient && collabState?.phase === "connected" ? getFileYText(collabClient.doc, file.id) : null;
+  const activeYText =
+    collabClient && file.id !== "__loading__" ? getFileYText(collabClient.doc, file.id) : null;
   const peersByFile = useMemo(() => {
     const map = new Map<string, PeerPresence[]>();
     for (const p of collabState?.peers ?? []) {
@@ -746,6 +961,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   if (showGate) {
     const gateState: CollabState = collabState ?? {
       phase: "connecting",
+      synced: false,
       role: null,
       myTokenHash: null,
       myColor: "#2563eb",
@@ -1274,18 +1490,68 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       </div>
 
       {/* Status bar */}
-      <footer className="flex h-6 shrink-0 items-center gap-3 overflow-hidden bg-acm px-3 font-mono text-xs whitespace-nowrap text-white">
-        <span>{LANGUAGES[file.language].label}</span>
-        <span className="hidden md:inline">
-          {collabState?.phase === "reconnecting"
-            ? "LIVE · reconnecting…"
-            : `LIVE · ${collabState?.room?.title || "Shared Workspace"} · ${collabFiles.length} file${collabFiles.length === 1 ? "" : "s"}`}
-        </span>
-        <button type="button" onClick={() => setShowRoomPanel(true)} className="ml-auto hover:underline">
-          {collabState?.role ? `${collabState.role} · ` : ""}{Math.max(1, onlineCount)} online
-        </button>
-        <a href="https://psutacm.com" className="hover:underline">PSUT ACM</a>
-      </footer>
+      {(() => {
+        const isDisconnectedWithFiles =
+          (browserOffline ||
+            collabState?.phase === "reconnecting" ||
+            (collabState?.phase === "connecting" && collabFiles.length > 0)) &&
+          collabFiles.length > 0;
+        return (
+          <footer className="flex min-h-7 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 bg-acm px-3 py-1 font-mono text-xs text-white">
+            <span>{LANGUAGES[file.language].label}</span>
+            {browserOffline ? (
+              <span className="truncate font-semibold text-amber">
+                <span className="md:hidden">Offline · saved</span>
+                <span className="hidden md:inline">
+                  {hasUnsyncedOfflineEdits
+                    ? "LIVE · offline · edits cached locally"
+                    : "LIVE · offline · cached locally"}
+                </span>
+              </span>
+            ) : collabState?.phase === "reconnecting" ||
+              (collabState?.phase === "connecting" && collabFiles.length > 0) ? (
+              <span className="truncate font-semibold text-amber">
+                <span className="md:hidden">Reconnecting…</span>
+                <span className="hidden md:inline">
+                  {hasUnsyncedOfflineEdits
+                    ? "LIVE · reconnecting… · edits cached locally"
+                    : "LIVE · reconnecting…"}
+                </span>
+              </span>
+            ) : (
+              <span className="hidden truncate md:inline">
+                LIVE · {collabState?.room?.title || "Shared Workspace"} · {collabFiles.length} file
+                {collabFiles.length === 1 ? "" : "s"}
+              </span>
+            )}
+            {(isDisconnectedWithFiles || hasUnsyncedOfflineEdits) && collabFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={saveLocalCopy}
+                className="border border-white/60 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+                title="Copy all room files into your local IDE workspace"
+              >
+                Save local copy
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowRoomPanel(true)}
+              className="ml-auto hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+            >
+              {browserOffline
+                ? `${effectiveRole ? `${effectiveRole} · ` : ""}offline`
+                : `${collabState?.role ? `${collabState.role} · ` : ""}${Math.max(1, onlineCount)} online`}
+            </button>
+            <a
+              href="https://psutacm.com"
+              className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber"
+            >
+              PSUT ACM
+            </a>
+          </footer>
+        );
+      })()}
 
       {showRoomPanel && collabState && (
         <RoomPanelModal
