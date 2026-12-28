@@ -9,7 +9,7 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts",
+    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-experiments/src/*.test.ts",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {

@@ -7,9 +7,14 @@ if (process.env.SKIP_MIGRATIONS === "1") {
   process.exit(0);
 }
 
-const url = process.env.DATABASE_URL?.trim();
+const isPreview = process.env.APP_ENV?.trim().toLowerCase() === "preview";
+const url = (isPreview ? process.env.PREVIEW_DATABASE_URL : process.env.DATABASE_URL)?.trim();
 if (!url) {
-  console.error("[migrate] DATABASE_URL is not set");
+  console.error(
+    isPreview
+      ? "[migrate] PREVIEW_DATABASE_URL is not set — refusing to use DATABASE_URL in preview"
+      : "[migrate] DATABASE_URL is not set",
+  );
   process.exit(1);
 }
 

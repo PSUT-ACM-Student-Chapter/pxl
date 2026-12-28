@@ -1,6 +1,7 @@
 import "server-only";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { isAnalyticsDatabaseConfigured, resolveAnalyticsDatabaseUrl } from "@/lib/db-url";
 import * as schema from "./schema";
 
 const globalForDb = globalThis as unknown as {
@@ -16,14 +17,13 @@ function poolMax(): number {
 function getDb() {
   if (!globalForDb.analyticsDb) {
     if (!globalForDb.analyticsSql) {
-      const url = process.env.DATABASE_URL?.trim();
-      if (!url) {
-        throw new Error("DATABASE_URL is not set for PXL Analytics.");
-      }
+      const url = resolveAnalyticsDatabaseUrl();
       globalForDb.analyticsSql = postgres(url, {
         max: poolMax(),
-        idle_timeout: 20,
+        idle_timeout: 60,
+        max_lifetime: 60 * 30,
         connect_timeout: 5,
+        connection: { statement_timeout: 10_000 },
         prepare: false,
       });
     }
@@ -35,12 +35,13 @@ function getDb() {
 export const db = new Proxy({} as ReturnType<typeof drizzle<typeof schema>>, {
   get(_target, prop) {
     const instance = getDb();
-    return Reflect.get(instance, prop, instance);
+    const value = Reflect.get(instance, prop, instance);
+    return typeof value === "function" ? value.bind(instance) : value;
   },
 });
 
 export function isDatabaseConfigured(): boolean {
-  return Boolean(process.env.DATABASE_URL?.trim());
+  return isAnalyticsDatabaseConfigured();
 }
 
 export * from "./schema";
