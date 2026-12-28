@@ -5,6 +5,7 @@
 // Guarantees 100% parity with `computeContestScoreboard` in `icpc-rules.ts` across freezes, rejudges,
 // first-to-solve transfers, disqualifications, penalty adjustments, and tie-breaks.
 
+import { buildPreSerializedEtagPayload, type PreSerializedEtagPayload } from "./icpc-etag";
 import { computeProblemSolveStats, type ProblemSolveStats } from "./icpc-hub-problems";
 import {
   isAutoPendingVerdict,
@@ -124,6 +125,8 @@ export class IncrementalScoreboardState {
   private _seq = 0;
   private nextArrivalOrder = 0;
   private cachedView: MemoizedScoreboardView | null = null;
+  private cachedPreSerializedSeq = -1;
+  private readonly cachedPreSerialized = new Map<string, PreSerializedEtagPayload>();
 
   constructor(init: IncrementalScoreboardInit) {
     this.contestId = init.contestId;
@@ -317,6 +320,8 @@ export class IncrementalScoreboardState {
 
     this._seq += 1;
     this.cachedView = null;
+    this.cachedPreSerialized.clear();
+    this.cachedPreSerializedSeq = -1;
     const changedRows: ComputedScoreboardRow[] = [];
     for (const tid of this.rankedTeamIds) {
       if (affectedTeamIds.has(tid)) {
@@ -363,6 +368,29 @@ export class IncrementalScoreboardState {
       officialSolveStatsByProblemId,
     };
     return this.cachedView;
+  }
+
+  /**
+   * Return a pre-serialized JSON + weak ETag payload memoized per `(seq, variantKey)`
+   * so 300+ concurrent scoreboard polls perform O(1) `304` checks with zero JSON.stringify / SHA-256.
+   */
+  getOrBuildPreSerialized(
+    variantKey: string,
+    buildHashPayload: () => Record<string, unknown>,
+  ): PreSerializedEtagPayload {
+    if (this.cachedPreSerializedSeq !== this._seq) {
+      this.cachedPreSerialized.clear();
+      this.cachedPreSerializedSeq = this._seq;
+    }
+    const existing = this.cachedPreSerialized.get(variantKey);
+    if (existing) return existing;
+    if (this.cachedPreSerialized.size >= 8) {
+      const oldest = this.cachedPreSerialized.keys().next().value;
+      if (oldest !== undefined) this.cachedPreSerialized.delete(oldest);
+    }
+    const built = buildPreSerializedEtagPayload(buildHashPayload());
+    this.cachedPreSerialized.set(variantKey, built);
+    return built;
   }
 
   private recomputeCell(st: TeamInternalState, problemId: string): void {

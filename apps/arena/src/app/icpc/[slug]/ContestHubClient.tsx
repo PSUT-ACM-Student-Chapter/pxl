@@ -365,6 +365,7 @@ export function ContestHubClient({
   initialStandingsPolicy = DEFAULT_STANDINGS_POLICY,
   isStaff = false,
   canSubmit,
+  initialTeamId = null,
   blockPostAcSubmissions: initialBlockPostAc = false,
   contestantAccess = DEFAULT_ICPC_ROLE_POLICY.contestantAccess,
   contestantAlertsEnabled = true,
@@ -382,6 +383,7 @@ export function ContestHubClient({
   initialStandingsPolicy?: IcpcStandingsPolicy;
   isStaff?: boolean;
   canSubmit: boolean;
+  initialTeamId?: string | null;
   blockPostAcSubmissions?: boolean;
   contestantAccess?: IcpcContestantAccess;
   contestantAlertsEnabled?: boolean;
@@ -389,6 +391,7 @@ export function ContestHubClient({
   isSignedInUser?: boolean;
   problems: HubProblem[];
 }) {
+  const [myTeamId, setMyTeamId] = useState<string | null>(initialTeamId);
   const [liveStatus, setLiveStatus] = useState(contestStatus);
   const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
@@ -828,6 +831,7 @@ export function ContestHubClient({
             attemptedCount?: number | null;
           }>;
           actor?: {
+            teamId?: string | null;
             canViewSubmissionDetails?: boolean;
           };
           problemVerdicts?: Record<string, string>;
@@ -843,6 +847,9 @@ export function ContestHubClient({
         if (typeof d.contest?.blockPostAcSubmissions === "boolean") setBlockPostAc(d.contest.blockPostAcSubmissions);
         if (typeof d.contest?.allowScoreboard === "boolean") setLiveAllowScoreboard(d.contest.allowScoreboard);
         if (typeof d.contest?.allowClarifications === "boolean") setLiveAllowClarifications(d.contest.allowClarifications);
+        if (d.actor && "teamId" in d.actor) {
+          setMyTeamId(typeof d.actor.teamId === "string" ? d.actor.teamId : null);
+        }
         if (typeof d.actor?.canViewSubmissionDetails === "boolean") {
           setCanViewSubDetails(d.actor.canViewSubmissionDetails);
         }
@@ -2976,6 +2983,7 @@ export function ContestHubClient({
             rows={board?.rows ?? []}
             isFrozen={isBoardFrozen}
             variant="hub"
+            myTeamId={myTeamId}
             emptyText={
               scoreboardScope === "official" && board?.hasUnofficialTeams
                 ? "No official teams on the scoreboard yet."

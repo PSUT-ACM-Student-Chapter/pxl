@@ -46,7 +46,7 @@ import {
   bumpIcpcCacheGen,
   getGlobalByteLruCache,
   getGlobalTtlCache,
-  getIcpcCacheGen,
+  getIcpcConfigGen,
 } from "./icpc-runtime-cache";
 import { sanitizeIcpcProblemStatement, type IcpcProblemStatement } from "./icpc-statement";
 import {
@@ -179,7 +179,7 @@ const ROLE_POLICY_CACHE_TTL_MS = 5_000;
 const rolePolicyCache = getGlobalTtlCache<IcpcContestRolePolicy>("icpc:role-policy", 200);
 
 export const getIcpcRolePolicy = cache(async (contestId: string): Promise<IcpcContestRolePolicy> => {
-  const key = `${contestId}:g${getIcpcCacheGen()}`;
+  const key = `${contestId}:c${getIcpcConfigGen()}`;
   return rolePolicyCache.getOrLoad(key, ROLE_POLICY_CACHE_TTL_MS, async () => {
     const raw = await getKv(icpcRolePolicyKvKey(contestId));
     return parseIcpcRolePolicy(raw);
@@ -1055,7 +1055,7 @@ export async function listIcpcContests() {
 }
 
 export async function getIcpcContestBySlug(slug: string) {
-  const cacheKey = `${slug}:g${getIcpcCacheGen()}`;
+  const cacheKey = `${slug}:c${getIcpcConfigGen()}`;
   const cachedRow = contestBySlugCache.get(cacheKey);
   if (cachedRow !== undefined) {
     if (!cachedRow) return null;
@@ -1075,7 +1075,7 @@ export async function getIcpcContestBySlug(slug: string) {
 
 /** Short-TTL singleflight-cached problem list for hot contestant polling routes (`/state`, `/clarifications`). */
 export async function getIcpcContestProblemsCached(contestId: string) {
-  const cacheKey = `${contestId}:g${getIcpcCacheGen()}`;
+  const cacheKey = `${contestId}:c${getIcpcConfigGen()}`;
   return contestProblemsCache.getOrLoad(cacheKey, CONTEST_PROBLEMS_TTL_MS, async () =>
     db
       .select()

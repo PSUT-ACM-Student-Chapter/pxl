@@ -1,4 +1,5 @@
 // Pure ICPC subsystem health evaluator (used by /api/health/icpc and unit tests).
+import type { IcpcRuntimeCacheTelemetry } from "./icpc-runtime-cache";
 
 export type JudgehostSummaryInput = {
   hostname?: string | null;
@@ -85,6 +86,7 @@ export type IcpcHealthInput = {
   runningContests: number;
   runningDomjudgeContests: number;
   resources?: ProcessResources;
+  caches?: IcpcRuntimeCacheTelemetry;
   checkedAtIso?: string;
 };
 
@@ -118,6 +120,7 @@ export type IcpcHealthReport = {
     };
   };
   resources?: ProcessResources;
+  caches?: IcpcRuntimeCacheTelemetry;
   contests: {
     running: number;
     runningWithDomjudge: number;
@@ -241,6 +244,7 @@ export function evaluateIcpcHealth(input: IcpcHealthInput): IcpcHealthReport {
     checkedAt: input.checkedAtIso ?? new Date().toISOString(),
     checks: { db, domjudge, storage, disk, chunkStaging },
     ...(input.resources ? { resources: input.resources } : {}),
+    ...(input.caches ? { caches: input.caches } : {}),
     contests: {
       running: input.runningContests,
       runningWithDomjudge: input.runningDomjudgeContests,

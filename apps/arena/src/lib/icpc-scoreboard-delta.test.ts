@@ -246,4 +246,45 @@ describe("IncrementalScoreboardState parity with computeContestScoreboard", () =
     assert.equal(leaked.publicPatch, null);
     assert.equal(getIncrementalScoreboard("c-freeze-test", "public"), undefined);
   });
+
+  it("memoizes pre-serialized scoreboard payloads per variant and invalidates on seq bump", () => {
+    const engine = new IncrementalScoreboardState({
+      contestId: "c-preser",
+      problems,
+      teams,
+      submissions: [],
+      verdicts: new Map(),
+      contestStartsAtMs: START_MS,
+      contestEndsAtMs: END_MS,
+      freezeCutoffMs: null,
+      publicOnly: true,
+    });
+
+    let builds = 0;
+    const p1 = engine.getOrBuildPreSerialized("all|pub", () => {
+      builds++;
+      return { ok: true, rows: engine.getMemoizedView().rows };
+    });
+    const p2 = engine.getOrBuildPreSerialized("all|pub", () => {
+      builds++;
+      return { ok: true, rows: engine.getMemoizedView().rows };
+    });
+    assert.equal(builds, 1);
+    assert.equal(p1, p2);
+
+    engine.applySubmissionVerdict({
+      id: "s-ac-preser",
+      teamId: "t-1",
+      problemId: "p-a",
+      submittedAtMs: START_MS + 120_000,
+      verdict: "AC",
+    });
+
+    const p3 = engine.getOrBuildPreSerialized("all|pub", () => {
+      builds++;
+      return { ok: true, rows: engine.getMemoizedView().rows };
+    });
+    assert.equal(builds, 2);
+    assert.notEqual(p3.etag, p1.etag);
+  });
 });

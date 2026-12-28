@@ -38,13 +38,14 @@ import { LeaseExpirationMinHeap } from "./icpc-lease-heap";
 import {
   appendClusterEvent,
   awardNativeBalloonIfEligible,
+  invalidateNativeTeamSubmissionsCache,
   revokeNativeUndeliveredBalloonIfNeeded,
 } from "./icpc-native-judge";
 import {
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
 } from "./icpc-rules";
-import { bumpIcpcCacheGen, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { bumpIcpcActivityGen, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { applyVerdictToWarmScoreboards } from "./icpc-scoreboard-delta";
 import {
   CoalescedHeartbeatBuffer,
@@ -1245,7 +1246,8 @@ async function revokeAndHandleStuckJob(
       });
     }
   } else if (isPoisonPill && job.contestId && job.submissionId) {
-    bumpIcpcCacheGen();
+    bumpIcpcActivityGen();
+    invalidateNativeTeamSubmissionsCache(job.contestId);
     publishIcpcJudgeEvent({
       type: "verdict",
       contestId: job.contestId,
@@ -2883,7 +2885,8 @@ export async function completeJudgeJob(
   }
 
   const prevGen = getIcpcCacheGen();
-  const nextGen = bumpIcpcCacheGen();
+  const nextGen = bumpIcpcActivityGen();
+  invalidateNativeTeamSubmissionsCache(job.contestId, txResult.subRow.teamId ?? undefined);
   if (txResult.balloonChanged) invalidateBalloonQueueCache(job.contestId);
   if (txResult.subRow.teamId && job.problemId) {
     const { publicPatch } = applyVerdictToWarmScoreboards(

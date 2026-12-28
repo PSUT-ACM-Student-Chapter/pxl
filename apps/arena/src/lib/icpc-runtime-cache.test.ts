@@ -1,18 +1,52 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  bumpIcpcActivityGen,
   bumpIcpcCacheGen,
   ByteLruSingleflightCache,
+  getGlobalTtlCache,
   getIcpcCacheGen,
+  getIcpcCacheTelemetry,
+  getIcpcConfigGen,
   TtlSingleflightCache,
 } from "./icpc-runtime-cache";
 
 describe("icpc-runtime-cache", () => {
-  it("bumps global generation counter monotonically", () => {
-    const before = getIcpcCacheGen();
-    const after = bumpIcpcCacheGen();
-    assert.equal(after, before + 1);
-    assert.equal(getIcpcCacheGen(), after);
+  it("isolates activityGen from configGen while bumpIcpcCacheGen bumps both", () => {
+    const activity0 = getIcpcCacheGen();
+    const config0 = getIcpcConfigGen();
+
+    const activity1 = bumpIcpcActivityGen();
+    assert.equal(activity1, activity0 + 1);
+    assert.equal(getIcpcCacheGen(), activity1);
+    assert.equal(getIcpcConfigGen(), config0);
+
+    const activity2 = bumpIcpcCacheGen();
+    assert.equal(activity2, activity1 + 1);
+    assert.equal(getIcpcCacheGen(), activity2);
+    assert.equal(getIcpcConfigGen(), config0 + 1);
+  });
+
+  it("reports hits, misses, entries, and byte totals via getIcpcCacheTelemetry (including direct .get() hits)", async () => {
+    const slot = getGlobalTtlCache<string>("test:telemetry-slot", 10);
+    const hitsBefore = slot.hits;
+    const missesBefore = slot.misses;
+    await slot.getOrLoad("k1", 5_000, async () => "v1");
+    await slot.getOrLoad("k1", 5_000, async () => "v1-should-not-run");
+    assert.equal(slot.get("k1"), "v1");
+    assert.equal(slot.hits, hitsBefore + 2);
+    assert.equal(slot.misses, missesBefore + 1);
+
+    const telemetry = getIcpcCacheTelemetry();
+    assert.ok(telemetry.totalHits >= 2);
+    assert.ok(telemetry.totalMisses >= 1);
+    assert.ok(telemetry.totalEntries >= 1);
+    assert.equal(telemetry.configGen, getIcpcConfigGen());
+    assert.equal(telemetry.activityGen, getIcpcCacheGen());
+    const slotEntry = telemetry.slots.find((s) => s.name === "test:telemetry-slot");
+    assert.ok(slotEntry);
+    assert.equal(slotEntry.hits, slot.hits);
+    assert.equal(slotEntry.misses, slot.misses);
   });
 
   it("TtlSingleflightCache coalesces concurrent loads, expires by TTL, and blocks stale in-flight writebacks", async () => {

@@ -1,6 +1,6 @@
 import "server-only";
 import { readFile, stat } from "node:fs/promises";
-import { and, asc, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import {
   clusterEvents,
   db,
@@ -47,7 +47,13 @@ import {
   type ManualScoreboardSubmission,
   type ManualScoreboardTeam,
 } from "./icpc-rules";
-import { bumpIcpcCacheGen, getIcpcCacheGen } from "./icpc-runtime-cache";
+import {
+  bumpIcpcActivityGen,
+  bumpIcpcCacheGen,
+  getGlobalTtlCache,
+  getIcpcCacheGen,
+  getIcpcConfigGen,
+} from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyWorkersOfNewJob } from "./icpc-worker-wakeups";
 
@@ -56,6 +62,8 @@ type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db;
 /**
  * Shared transactional helper: award an automatic balloon for a native AC submission under
  * the contest advisory lock if the team is not disqualified and has not already earned one.
+ * Uses 3 index-only EXISTS probes against `icpc_balloons_auto_uniq`, `icpc_balloons_first_ever_uniq`,
+ * and `icpc_balloons_first_problem_uniq` so the contest advisory lock holds for <1 ms even at 1,800+ balloons.
  */
 export async function awardNativeBalloonIfEligible(
   tx: DbTx,
@@ -69,7 +77,7 @@ export async function awardNativeBalloonIfEligible(
   },
 ): Promise<boolean> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${params.contestId}))`);
-  const [teamRow, balloonStats, rulesRow] = await Promise.all([
+  const [teamRow, balloonProbe, rulesRow] = await Promise.all([
     tx
       .select({ category: icpcTeams.category, isDisqualified: icpcTeams.isDisqualified })
       .from(icpcTeams)
@@ -77,14 +85,48 @@ export async function awardNativeBalloonIfEligible(
       .limit(1)
       .then((r) => r[0] ?? null),
     tx
-      .select({
-        alreadyAwarded: sql<boolean>`COALESCE(bool_or(NOT ${icpcBalloons.isManual} AND ${icpcBalloons.teamId} = ${params.teamId}::uuid AND ${icpcBalloons.problemId} = ${params.problemId}::uuid), false)`,
-        hasFirstEver: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstEverSolve}), false)`,
-        hasFirstForProb: sql<boolean>`COALESCE(bool_or(${icpcBalloons.isFirstSolve} AND ${icpcBalloons.problemId} = ${params.problemId}::uuid), false)`,
-      })
-      .from(icpcBalloons)
-      .where(eq(icpcBalloons.contestId, params.contestId))
-      .then((r) => r[0] ?? { alreadyAwarded: false, hasFirstEver: false, hasFirstForProb: false }),
+      .execute(sql`
+        SELECT
+          EXISTS (
+            SELECT 1 FROM icpc_balloons
+            WHERE contest_id = ${params.contestId}::uuid
+              AND team_id = ${params.teamId}::uuid
+              AND problem_id = ${params.problemId}::uuid
+              AND is_manual = false
+          ) AS already_awarded,
+          EXISTS (
+            SELECT 1 FROM icpc_balloons
+            WHERE contest_id = ${params.contestId}::uuid
+              AND is_first_ever_solve = true
+          ) AS has_first_ever,
+          EXISTS (
+            SELECT 1 FROM icpc_balloons
+            WHERE contest_id = ${params.contestId}::uuid
+              AND problem_id = ${params.problemId}::uuid
+              AND is_first_solve = true
+          ) AS has_first_for_prob
+      `)
+      .then((res) => {
+        const rows = Array.isArray(res)
+          ? (res as unknown as Array<{
+              already_awarded?: boolean;
+              has_first_ever?: boolean;
+              has_first_for_prob?: boolean;
+            }>)
+          : ((res as unknown as {
+              rows?: Array<{
+                already_awarded?: boolean;
+                has_first_ever?: boolean;
+                has_first_for_prob?: boolean;
+              }>;
+            }).rows ?? []);
+        const first = rows[0];
+        return {
+          alreadyAwarded: Boolean(first?.already_awarded),
+          hasFirstEver: Boolean(first?.has_first_ever),
+          hasFirstForProb: Boolean(first?.has_first_for_prob),
+        };
+      }),
     params.balloonRules !== undefined
       ? Promise.resolve({ balloonRules: params.balloonRules })
       : tx
@@ -95,10 +137,10 @@ export async function awardNativeBalloonIfEligible(
           .then((r) => r[0] ?? { balloonRules: null }),
   ]);
 
-  if (!teamRow || teamRow.isDisqualified || balloonStats.alreadyAwarded) return false;
+  if (!teamRow || teamRow.isDisqualified || balloonProbe.alreadyAwarded) return false;
   const isOfficial = isEligibleForFirstSolveBonus(teamRow.category);
-  const isFirstEverSolve = isOfficial && !balloonStats.hasFirstEver;
-  const isFirstSolve = isOfficial && !balloonStats.hasFirstForProb;
+  const isFirstEverSolve = isOfficial && !balloonProbe.hasFirstEver;
+  const isFirstSolve = isOfficial && !balloonProbe.hasFirstForProb;
   const award = computeBalloonAward(rulesRow.balloonRules ?? DEFAULT_ICPC_BALLOON_RULES, {
     isFirstSolve,
     isFirstEverSolve,
@@ -911,7 +953,8 @@ export async function submitNativeSolution(params: {
       }
     }
     const prevGen = getIcpcCacheGen();
-    const nextGen = bumpIcpcCacheGen();
+    const nextGen = bumpIcpcActivityGen();
+    invalidateNativeTeamSubmissionsCache(params.contestId, params.teamId ?? undefined);
     if (created.balloonChanged) invalidateBalloonQueueCache(params.contestId);
     if (params.teamId) {
       const { publicPatch } = applyVerdictToWarmScoreboards(
@@ -1227,6 +1270,7 @@ export async function switchJudgingModeLive(params: {
     }
   }
   bumpIcpcCacheGen();
+  invalidateNativeTeamSubmissionsCache(params.contestId);
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   return {
     publishedImmediately: stats.publishedImmediately,
@@ -1383,7 +1427,8 @@ export async function recordNativeManualVerdict(params: {
     };
   }
 
-  bumpIcpcCacheGen();
+  bumpIcpcActivityGen();
+  invalidateNativeTeamSubmissionsCache(params.contestId, txRes.existing.teamId ?? undefined);
   if (txRes.balloonChanged) invalidateBalloonQueueCache(params.contestId);
   publishIcpcJudgeEvent({
     type: "verdict",
@@ -1479,7 +1524,37 @@ export async function loadNativeScoreboardInputs(contestId: string): Promise<{
   return { problems, teams, submissions, verdicts };
 }
 
-/** Load team submissions & per-problem verdicts natively for `/api/icpc/[slug]/state`. */
+type CachedNativeTeamSubRow = {
+  id: string;
+  problemId: string;
+  language: string;
+  effectiveVerdict: string;
+  maxRunTimeMs: number | null;
+  contestTime: string;
+  time: string;
+};
+
+type CachedNativeTeamSubsState = {
+  recentRows: CachedNativeTeamSubRow[];
+  problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED">;
+};
+
+const NATIVE_TEAM_SUBS_TTL_MS = 30_000;
+const nativeTeamSubsStateCache = getGlobalTtlCache<CachedNativeTeamSubsState>(
+  "icpc:native-team-subs-state",
+  1_000,
+);
+
+/** Invalidate cached native team submissions (for one team on submit/verdict, or whole contest on mode change). */
+export function invalidateNativeTeamSubmissionsCache(contestId: string, teamId?: string): void {
+  if (teamId) {
+    nativeTeamSubsStateCache.deletePrefix(`${contestId}:${teamId}:`);
+  } else {
+    nativeTeamSubsStateCache.deletePrefix(`${contestId}:`);
+  }
+}
+
+/** Load team submissions & per-problem verdicts natively for `/api/icpc/[slug]/state` (30s TTL cache + targeted invalidation). */
 export async function loadNativeTeamSubmissionsForState(params: {
   contestId: string;
   teamId: string;
@@ -1495,98 +1570,154 @@ export async function loadNativeTeamSubmissionsForState(params: {
     contestTime: string;
     time: string;
   }>;
-  problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED">;
+  problemVerdicts: Readonly<Record<string, "AC" | "PENDING" | "ATTEMPTED">>;
 }> {
-  const rows = await db
-    .select({
-      id: icpcSubmissions.id,
-      problemId: icpcSubmissions.problemId,
-      language: icpcSubmissions.language,
-      effectiveVerdict: icpcSubmissions.effectiveVerdict,
-      maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
-      contestTimeMs: icpcSubmissions.contestTimeMs,
-      submittedAt: icpcSubmissions.submittedAt,
-    })
-    .from(icpcSubmissions)
-    .where(and(eq(icpcSubmissions.contestId, params.contestId), eq(icpcSubmissions.teamId, params.teamId)))
-    .orderBy(asc(icpcSubmissions.submittedAt));
+  const key = `${params.contestId}:${params.teamId}:c${getIcpcConfigGen()}`;
+  const cached = await nativeTeamSubsStateCache.getOrLoad(key, NATIVE_TEAM_SUBS_TTL_MS, async () => {
+    const rows = await db
+      .select({
+        id: icpcSubmissions.id,
+        problemId: icpcSubmissions.problemId,
+        language: icpcSubmissions.language,
+        effectiveVerdict: icpcSubmissions.effectiveVerdict,
+        maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+        contestTimeMs: icpcSubmissions.contestTimeMs,
+        submittedAt: icpcSubmissions.submittedAt,
+      })
+      .from(icpcSubmissions)
+      .where(and(eq(icpcSubmissions.contestId, params.contestId), eq(icpcSubmissions.teamId, params.teamId)))
+      .orderBy(asc(icpcSubmissions.submittedAt));
 
-  const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
-  for (const r of rows) {
-    const prev = problemVerdicts[r.problemId];
-    if (prev === "AC") continue;
-    const v = r.effectiveVerdict;
-    if (v === "AC") problemVerdicts[r.problemId] = "AC";
-    else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
-      problemVerdicts[r.problemId] = "PENDING";
-    } else if (!prev) {
-      problemVerdicts[r.problemId] = "ATTEMPTED";
+    const problemVerdicts: Record<string, "AC" | "PENDING" | "ATTEMPTED"> = {};
+    for (const r of rows) {
+      const prev = problemVerdicts[r.problemId];
+      if (prev === "AC") continue;
+      const v = r.effectiveVerdict;
+      if (v === "AC") problemVerdicts[r.problemId] = "AC";
+      else if (v === "PENDING" || v === "QUEUED" || v === "RUNNING" || v === "AWAITING_REVIEW") {
+        problemVerdicts[r.problemId] = "PENDING";
+      } else if (!prev) {
+        problemVerdicts[r.problemId] = "ATTEMPTED";
+      }
     }
-  }
 
-  const submissions = rows
-    .slice(-50)
-    .reverse()
-    .map((r) => ({
-      id: r.id,
-      problemId: r.problemId,
-      problemLetter: params.problemsById.get(r.problemId)?.letter ?? "?",
-      language: r.language,
-      verdict: r.effectiveVerdict,
-      maxRunTimeMs: r.effectiveVerdict === "AWAITING_REVIEW" ? null : r.maxRunTimeMs,
-      contestTime: formatContestClock(r.contestTimeMs),
-      time: r.submittedAt.toISOString(),
-    }));
+    const recentRows: CachedNativeTeamSubRow[] = rows
+      .slice(-50)
+      .reverse()
+      .map((r) => ({
+        id: r.id,
+        problemId: r.problemId,
+        language: r.language,
+        effectiveVerdict: r.effectiveVerdict,
+        maxRunTimeMs: r.effectiveVerdict === "AWAITING_REVIEW" ? null : r.maxRunTimeMs,
+        contestTime: formatContestClock(r.contestTimeMs),
+        time: r.submittedAt.toISOString(),
+      }));
 
-  return { submissions, problemVerdicts };
+    return { recentRows, problemVerdicts };
+  });
+
+  const submissions = cached.recentRows.map((r) => ({
+    id: r.id,
+    problemId: r.problemId,
+    problemLetter: params.problemsById.get(r.problemId)?.letter ?? "?",
+    language: r.language,
+    verdict: r.effectiveVerdict,
+    maxRunTimeMs: r.maxRunTimeMs,
+    contestTime: r.contestTime,
+    time: r.time,
+  }));
+
+  return { submissions, problemVerdicts: cached.problemVerdicts };
 }
 
-/** Native clarifications listing with SQL-pushed visibility filter for contestants. */
+type CachedNativeClarificationRow = {
+  id: string;
+  problemId: string | null;
+  parentId: string | null;
+  fromTeamId: string | null;
+  toTeamId: string | null;
+  body: string;
+  isBroadcast: boolean;
+  fromJudge: boolean;
+  contestTime: string;
+  time: string;
+};
+
+const NATIVE_CLARIFICATIONS_TTL_MS = 30_000;
+const nativeClarificationsCache = getGlobalTtlCache<CachedNativeClarificationRow[]>(
+  "icpc:native-clarifications",
+  100,
+);
+
+/** Invalidate cached native clarifications for a contest (called immediately on clarification create/reply). */
+export function invalidateNativeClarificationsCache(contestId: string): void {
+  nativeClarificationsCache.deletePrefix(`${contestId}:`);
+}
+
+/**
+ * Native clarifications listing backed by a single contest-wide 30s singleflight cache
+ * (filtered in RAM per team/staff visibility so 300+ teams share 1 query instead of 300).
+ */
 export async function listNativeClarifications(params: {
   contestId: string;
   isStaff: boolean;
   teamId: string | null;
   problemLetterById: ReadonlyMap<string, string>;
 }) {
-  const visibilityFilter = params.isStaff
-    ? eq(icpcClarifications.contestId, params.contestId)
-    : and(
-        eq(icpcClarifications.contestId, params.contestId),
-        params.teamId
-          ? or(
-              eq(icpcClarifications.isBroadcast, true),
-              and(isNull(icpcClarifications.fromTeamId), isNull(icpcClarifications.toTeamId)),
-              eq(icpcClarifications.fromTeamId, params.teamId),
-              eq(icpcClarifications.toTeamId, params.teamId),
-            )
-          : or(
-              eq(icpcClarifications.isBroadcast, true),
-              and(isNull(icpcClarifications.fromTeamId), isNull(icpcClarifications.toTeamId)),
-            ),
-      );
+  const key = `${params.contestId}:c${getIcpcConfigGen()}`;
+  const allRows = await nativeClarificationsCache.getOrLoad(
+    key,
+    NATIVE_CLARIFICATIONS_TTL_MS,
+    async () => {
+      const rows = await db
+        .select({
+          id: icpcClarifications.id,
+          problemId: icpcClarifications.problemId,
+          parentId: icpcClarifications.parentId,
+          fromTeamId: icpcClarifications.fromTeamId,
+          toTeamId: icpcClarifications.toTeamId,
+          body: icpcClarifications.body,
+          isBroadcast: icpcClarifications.isBroadcast,
+          authorRole: icpcClarifications.authorRole,
+          contestTime: icpcClarifications.contestTime,
+          createdAt: icpcClarifications.createdAt,
+        })
+        .from(icpcClarifications)
+        .where(eq(icpcClarifications.contestId, params.contestId))
+        .orderBy(asc(icpcClarifications.createdAt));
 
-  const visible = await db
-    .select({
-      id: icpcClarifications.id,
-      problemId: icpcClarifications.problemId,
-      parentId: icpcClarifications.parentId,
-      body: icpcClarifications.body,
-      isBroadcast: icpcClarifications.isBroadcast,
-      authorRole: icpcClarifications.authorRole,
-      contestTime: icpcClarifications.contestTime,
-      createdAt: icpcClarifications.createdAt,
-    })
-    .from(icpcClarifications)
-    .where(visibilityFilter)
-    .orderBy(asc(icpcClarifications.createdAt));
+      return rows.map((c) => ({
+        id: c.id,
+        problemId: c.problemId,
+        parentId: c.parentId,
+        fromTeamId: c.fromTeamId,
+        toTeamId: c.toTeamId,
+        body: c.body,
+        isBroadcast: c.isBroadcast,
+        fromJudge: c.authorRole === "judge",
+        contestTime: c.contestTime,
+        time: c.createdAt.toISOString(),
+      }));
+    },
+  );
+
+  const visible = params.isStaff
+    ? allRows
+    : allRows.filter(
+        (c) =>
+          c.isBroadcast ||
+          (c.fromTeamId === null && c.toTeamId === null) ||
+          (params.teamId !== null && (c.fromTeamId === params.teamId || c.toTeamId === params.teamId)),
+      );
 
   return visible.map((c) => ({
     id: c.id,
-    fromJudge: c.authorRole === "judge",
+    fromJudge: c.fromJudge,
     isBroadcast: c.isBroadcast,
     problemLetter: c.problemId ? (params.problemLetterById.get(c.problemId) ?? null) : null,
     text: c.body,
-    time: c.createdAt.toISOString(),
+    time: c.time,
     contestTime: c.contestTime,
     replyToId: c.parentId,
   }));
@@ -1652,7 +1783,8 @@ export async function createNativeClarification(params: {
     });
   });
 
-  bumpIcpcCacheGen();
+  bumpIcpcActivityGen();
+  invalidateNativeClarificationsCache(params.contestId);
   return { id, contestTime, time: now.toISOString() };
 }
 

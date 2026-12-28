@@ -3,7 +3,7 @@ import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, getIcpcRolePolicy, hasAnyIcpcPermission } from "@/lib/icpc";
 import { computeEffectiveFreezeMinutes } from "@/lib/icpc-blind-hour";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "@/lib/icpc-control-plane";
-import { jsonWithEtag } from "@/lib/icpc-etag";
+import { jsonWithEtag, preSerializedJsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
 import { parseStandingsScopeParam, resolveEffectiveStandingsScope } from "@/lib/icpc-standings-policy";
@@ -38,7 +38,6 @@ export async function GET(
 
   let isStaff = false;
   let isVolunteerRunner = false;
-  let actorTeamId: string | null = null;
 
   if (providedKey !== null) {
     // Key-authenticated projector requests ALWAYS run in public/frozen mode — never fall back to staff cookies.
@@ -49,7 +48,6 @@ export async function GET(
     const actor = await resolveIcpcApiActor(request, contest.id);
     if (actor) {
       isStaff = actor.isStaff;
-      actorTeamId = actor.teamId;
     } else if (!extractBearerToken(request)) {
       const user = await currentUser();
       const isBalloonStaff = await hasAnyIcpcPermission(
@@ -139,28 +137,51 @@ export async function GET(
   const publicOnly = !isStaff || requestedView === "frozen";
 
   try {
+    // Pass actorTeamId: null so all 300+ teams share one pre-serialized JSON body & ETag
+    // (zero per-team row cloning and zero JSON.stringify / SHA-1 work on cache hit).
+    // Clients highlight their own team locally via `myTeamId` from SSR / `/state`.
     const board = await computeCachedContestScoreboard(contest, effective, {
       publicOnly,
-      actorTeamId,
+      actorTeamId: null,
       scope: effectiveScope,
       ttlMs: protectionMode ? 15_000 : undefined,
     });
-    const hashPayload = {
-      ok: true as const,
-      degraded: false,
-      ...stableMeta,
-      isFrozen: effective.isEffectivelyFrozen,
-      hasUnofficialTeams: board.hasUnofficialTeams,
-      problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
-      rows: board.rows,
-    };
-    const fullPayload = { ...hashPayload, serverNowMs: effective.nowMs } satisfies IcpcScoreboardData;
+    const variantKey = [
+      effectiveScope,
+      publicOnly ? "pub" : "staff",
+      effective.status,
+      stableMeta.startsAt,
+      stableMeta.endsAt,
+      effective.isEffectivelyFrozen ? "1" : "0",
+      effectiveFreezeMinutes ?? "",
+      stableMeta.freezeStartsAt ?? "",
+      stableMeta.requireUnfreezeApproval ? "1" : "0",
+      stableMeta.awaitingUnfreezeApproval ? "1" : "0",
+      standingsPolicy.hubDefaultScope,
+      standingsPolicy.hubAllowToggle ? "1" : "0",
+      standingsPolicy.projectorDefaultScope,
+      standingsPolicy.resolverDefaultScope,
+    ].join("|");
+    const pre = board.getOrBuildPreSerialized(variantKey, () => {
+      const hashPayload = {
+        ok: true as const,
+        degraded: false,
+        ...stableMeta,
+        isFrozen: effective.isEffectivelyFrozen,
+        hasUnofficialTeams: board.hasUnofficialTeams,
+        problems: board.problems.map((p) => ({ id: p.id, letter: p.letter, balloonColor: p.balloonColor })),
+        rows: board.rows,
+      };
+      // Type-check shape against IcpcScoreboardData without runtime allocation.
+      const _check: Omit<IcpcScoreboardData, "serverNowMs"> = hashPayload;
+      return _check;
+    });
     return applyProtectionCache(
-      jsonWithEtag(
-        request,
-        fullPayload,
-        { cors, hashPayload, serverNowMs: effective.nowMs, vary: scoreboardVary },
-      ),
+      preSerializedJsonWithEtag(request, pre, {
+        cors,
+        serverNowMs: effective.nowMs,
+        vary: scoreboardVary,
+      }),
     );
   } catch {
     return reply({

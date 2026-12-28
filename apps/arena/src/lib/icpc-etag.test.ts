@@ -1,6 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { computeWeakEtag, jsonWithEtag, matchesIfNoneMatch } from "./icpc-etag";
+import {
+  buildPreSerializedEtagPayload,
+  computeWeakEtag,
+  jsonWithEtag,
+  matchesIfNoneMatch,
+  preSerializedJsonWithEtag,
+} from "./icpc-etag";
 
 describe("icpc-etag", () => {
   it("computes deterministic weak ETags and matches RFC 9110 If-None-Match headers", () => {
@@ -55,5 +61,43 @@ describe("icpc-etag", () => {
     assert.equal(secondRes.status, 304);
     assert.equal(secondRes.headers.get("x-server-now-ms"), "6000");
     assert.equal(await secondRes.text(), "");
+  });
+
+  it("serves preSerializedJsonWithEtag with injected serverNowMs on 200 and empty 304 on ETag match", async () => {
+    const hashPayload = { ok: true, rows: [{ teamId: "t1", solved: 3 }] };
+    const pre = buildPreSerializedEtagPayload(hashPayload);
+    assert.equal(pre.etag, computeWeakEtag(hashPayload));
+
+    const res200 = preSerializedJsonWithEtag(
+      new Request("https://arena.psutacm.com/api/icpc/demo/scoreboard"),
+      pre,
+      { serverNowMs: 12_345, vary: "Origin, Cookie" },
+    );
+    assert.equal(res200.status, 200);
+    assert.equal(res200.headers.get("etag"), pre.etag);
+    assert.equal(res200.headers.get("x-server-now-ms"), "12345");
+    assert.equal(res200.headers.get("vary"), "Origin, Cookie");
+    const parsed = (await res200.json()) as Record<string, unknown>;
+    assert.deepEqual(parsed, { serverNowMs: 12_345, ...hashPayload });
+
+    const res304 = preSerializedJsonWithEtag(
+      new Request("https://arena.psutacm.com/api/icpc/demo/scoreboard", {
+        headers: { "If-None-Match": pre.etag },
+      }),
+      pre,
+      { serverNowMs: 99_999 },
+    );
+    assert.equal(res304.status, 304);
+    assert.equal(res304.headers.get("x-server-now-ms"), "99999");
+    assert.equal(await res304.text(), "");
+
+    // Defensively strips any accidental serverNowMs inside hashPayload so injected timestamp always wins
+    const preWithStaleNow = buildPreSerializedEtagPayload({ ok: true, serverNowMs: 1 });
+    const resFresh = preSerializedJsonWithEtag(
+      new Request("https://arena.psutacm.com/api/icpc/demo/scoreboard"),
+      preWithStaleNow,
+      { serverNowMs: 55_555 },
+    );
+    assert.deepEqual(await resFresh.json(), { serverNowMs: 55_555, ok: true });
   });
 });

@@ -4,7 +4,7 @@ import { after } from "next/server";
 import { db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc";
-import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
+import { getGlobalTtlCache, getIcpcConfigGen } from "@/lib/icpc-runtime-cache";
 import { LIMITS, type RunResult } from "@/lib/ide";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { getIdeContestFairnessGuard } from "@/lib/ide-contest-fairness";
@@ -47,7 +47,7 @@ const activeContestantUserCache = getGlobalTtlCache<{ contestId: string; teamId:
 );
 
 async function isActiveRunningTeam(contestId: string, teamId: string): Promise<boolean> {
-  const key = `team:${contestId}:${teamId}:g${getIcpcCacheGen()}`;
+  const key = `team:${contestId}:${teamId}:c${getIcpcConfigGen()}`;
   return activeContestantTeamCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
     const now = new Date();
     const warmupCutoff = new Date(now.getTime() + CONTEST_WARMUP_GRACE_MS);
@@ -75,7 +75,7 @@ async function isActiveRunningTeam(contestId: string, teamId: string): Promise<b
 async function resolveActiveRunningUserTeam(
   userId: string,
 ): Promise<{ contestId: string; teamId: string } | null> {
-  const key = `user:${userId}:g${getIcpcCacheGen()}`;
+  const key = `user:${userId}:c${getIcpcConfigGen()}`;
   return activeContestantUserCache.getOrLoad(key, ACTIVE_CONTESTANT_TTL_MS, async () => {
     const now = new Date();
     const warmupCutoff = new Date(now.getTime() + CONTEST_WARMUP_GRACE_MS);

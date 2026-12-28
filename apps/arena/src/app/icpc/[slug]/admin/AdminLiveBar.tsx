@@ -32,6 +32,16 @@ export type AdminLiveTelemetry = {
     pressure: DomjudgePressure;
     alerts: DomjudgeOpsAlert[];
   };
+  runtime?: {
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+    cacheHitRatePct: number | null;
+    cacheEntries: number;
+    cacheMb: number;
+    configGen: number;
+    activityGen: number;
+  };
 };
 
 type CanaryResponse = {
@@ -938,16 +948,29 @@ export function AdminLiveBar({
                   </p>
                 </div>
 
-                {healthReport.resources && (
+                {(healthReport.resources || live?.runtime) && (
                   <div className="border border-line/35 bg-panel p-2.5">
-                    <p className="text-[10px] uppercase text-ink/75">Arena Process</p>
-                    <p className="mt-1 font-bold">
-                      RSS {healthReport.resources.rssMb} MB · Heap {healthReport.resources.heapUsedMb}/
-                      {healthReport.resources.heapTotalMb} MB
+                    <p className="text-[10px] uppercase text-ink/75">Arena Process &amp; Cache</p>
+                    <p className="mt-1 font-bold tabular-nums">
+                      RSS {live?.runtime?.rssMb ?? healthReport.resources?.rssMb ?? "—"} MB · Heap{" "}
+                      {live?.runtime?.heapUsedMb ?? healthReport.resources?.heapUsedMb ?? "—"}/
+                      {live?.runtime?.heapTotalMb ?? healthReport.resources?.heapTotalMb ?? "—"} MB
                     </p>
-                    <p className="text-[10px] text-ink/75">
-                      Load (1m): {healthReport.resources.loadAvg1m ?? "—"} · Uptime{" "}
-                      {Math.floor(healthReport.resources.uptimeSec / 60)}m
+                    <p className="text-[10px] text-ink/75 tabular-nums">
+                      {(() => {
+                        const hitPct = live?.runtime?.cacheHitRatePct ?? healthReport.caches?.hitRatePct ?? null;
+                        const entries = live?.runtime?.cacheEntries ?? healthReport.caches?.totalEntries ?? null;
+                        const byteMb = live?.runtime?.cacheMb ?? healthReport.caches?.totalTrackedMb ?? null;
+                        const parts: string[] = [];
+                        if (hitPct !== null) parts.push(`Cache ${hitPct}% hit`);
+                        if (entries !== null) parts.push(`${entries} entries`);
+                        if (byteMb !== null && byteMb > 0) parts.push(`${byteMb} MB`);
+                        if (healthReport.resources) {
+                          parts.push(`Load ${healthReport.resources.loadAvg1m ?? "—"}`);
+                          parts.push(`Up ${Math.floor(healthReport.resources.uptimeSec / 60)}m`);
+                        }
+                        return parts.join(" · ") || "Telemetry ready";
+                      })()}
                     </p>
                   </div>
                 )}
