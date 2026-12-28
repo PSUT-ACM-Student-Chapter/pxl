@@ -25,6 +25,7 @@ import {
   registerInlineAction,
   withdrawInlineAction,
 } from "../actions";
+import { canManageVaultFromPolicy, canUsePolygonFromPolicy } from "@/lib/contest-policy-rules";
 import { listVaultProblems } from "@/lib/problem-vault";
 import { BracketProblemBank } from "./BracketProblemBank";
 import { LiveBracket } from "./LiveBracket";
@@ -63,9 +64,8 @@ export default async function TournamentDetailPage({
   const t = view.tournament;
   const tierCfg = t.tierConfig;
   const isManager = Boolean(me && (policy.can("tournaments.manage") || t.createdBy === me.id));
-  const canAccessVault = Boolean(
-    me && (policy.can("icpc.manage") || policy.can("icpc.problems.edit") || policy.can("tournaments.manage")),
-  );
+  const canAccessVault = Boolean(me && canUsePolygonFromPolicy(policy.can));
+  const canManageVault = Boolean(me && canManageVaultFromPolicy(policy.can));
   const canManageRatings = policy.can("ratings.manage");
   const tab = isManager && (sp.tab === "bank" || sp.tab === "manage") ? sp.tab : "bracket";
   const ratingsVisible = arenaRatingsGate.visible;
@@ -304,7 +304,12 @@ export default async function TournamentDetailPage({
       )}
 
       {tab === "bank" && isManager && (
-        <BracketProblemBank view={view} vaultProblems={vaultPickerItems} canAccessVault={canAccessVault} />
+        <BracketProblemBank
+          view={view}
+          vaultProblems={vaultPickerItems}
+          canAccessVault={canAccessVault}
+          canManageVault={canManageVault}
+        />
       )}
 
       {tab === "manage" && isManager && (

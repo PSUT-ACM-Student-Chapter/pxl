@@ -53,6 +53,10 @@ export const ARENA_CAPABILITIES = [
   { key: "team_coaching.coach", label: "Team Coach", group: "TRAINING & COMMUNITY", description: "Coach assigned competition teams: manage practice sets, goals, notes, and join team PXL IDE rooms", app: "arena" },
   { key: "team_coaching.manage", label: "Team Coaching Manager", group: "TRAINING & COMMUNITY", description: "Assign and unassign team coaches, view all team coaching workspaces, and monitor team progress", app: "arena" },
 
+  // Contests & Problem Vault
+  { key: "contests.polygon", label: "Use Problem Vault & Polygon Problems", group: "CONTESTS & VAULT", description: "Attach existing Problem Vault problems to contests and view all Vault statement PDFs (also implied by vault.manage, icpc.manage, icpc.problems.edit, or tournaments.manage)", app: "arena" },
+  { key: "vault.manage", label: "Manage Problem Vault", group: "CONTESTS & VAULT", description: "Open /contests/vault to upload Polygon packages, add links, and delete any Vault entry (upload/view also implied by icpc.manage, icpc.problems.edit, or tournaments.manage)", app: "arena" },
+
   // ICPC Contests
   { key: "icpc.manage", label: "ICPC Contest Admin", group: "ICPC CONTESTS", description: "Create/edit ICPC contests, manage teams & form imports, generate credentials & packets, and toggle freeze", app: "arena" },
   { key: "icpc.problems.edit", label: "ICPC Problems & Rejudge", group: "ICPC CONTESTS", description: "Upload/replace problem packages, manage model solutions, tweak limits/tests/statements, and run shadow rejudges", app: "arena" },
@@ -134,6 +138,8 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
       "forms.manage",
       "club.announcements",
       "tournaments.manage",
+      "contests.polygon",
+      "vault.manage",
     ],
     priority: 70,
   },
@@ -150,6 +156,8 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
       "club.announcements",
       "club.badges",
       "tournaments.manage",
+      "contests.polygon",
+      "vault.manage",
       "teams.manage",
       "notifications.broadcast",
     ],
@@ -179,6 +187,8 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
       "icpc.judge.delegate",
       "icpc.balloons.manage",
       "icpc.balloons.run",
+      "contests.polygon",
+      "vault.manage",
       "judge.access",
       "teams.manage",
     ],
@@ -191,7 +201,7 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
     color: "bg-signal text-white",
     isSystem: false,
     isSuper: false,
-    capabilities: ["icpc.judge", "icpc.problems.edit"],
+    capabilities: ["icpc.judge", "icpc.problems.edit", "contests.polygon"],
     priority: 45,
   },
   {

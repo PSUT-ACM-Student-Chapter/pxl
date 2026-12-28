@@ -43,10 +43,12 @@ export function BracketProblemBank({
   view,
   vaultProblems = [],
   canAccessVault = false,
+  canManageVault = canAccessVault,
 }: {
   view: TournamentView;
   vaultProblems?: VaultPickerItem[];
   canAccessVault?: boolean;
+  canManageVault?: boolean;
 }) {
   const router = useRouter();
   const t = view.tournament;
@@ -121,7 +123,7 @@ export function BracketProblemBank({
             </div>
           </div>
 
-          {/* Step 2A: Pick from Problem Vault (staff only) */}
+          {/* Step 2A: Pick from Problem Vault (policy-gated) */}
           {canAccessVault && (
             <div className="space-y-2.5 rounded-[2px] border border-line-soft bg-subtle/60 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -131,9 +133,11 @@ export function BracketProblemBank({
                     Attach Polygon packages for instant native PXL Worker judging, or reuse tagged club problems.
                   </p>
                 </div>
-                <ButtonLink href="/contests/vault" variant="secondary" size="sm">
-                  Open Problem Vault ↗
-                </ButtonLink>
+                {canManageVault && (
+                  <ButtonLink href="/contests/vault" variant="secondary" size="sm">
+                    Open Problem Vault ↗
+                  </ButtonLink>
+                )}
               </div>
 
               {vaultProblems.length > 0 ? (

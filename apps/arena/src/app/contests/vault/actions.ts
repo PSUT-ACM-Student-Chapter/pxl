@@ -3,10 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { canManageProblemVault, canUsePolygonProblems } from "@/lib/contest-policy";
 import {
   addLinkToVault,
   attachVaultProblemToTournament,
-  canAccessProblemVault,
   deleteVaultProblem,
 } from "@/lib/problem-vault";
 import { normalizeVaultDifficulty } from "@/lib/problem-vault-rules";
@@ -18,10 +18,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export type VaultActionResult = { ok: true; message?: string } | { ok: false; error: string };
 
 export async function addVaultLinkAction(form: FormData): Promise<VaultActionResult> {
-  const write = await guardFeatureWrite("tournaments");
-  if (!write.ok) return { ok: false, error: write.error };
   const user = await requireUser();
-  if (!(await canAccessProblemVault(user))) {
+  if (!(await canManageProblemVault(user))) {
     return { ok: false, error: "You don't have permission to manage the Problem Vault." };
   }
   const rawLink = String(form.get("rawLink") ?? "").trim();
@@ -47,10 +45,8 @@ export async function addVaultLinkAction(form: FormData): Promise<VaultActionRes
 }
 
 export async function deleteVaultProblemAction(form: FormData): Promise<void> {
-  const write = await guardFeatureWrite("tournaments");
-  if (!write.ok) redirect(`/contests/vault?err=${encodeURIComponent(write.error)}`);
   const user = await requireUser();
-  if (!(await canAccessProblemVault(user))) redirect("/contests/vault");
+  if (!(await canManageProblemVault(user))) redirect("/contests/vault");
   const id = String(form.get("vaultProblemId") ?? "").trim();
   if (!UUID_RE.test(id)) redirect("/contests/vault");
   const res = await deleteVaultProblem(id, user);
@@ -62,8 +58,8 @@ export async function attachVaultProblemAction(form: FormData): Promise<VaultAct
   const write = await guardFeatureWrite("tournaments");
   if (!write.ok) return { ok: false, error: write.error };
   const user = await requireUser();
-  if (!(await canAccessProblemVault(user))) {
-    return { ok: false, error: "Only staff with Problem Vault access can attach vault problems." };
+  if (!(await canUsePolygonProblems(user))) {
+    return { ok: false, error: "You need Polygon / Problem Vault pull permission to attach vault problems." };
   }
   const tournamentId = String(form.get("tournamentId") ?? "").trim();
   const vaultProblemId = String(form.get("vaultProblemId") ?? "").trim();

@@ -83,6 +83,18 @@ test("default role presets only reference valid capabilities for their app", () 
       assert.ok(cap === "*" || isReviewsCapability(cap), `invalid Reviews capability ${cap} in ${role.slug}`);
     }
   }
+  assert.ok(isArenaCapability("contests.polygon"));
+  assert.ok(isArenaCapability("vault.manage"));
+  for (const slug of ["head-of-training", "committee", "icpc-director"]) {
+    const role = DEFAULT_ARENA_ROLES.find((r) => r.slug === slug);
+    assert.ok(role, `missing role ${slug}`);
+    assert.ok(role.capabilities.includes("contests.polygon"), `${slug} should include contests.polygon`);
+    assert.ok(role.capabilities.includes("vault.manage"), `${slug} should include vault.manage`);
+  }
+  const judgeRole = DEFAULT_ARENA_ROLES.find((r) => r.slug === "icpc-judge");
+  assert.ok(judgeRole, "missing role icpc-judge");
+  assert.ok(judgeRole.capabilities.includes("contests.polygon"), "icpc-judge should include contests.polygon");
+  assert.ok(!judgeRole.capabilities.includes("vault.manage"), "icpc-judge should not gain cross-user vault deletion");
   assert.ok(isIdeCapability("ide.admin"));
   assert.equal(featuresForApp("arena"), ARENA_FEATURES);
   assert.equal(featuresForApp("reviews"), REVIEWS_FEATURES);
