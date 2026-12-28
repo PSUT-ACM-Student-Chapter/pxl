@@ -221,3 +221,83 @@ test("projectSnapshotForApp never resurrects a banned bootstrap super-admin", ()
     ["active-boot@psut.edu.jo"],
   );
 });
+
+test("projectSnapshotForApp projects Analytics roles/features and excludes banned/test/arena-only users", () => {
+  const analyticsRoles: RoleRecord[] = [
+    ...ROLES,
+    {
+      slug: "analytics-staff",
+      name: "Analytics Staff",
+      description: "Dashboards",
+      color: "bg-acm text-white",
+      isSystem: false,
+      isSuper: false,
+      capabilities: ["forms.manage", "analytics.view", "analytics.dashboards"],
+      priority: 50,
+    },
+  ];
+  const analyticsFeatures: Record<string, FeaturePolicyRecord> = {
+    ...FEATURES,
+    "analytics.sql_lab": {
+      key: "analytics.sql_lab",
+      mode: "disabled",
+      audience: {},
+      startsAt: null,
+      endsAt: null,
+      message: "Paused",
+      navVisible: true,
+    },
+  };
+
+  const projected = projectSnapshotForApp({
+    app: "analytics",
+    roles: analyticsRoles,
+    features: analyticsFeatures,
+    bootstrapAdminEmails: ["boot@psut.edu.jo"],
+    staffCandidates: [
+      {
+        email: "analyst@psut.edu.jo",
+        name: "Analyst",
+        isAdmin: false,
+        isDeveloper: false,
+        isCommittee: false,
+        roleSlugs: ["analytics-staff", "arena-only"],
+        featureOverrides: { duels: "allow", "analytics.sql_lab": "allow" },
+      },
+      {
+        email: "banned-analyst@psut.edu.jo",
+        name: "Banned",
+        isAdmin: true,
+        isDeveloper: false,
+        isCommittee: false,
+        banned: true,
+        roleSlugs: ["admin"],
+        featureOverrides: {},
+      },
+      {
+        email: "test-analyst@psut.edu.jo",
+        name: "Test",
+        isAdmin: true,
+        isDeveloper: false,
+        isCommittee: false,
+        testExpiresAt: new Date("2027-01-01T00:00:00.000Z"),
+        roleSlugs: ["admin"],
+        featureOverrides: {},
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    projected.roles.map((r) => r.slug),
+    ["admin", "analytics-staff"],
+  );
+  assert.deepEqual(
+    projected.roles.find((r) => r.slug === "analytics-staff")?.capabilities,
+    ["analytics.view", "analytics.dashboards"],
+  );
+  assert.deepEqual(Object.keys(projected.features), ["analytics.sql_lab"]);
+  assert.deepEqual(
+    projected.principals?.map((p) => p.email).sort(),
+    ["analyst@psut.edu.jo", "boot@psut.edu.jo"],
+  );
+});

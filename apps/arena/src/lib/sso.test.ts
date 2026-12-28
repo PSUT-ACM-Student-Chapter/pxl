@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   mintJudgeSsoToken,
   mintSsoToken,
+  resolveAnalyticsSsoOrigin,
   resolveJudgeSsoOrigin,
   resolveReviewsSsoOrigin,
   resolveTrustedJudgeOrigin,
@@ -114,5 +115,24 @@ test("resolveReviewsSsoOrigin, resolveJudgeSsoOrigin, and resolveTrustedJudgeOri
       nodeEnv: "production",
     }),
     "https://judge.psutacm.com",
+  );
+
+  assert.equal(
+    resolveAnalyticsSsoOrigin(null, { envAnalyticsUrl: "https://analytics.psutacm.com", nodeEnv: "production" }),
+    "https://analytics.psutacm.com",
+  );
+  assert.equal(
+    resolveAnalyticsSsoOrigin("https://analytics.psutacm.com/login", {
+      envAnalyticsUrl: "https://analytics.psutacm.com",
+      nodeEnv: "production",
+    }),
+    "https://analytics.psutacm.com",
+  );
+  assert.equal(
+    resolveAnalyticsSsoOrigin("https://evil.example.com", {
+      envAnalyticsUrl: "https://analytics.psutacm.com",
+      nodeEnv: "production",
+    }),
+    null,
   );
 });

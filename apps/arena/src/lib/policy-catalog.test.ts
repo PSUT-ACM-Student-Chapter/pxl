@@ -13,7 +13,7 @@ import {
   type ArenaCapability,
   type ArenaFeatureKey,
 } from "./policy-catalog";
-import { evaluatePolicy } from "@pxl/policy";
+import { evaluatePolicy, isCrossAppCapability } from "@pxl/policy";
 
 describe("Arena policy catalog & per-tab gating", () => {
   it("maps every tab in ADMIN_TABS to a valid ArenaCapability", () => {
@@ -34,7 +34,7 @@ describe("Arena policy catalog & per-tab gating", () => {
       assert.ok(!slugs.has(role.slug), `duplicate preset slug: ${role.slug}`);
       slugs.add(role.slug);
       for (const cap of role.capabilities) {
-        assert.ok(cap === "*" || isArenaCapability(cap), `invalid capability "${cap}" in role "${role.slug}"`);
+        assert.ok(cap === "*" || isCrossAppCapability(cap), `invalid capability "${cap}" in role "${role.slug}"`);
       }
     }
     for (const expected of ["admin", "head-of-training", "committee", "moderator", "icpc-director", "icpc-judge", "team-coach", "developer", "balloon-runner"]) {

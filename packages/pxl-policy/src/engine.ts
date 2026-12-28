@@ -4,7 +4,7 @@
 // feature/experience policies (modes, audience rules, schedule windows, user overrides)
 // with full explainability for the Admin Policy Inspector.
 
-export const PXL_APPS = ["arena", "reviews", "ide"] as const;
+export const PXL_APPS = ["arena", "reviews", "ide", "analytics"] as const;
 export type PxlApp = (typeof PXL_APPS)[number];
 
 export const FEATURE_MODES = ["enabled", "targeted", "read_only", "disabled"] as const;

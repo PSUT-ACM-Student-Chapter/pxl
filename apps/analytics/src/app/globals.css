@@ -1,0 +1,133 @@
+@import "tailwindcss";
+@import "@pxl/ui/tokens.css";
+
+/*
+ * PXL Analytics — Calm Retro UI layered on top of @pxl/ui semantic Light/Dark tokens.
+ */
+@theme {
+  --font-pixel: var(--font-press-start), ui-monospace, monospace;
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+}
+
+html,
+body {
+  background-color: var(--color-page);
+  color: var(--color-ink);
+}
+
+body {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-acm) 14%, transparent) 1.1px,
+    transparent 1.2px
+  );
+  background-size: 16px 16px;
+}
+
+@layer components {
+  .panel {
+    background-color: var(--color-panel);
+    border: 2px solid var(--color-line);
+    box-shadow: var(--shadow-pixel-sm);
+  }
+
+  .surface-card {
+    background-color: var(--color-surface);
+    border: 2px solid var(--color-line);
+    box-shadow: var(--shadow-pixel-sm);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 2.5rem;
+    padding: 0.5rem 0.9rem;
+    border: 2px solid var(--color-line);
+    box-shadow: var(--shadow-pixel-sm);
+    background-color: var(--color-acm-hover);
+    color: #ffffff;
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 80ms ease, box-shadow 80ms ease, background-color 120ms ease;
+  }
+
+  .btn:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-acm-hover) 86%, #000000);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: none;
+  }
+
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .btn-ghost {
+    background-color: var(--color-surface);
+    color: var(--color-ink);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background-color: var(--color-subtle);
+  }
+
+  .btn-danger {
+    background-color: color-mix(in srgb, var(--color-signal) 88%, #000000);
+    color: #ffffff;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-signal) 76%, #000000);
+  }
+
+  .field {
+    width: 100%;
+    background-color: var(--color-surface);
+    color: var(--color-ink);
+    border: 2px solid var(--color-line);
+    padding: 0.5rem 0.7rem;
+    font-size: 0.875rem;
+  }
+
+  .field:focus-visible,
+  .btn:focus-visible,
+  a:focus-visible,
+  button:focus-visible {
+    outline: 2px solid var(--color-acm);
+    outline-offset: 2px;
+  }
+
+  .kicker {
+    font-family: var(--font-pixel);
+    font-size: 0.625rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.55rem;
+    border: 1.5px solid var(--color-line);
+    background-color: var(--color-surface);
+    color: var(--color-ink);
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+
+  .status-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    display: inline-block;
+    flex-shrink: 0;
+    border: 1px solid var(--color-line);
+  }
+}

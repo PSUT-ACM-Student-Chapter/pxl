@@ -2,15 +2,17 @@ import { NextResponse } from "next/server";
 import { safeCompare } from "@pxl/policy/tokens";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 import {
+  analyticsPolicyPullAuthToken,
   buildPublicIdePolicySnapshot,
+  buildSignedAnalyticsPolicySnapshot,
   buildSignedReviewsPolicySnapshot,
   reviewsPolicyPullAuthToken,
 } from "@/lib/policy-sync";
 
-// GET /api/policy/snapshot?app=reviews|ide
-// - app=reviews: server-to-server authenticated endpoint using a domain-separated
-//   derived pull token (`Authorization: Bearer ...`) so staff principals are never
-//   exposed to unauthenticated callers.
+// GET /api/policy/snapshot?app=reviews|analytics|ide
+// - app=reviews / app=analytics: server-to-server authenticated endpoint using a
+//   domain-separated derived pull token (`Authorization: Bearer ...`) so staff
+//   principals are never exposed to unauthenticated callers.
 // - app=ide: public-safe, ETag-ed endpoint returning ONLY `ide.*` feature policies
 //   (`roles: []`, zero principals, zero PII) with optional HMAC signature for
 //   `apps/ide/server.mjs` and CORS for allowed PXL IDE origins.
@@ -74,11 +76,11 @@ export async function GET(request: Request) {
     );
   }
 
-  if (app !== "reviews") {
+  if (app !== "reviews" && app !== "analytics") {
     return NextResponse.json({ error: "Unsupported policy app." }, { status: 400, headers: NO_STORE });
   }
 
-  const expectedAuth = reviewsPolicyPullAuthToken();
+  const expectedAuth = app === "analytics" ? analyticsPolicyPullAuthToken() : reviewsPolicyPullAuthToken();
   if (!expectedAuth) {
     return NextResponse.json({ error: "Policy sync is not configured." }, { status: 503, headers: NO_STORE });
   }
@@ -88,7 +90,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401, headers: NO_STORE });
   }
 
-  const signed = await buildSignedReviewsPolicySnapshot();
+  const signed =
+    app === "analytics"
+      ? await buildSignedAnalyticsPolicySnapshot()
+      : await buildSignedReviewsPolicySnapshot();
   if (!signed) {
     return NextResponse.json({ error: "Unable to sign policy snapshot." }, { status: 500, headers: NO_STORE });
   }

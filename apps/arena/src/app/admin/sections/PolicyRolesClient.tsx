@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui";
 import { slugifyRoleName } from "@/lib/policy-ui";
 import {
+  ANALYTICS_CAPABILITIES,
   ARENA_CAPABILITIES,
   IDE_CAPABILITIES,
   REVIEWS_NAMESPACED_CAPABILITIES,
@@ -43,6 +44,7 @@ const ALL_CAPS = [
   ...ARENA_CAPABILITIES.map((c) => ({ ...c, app: "arena" as PxlApp })),
   ...REVIEWS_NAMESPACED_CAPABILITIES.map((c) => ({ ...c, app: "reviews" as PxlApp })),
   ...IDE_CAPABILITIES.map((c) => ({ ...c, app: "ide" as PxlApp })),
+  ...ANALYTICS_CAPABILITIES.map((c) => ({ ...c, app: "analytics" as PxlApp })),
 ];
 
 const MATRIX_GROUPS = [...new Set(ALL_CAPS.map((c) => c.group))];

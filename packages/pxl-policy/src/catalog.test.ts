@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  ANALYTICS_CAPABILITIES,
+  ANALYTICS_FEATURES,
   ARENA_CAPABILITIES,
   ARENA_FEATURES,
   CROSS_APP_CAPABILITIES,
@@ -14,6 +16,7 @@ import {
   REVIEWS_NAMESPACED_CAPABILITIES,
   featuresForApp,
   fromReviewsNamespacedCapability,
+  isAnalyticsCapability,
   isArenaCapability,
   isCrossAppCapability,
   isCrossAppFeatureKey,
@@ -41,15 +44,18 @@ test("cross-app capability and feature keys are globally unique with zero collis
 
   assert.equal(
     CROSS_APP_CAPABILITIES.length,
-    ARENA_CAPABILITIES.length + REVIEWS_NAMESPACED_CAPABILITIES.length + IDE_CAPABILITIES.length,
+    ARENA_CAPABILITIES.length +
+      REVIEWS_NAMESPACED_CAPABILITIES.length +
+      IDE_CAPABILITIES.length +
+      ANALYTICS_CAPABILITIES.length,
   );
   assert.equal(
     CROSS_APP_FEATURES.length,
-    ARENA_FEATURES.length + REVIEWS_FEATURES.length + IDE_FEATURES.length,
+    ARENA_FEATURES.length + REVIEWS_FEATURES.length + IDE_FEATURES.length + ANALYTICS_FEATURES.length,
   );
 });
 
-test("Reviews capability namespacing round-trips and projects cleanly", () => {
+test("Reviews, IDE, and Analytics capability projection round-trips cleanly", () => {
   for (const c of REVIEWS_CAPABILITIES) {
     const ns = toReviewsNamespacedCapability(c.key);
     assert.equal(ns, `reviews.${c.key}`);
@@ -64,18 +70,22 @@ test("Reviews capability namespacing round-trips and projects cleanly", () => {
     "reviews.moderation.manage",
     "reviews.policy.manage",
     "ide.contest_host",
+    "analytics.view",
+    "analytics.sql_lab",
     "unknown.cap",
   ];
   assert.deepEqual(projectCapabilitiesForApp(mixed, "arena"), ["policy.manage", "forms.manage"]);
   assert.deepEqual(projectCapabilitiesForApp(mixed, "reviews"), ["moderation.manage", "policy.manage"]);
   assert.deepEqual(projectCapabilitiesForApp(mixed, "ide"), ["ide.contest_host"]);
+  assert.deepEqual(projectCapabilitiesForApp(mixed, "analytics"), ["analytics.view", "analytics.sql_lab"]);
   assert.deepEqual(projectCapabilitiesForApp(["*"], "reviews"), ["*"]);
+  assert.deepEqual(projectCapabilitiesForApp(["*"], "analytics"), ["*"]);
 });
 
 test("default role presets only reference valid capabilities for their app", () => {
   for (const role of DEFAULT_ARENA_ROLES) {
     for (const cap of role.capabilities) {
-      assert.ok(cap === "*" || isArenaCapability(cap), `invalid Arena capability ${cap} in ${role.slug}`);
+      assert.ok(cap === "*" || isCrossAppCapability(cap), `invalid cross-app capability ${cap} in ${role.slug}`);
     }
   }
   for (const role of DEFAULT_REVIEWS_ROLES) {
@@ -85,6 +95,9 @@ test("default role presets only reference valid capabilities for their app", () 
   }
   assert.ok(isArenaCapability("contests.polygon"));
   assert.ok(isArenaCapability("vault.manage"));
+  assert.ok(isAnalyticsCapability("analytics.view"));
+  assert.ok(isAnalyticsCapability("analytics.dashboards"));
+  assert.ok(isAnalyticsCapability("analytics.sql_lab"));
   for (const slug of ["head-of-training", "committee", "icpc-director"]) {
     const role = DEFAULT_ARENA_ROLES.find((r) => r.slug === slug);
     assert.ok(role, `missing role ${slug}`);
@@ -99,6 +112,7 @@ test("default role presets only reference valid capabilities for their app", () 
   assert.equal(featuresForApp("arena"), ARENA_FEATURES);
   assert.equal(featuresForApp("reviews"), REVIEWS_FEATURES);
   assert.equal(featuresForApp("ide"), IDE_FEATURES);
+  assert.equal(featuresForApp("analytics"), ANALYTICS_FEATURES);
 });
 
 test("validateRoleChange prevents self-demotion and non-super privilege escalation", () => {

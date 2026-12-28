@@ -131,11 +131,13 @@ export function invalidatePolicyCache() {
   getGlobalTtlCache("policy:ide-user-facts", 2_000).clear();
   const g = globalThis as {
     arenaReviewsSnapshotCache?: unknown;
+    arenaAnalyticsSnapshotCache?: unknown;
     arenaIdeSnapshotCache?: unknown;
     arenaReviewsSnapshotEpoch?: number;
   };
   g.arenaReviewsSnapshotEpoch = (g.arenaReviewsSnapshotEpoch ?? 0) + 1;
   delete g.arenaReviewsSnapshotCache;
+  delete g.arenaAnalyticsSnapshotCache;
   delete g.arenaIdeSnapshotCache;
 }
 

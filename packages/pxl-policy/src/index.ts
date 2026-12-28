@@ -33,6 +33,10 @@ export {
 } from "./engine";
 
 export {
+  ANALYTICS_CAPABILITIES,
+  ANALYTICS_CAPABILITY_KEYS,
+  ANALYTICS_FEATURES,
+  ANALYTICS_FEATURE_KEYS,
   ARENA_CAPABILITIES,
   ARENA_CAPABILITY_KEYS,
   ARENA_FEATURES,
@@ -57,6 +61,8 @@ export {
   REVIEWS_ROLE_COLOR_CHOICES,
   featuresForApp,
   fromReviewsNamespacedCapability,
+  isAnalyticsCapability,
+  isAnalyticsFeatureKey,
   isArenaCapability,
   isArenaFeatureKey,
   isCrossAppCapability,
@@ -69,6 +75,8 @@ export {
   projectCapabilitiesForApp,
   toReviewsNamespacedCapability,
   validateRoleChange,
+  type AnalyticsCapability,
+  type AnalyticsFeatureKey,
   type ArenaCapability,
   type ArenaFeatureKey,
   type CrossAppCapability,

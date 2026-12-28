@@ -160,6 +160,8 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
       "vault.manage",
       "teams.manage",
       "notifications.broadcast",
+      "analytics.view",
+      "analytics.dashboards",
     ],
     priority: 60,
   },
@@ -217,11 +219,21 @@ export const DEFAULT_ARENA_ROLES: readonly RoleRecord[] = [
   {
     slug: "developer",
     name: "Developer",
-    description: "System tools, test accounts, IDE runner, sync, log, and feedback.",
+    description: "System tools, test accounts, IDE runner, sync, log, feedback, and analytics.",
     color: "bg-crt text-phosphor",
     isSystem: true,
     isSuper: false,
-    capabilities: ["admin.overview", "admin.test_accounts", "admin.data", "admin.ide", "admin.log", "admin.feedback"],
+    capabilities: [
+      "admin.overview",
+      "admin.test_accounts",
+      "admin.data",
+      "admin.ide",
+      "admin.log",
+      "admin.feedback",
+      "analytics.view",
+      "analytics.dashboards",
+      "analytics.sql_lab",
+    ],
     priority: 40,
   },
   {
@@ -462,6 +474,43 @@ export type IdeFeatureKey = (typeof IDE_FEATURES)[number]["key"];
 export const IDE_FEATURE_KEYS: readonly IdeFeatureKey[] = IDE_FEATURES.map((f) => f.key);
 
 // ---------------------------------------------------------------------------
+// PXL Analytics Catalog (analytics.psutacm.com)
+// ---------------------------------------------------------------------------
+
+export const ANALYTICS_CAPABILITIES = [
+  { key: "analytics.view", label: "Analytics Dashboards", group: "PXL ANALYTICS", description: "Sign in to PXL Analytics and view built-in & shared dashboards, experiment results, and CSV exports", app: "analytics" },
+  { key: "analytics.dashboards", label: "Edit & Share Dashboards", group: "PXL ANALYTICS", description: "Create, customize, and share analytics dashboards and configure weekly Discord digests", app: "analytics" },
+  { key: "analytics.sql_lab", label: "Analytics Query Lab", group: "PXL ANALYTICS", description: "Run ad-hoc HogQL and allowlisted read-only Postgres SQL queries in the Query Lab", app: "analytics" },
+] as const satisfies readonly CapabilityDefinition[];
+
+export type AnalyticsCapability = (typeof ANALYTICS_CAPABILITIES)[number]["key"];
+export const ANALYTICS_CAPABILITY_KEYS: readonly AnalyticsCapability[] = ANALYTICS_CAPABILITIES.map((c) => c.key);
+
+export const ANALYTICS_FEATURES = [
+  {
+    key: "analytics.sql_lab",
+    label: "Analytics Query Lab",
+    group: "PXL ANALYTICS",
+    description: "Ad-hoc HogQL and allowlisted read-only Postgres SQL explorer for authorized staff",
+    defaultMode: "enabled",
+    supportsReadOnly: false,
+    app: "analytics",
+  },
+  {
+    key: "analytics.digests",
+    label: "Weekly Discord Digests",
+    group: "PXL ANALYTICS",
+    description: "Scheduled weekly Discord webhook summary embeds for saved dashboards",
+    defaultMode: "enabled",
+    supportsReadOnly: false,
+    app: "analytics",
+  },
+] as const satisfies readonly FeatureDefinition[];
+
+export type AnalyticsFeatureKey = (typeof ANALYTICS_FEATURES)[number]["key"];
+export const ANALYTICS_FEATURE_KEYS: readonly AnalyticsFeatureKey[] = ANALYTICS_FEATURES.map((f) => f.key);
+
+// ---------------------------------------------------------------------------
 // Unified Cross-App Registry & Helpers
 // ---------------------------------------------------------------------------
 
@@ -469,18 +518,28 @@ export const CROSS_APP_CAPABILITIES: readonly CapabilityDefinition<CrossAppCapab
   ...ARENA_CAPABILITIES,
   ...REVIEWS_NAMESPACED_CAPABILITIES,
   ...IDE_CAPABILITIES,
+  ...ANALYTICS_CAPABILITIES,
 ];
 
-export type CrossAppCapability = ArenaCapability | ReviewsNamespacedCapability | IdeCapability;
+export type CrossAppCapability =
+  | ArenaCapability
+  | ReviewsNamespacedCapability
+  | IdeCapability
+  | AnalyticsCapability;
 export const CROSS_APP_CAPABILITY_KEYS: readonly CrossAppCapability[] = CROSS_APP_CAPABILITIES.map((c) => c.key);
 
 export const CROSS_APP_FEATURES: readonly FeatureDefinition<CrossAppFeatureKey>[] = [
   ...ARENA_FEATURES,
   ...REVIEWS_FEATURES,
   ...IDE_FEATURES,
+  ...ANALYTICS_FEATURES,
 ];
 
-export type CrossAppFeatureKey = ArenaFeatureKey | ReviewsFeatureKey | IdeFeatureKey;
+export type CrossAppFeatureKey =
+  | ArenaFeatureKey
+  | ReviewsFeatureKey
+  | IdeFeatureKey
+  | AnalyticsFeatureKey;
 export const CROSS_APP_FEATURE_KEYS: readonly CrossAppFeatureKey[] = CROSS_APP_FEATURES.map((f) => f.key);
 
 const ARENA_CAP_SET = new Set<string>(ARENA_CAPABILITY_KEYS);
@@ -490,6 +549,8 @@ const REVIEWS_NS_CAP_SET = new Set<string>(REVIEWS_NAMESPACED_CAPABILITY_KEYS);
 const REVIEWS_FEAT_SET = new Set<string>(REVIEWS_FEATURE_KEYS);
 const IDE_CAP_SET = new Set<string>(IDE_CAPABILITY_KEYS);
 const IDE_FEAT_SET = new Set<string>(IDE_FEATURE_KEYS);
+const ANALYTICS_CAP_SET = new Set<string>(ANALYTICS_CAPABILITY_KEYS);
+const ANALYTICS_FEAT_SET = new Set<string>(ANALYTICS_FEATURE_KEYS);
 const CROSS_CAP_SET = new Set<string>(CROSS_APP_CAPABILITY_KEYS);
 const CROSS_FEAT_SET = new Set<string>(CROSS_APP_FEATURE_KEYS);
 
@@ -519,6 +580,14 @@ export function isIdeCapability(value: string): value is IdeCapability {
 
 export function isIdeFeatureKey(value: string): value is IdeFeatureKey {
   return IDE_FEAT_SET.has(value);
+}
+
+export function isAnalyticsCapability(value: string): value is AnalyticsCapability {
+  return ANALYTICS_CAP_SET.has(value);
+}
+
+export function isAnalyticsFeatureKey(value: string): value is AnalyticsFeatureKey {
+  return ANALYTICS_FEAT_SET.has(value);
 }
 
 export function isCrossAppCapability(value: string): value is CrossAppCapability {
@@ -560,6 +629,8 @@ export function projectCapabilitiesForApp(capabilities: readonly string[], app: 
       if (local) add(local);
     } else if (app === "ide") {
       if (isIdeCapability(cap)) add(cap);
+    } else if (app === "analytics") {
+      if (isAnalyticsCapability(cap)) add(cap);
     }
   }
   return out;
@@ -569,6 +640,7 @@ export function projectCapabilitiesForApp(capabilities: readonly string[], app: 
 export function featuresForApp(app: PxlApp): readonly FeatureDefinition[] {
   if (app === "arena") return ARENA_FEATURES;
   if (app === "reviews") return REVIEWS_FEATURES;
+  if (app === "analytics") return ANALYTICS_FEATURES;
   return IDE_FEATURES;
 }
 

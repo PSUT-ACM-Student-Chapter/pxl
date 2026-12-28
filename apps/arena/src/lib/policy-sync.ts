@@ -2,6 +2,7 @@ import "server-only";
 import { asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { db, featurePolicies, featureUserOverrides, kv, roles, userRoles, users } from "@/db";
 import {
+  ANALYTICS_FEATURE_KEYS,
   DEFAULT_ARENA_ROLES,
   IDE_FEATURE_KEYS,
   REVIEWS_FEATURE_KEYS,
@@ -42,6 +43,7 @@ export type PublicIdePolicySnapshotResult = {
 
 const globalForSync = globalThis as unknown as {
   arenaReviewsSnapshotCache?: { result: SignedPolicySnapshotResult; cachedAt: number; epoch: number };
+  arenaAnalyticsSnapshotCache?: { result: SignedPolicySnapshotResult; cachedAt: number; epoch: number };
   arenaIdeSnapshotCache?: { result: PublicIdePolicySnapshotResult; cachedAt: number; epoch: number };
   arenaIdeSnapshotInflight?: { epoch: number; promise: Promise<PublicIdePolicySnapshotResult> };
   arenaReviewsSnapshotEpoch?: number;
@@ -63,6 +65,14 @@ export function reviewsPolicyPushAuthToken(): string | null {
   return derivePolicyPushAuthToken("reviews", reviewsPolicySecret());
 }
 
+export function analyticsPolicySecret(): string | null {
+  return normalizeSecret(process.env.PXL_ANALYTICS_SSO_SECRET);
+}
+
+export function analyticsPolicyPullAuthToken(): string | null {
+  return derivePolicyPullAuthToken("analytics", analyticsPolicySecret());
+}
+
 export function isReviewsPolicySyncConfigured(): boolean {
   return Boolean(reviewsPolicySecret() && resolveReviewsPolicySyncUrl());
 }
@@ -70,13 +80,14 @@ export function isReviewsPolicySyncConfigured(): boolean {
 type DbLike = Pick<typeof db, "select">;
 
 /**
- * Load only the narrow set of Arena users who could hold Reviews staff access
+ * Load only the narrow set of Arena users who could hold staff access for a subscriber app
  * sequentially inside the caller's REPEATABLE READ transaction so version, roles,
  * feature rows, and staff rows come from one atomic Postgres snapshot.
  */
-async function loadReviewsStaffCandidates(
+async function loadStaffCandidatesForApp(
   tx: DbLike,
   relevantRoleSlugs: string[],
+  featureKeys: readonly string[],
   bootstrapEmails: string[],
 ): Promise<ArenaStaffCandidate[]> {
   const roleAssignments =
@@ -87,14 +98,17 @@ async function loadReviewsStaffCandidates(
           .where(inArray(userRoles.roleSlug, relevantRoleSlugs))
       : [];
 
-  const overrideRows = await tx
-    .select({
-      userId: featureUserOverrides.userId,
-      featureKey: featureUserOverrides.featureKey,
-      effect: featureUserOverrides.effect,
-    })
-    .from(featureUserOverrides)
-    .where(inArray(featureUserOverrides.featureKey, [...REVIEWS_FEATURE_KEYS]));
+  const overrideRows =
+    featureKeys.length > 0
+      ? await tx
+          .select({
+            userId: featureUserOverrides.userId,
+            featureKey: featureUserOverrides.featureKey,
+            effect: featureUserOverrides.effect,
+          })
+          .from(featureUserOverrides)
+          .where(inArray(featureUserOverrides.featureKey, [...featureKeys]))
+      : [];
 
   const adminUsers = await tx
     .select({
@@ -180,19 +194,17 @@ async function loadReviewsStaffCandidates(
   return candidates;
 }
 
-/**
- * Build and sign the current Reviews PolicySnapshot envelope inside a single
- * REPEATABLE READ read-only transaction (atomic snapshot of version + roles +
- * features + staff), guarded by a monotonic invalidation epoch so an in-flight
- * build can never poison the cache with a stale version after a concurrent write.
- */
-export async function buildSignedReviewsPolicySnapshot(opts?: { bypassCache?: boolean }): Promise<SignedPolicySnapshotResult | null> {
-  const secret = reviewsPolicySecret();
+async function buildSignedStaffPolicySnapshot(
+  app: "reviews" | "analytics",
+  opts?: { bypassCache?: boolean },
+): Promise<SignedPolicySnapshotResult | null> {
+  const secret = app === "analytics" ? analyticsPolicySecret() : reviewsPolicySecret();
   if (!secret) return null;
 
   const startEpoch = currentSnapshotEpoch();
   const nowMs = Date.now();
-  const cached = globalForSync.arenaReviewsSnapshotCache;
+  const cached =
+    app === "analytics" ? globalForSync.arenaAnalyticsSnapshotCache : globalForSync.arenaReviewsSnapshotCache;
   if (
     !opts?.bypassCache &&
     cached &&
@@ -203,6 +215,7 @@ export async function buildSignedReviewsPolicySnapshot(opts?: { bypassCache?: bo
   }
 
   const bootstrapEmails = bootstrapAdminEmails();
+  const featureKeys = app === "analytics" ? ANALYTICS_FEATURE_KEYS : REVIEWS_FEATURE_KEYS;
 
   const { version, projected } = await db.transaction(
     async (tx) => {
@@ -240,12 +253,12 @@ export async function buildSignedReviewsPolicySnapshot(opts?: { bypassCache?: bo
       }
 
       const relevantRoleSlugs = roleList
-        .filter((r) => r.isSuper || r.capabilities.includes("*") || projectCapabilitiesForApp(r.capabilities, "reviews").length > 0)
+        .filter((r) => r.isSuper || r.capabilities.includes("*") || projectCapabilitiesForApp(r.capabilities, app).length > 0)
         .map((r) => r.slug);
 
-      const staffCandidates = await loadReviewsStaffCandidates(tx, relevantRoleSlugs, bootstrapEmails);
+      const staffCandidates = await loadStaffCandidatesForApp(tx, relevantRoleSlugs, featureKeys, bootstrapEmails);
       const proj = projectSnapshotForApp({
-        app: "reviews",
+        app,
         roles: roleList,
         features,
         staffCandidates,
@@ -259,16 +272,28 @@ export async function buildSignedReviewsPolicySnapshot(opts?: { bypassCache?: bo
 
   const signed = mintPolicySnapshotToken(
     {
-      aud: "reviews",
+      aud: app,
       version,
       snapshot: projected,
     },
     { secret },
   );
   if (signed && currentSnapshotEpoch() === startEpoch) {
-    globalForSync.arenaReviewsSnapshotCache = { result: signed, cachedAt: Date.now(), epoch: startEpoch };
+    const entry = { result: signed, cachedAt: Date.now(), epoch: startEpoch };
+    if (app === "analytics") globalForSync.arenaAnalyticsSnapshotCache = entry;
+    else globalForSync.arenaReviewsSnapshotCache = entry;
   }
   return signed;
+}
+
+/** Build and sign the current Reviews PolicySnapshot envelope. */
+export async function buildSignedReviewsPolicySnapshot(opts?: { bypassCache?: boolean }): Promise<SignedPolicySnapshotResult | null> {
+  return buildSignedStaffPolicySnapshot("reviews", opts);
+}
+
+/** Build and sign the current PXL Analytics PolicySnapshot envelope. */
+export async function buildSignedAnalyticsPolicySnapshot(opts?: { bypassCache?: boolean }): Promise<SignedPolicySnapshotResult | null> {
+  return buildSignedStaffPolicySnapshot("analytics", opts);
 }
 
 /** Push the latest signed policy snapshot to Reviews (best-effort, derived push auth, tight timeout, no redirects). */
