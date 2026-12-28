@@ -139,7 +139,8 @@ export function invalidatePolicyCache() {
   delete g.arenaIdeSnapshotCache;
 }
 
-async function userPolicyFacts(userId: string) {
+/** Request-scoped user policy facts (memoized per render/request; not cleared by invalidatePolicyCache). */
+const userPolicyFacts = cache(async function userPolicyFacts(userId: string) {
   const [assigned, overrides, head] = await Promise.all([
     db.select({ slug: userRoles.roleSlug }).from(userRoles).where(eq(userRoles.userId, userId)),
     db.select({ key: featureUserOverrides.featureKey, effect: featureUserOverrides.effect }).from(featureUserOverrides).where(eq(featureUserOverrides.userId, userId)),
@@ -154,7 +155,7 @@ async function userPolicyFacts(userId: string) {
     featureOverrides,
     isCurrentHead: head,
   };
-}
+});
 
 /**
  * Evaluate the full policy for any user (or null for an anonymous visitor).
@@ -216,11 +217,12 @@ export const currentPolicy = cache(async function currentPolicy(): Promise<Arena
   return policyForUser(user);
 });
 
-/** Check a capability for any userId (honors roles, legacy booleans, bootstrap admins, and semester head). */
-export async function hasCapabilityByUserId(
+/** Check whether any of `caps` is granted for a userId in a single policy lookup (honors roles, legacy booleans, bootstrap admins, and semester head). */
+export async function hasAnyCapabilityByUserId(
   user: { id: string; isAdmin?: boolean; isDeveloper?: boolean; isCommittee?: boolean; email?: string },
-  cap: ArenaCapability,
+  caps: readonly ArenaCapability[],
 ): Promise<boolean> {
+  if (caps.length === 0) return false;
   if (user.isAdmin) return true;
   const needDbFlags =
     user.isAdmin === undefined ||
@@ -263,7 +265,15 @@ export async function hasCapabilityByUserId(
     isBootstrapSuper,
     featureOverrides: facts.featureOverrides,
   });
-  return policy.can(cap);
+  return caps.some((cap) => policy.can(cap));
+}
+
+/** Check a capability for any userId (honors roles, legacy booleans, bootstrap admins, and semester head). */
+export async function hasCapabilityByUserId(
+  user: { id: string; isAdmin?: boolean; isDeveloper?: boolean; isCommittee?: boolean; email?: string },
+  cap: ArenaCapability,
+): Promise<boolean> {
+  return hasAnyCapabilityByUserId(user, [cap]);
 }
 
 /** Check whether a target user holds super-admin status via legacy flag, bootstrap email, or super role. */

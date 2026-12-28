@@ -32,16 +32,14 @@ import {
   type ContestKind,
   type UnifiedClubContest,
 } from "@/lib/contests-unified-rules";
-import { hasIcpcPermission } from "@/lib/icpc";
+import { getContestCapabilities } from "@/lib/contest-policy";
 import { formatParticipantModeLabel } from "@/lib/icpc-registration";
 import { listSeatMapTemplates } from "@/lib/icpc-seat-map-store";
 import { listUpcomingIcpcContestsForUser, type UpcomingIcpcContestForUser } from "@/lib/icpc-upcoming";
-import { canManageIdeContest } from "@/lib/ide-contest";
 import { contestsState, hiddenRounds, liveTick, liveView } from "@/lib/live";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { roundAnalysis } from "@/lib/rated-rounds";
 import type { AnalysisWindow } from "@/lib/round-analysis";
-import { canCreateTournament } from "@/lib/tournaments";
 import { setLiveRoundHidden } from "../admin/actions";
 import { ConfirmButton } from "../admin/forms";
 import { LiveTerminal } from "../live/LiveTerminal";
@@ -166,35 +164,29 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
     site = rawSite as SiteFilter;
   }
 
-  const [canManageIcpc, canMakeTourney, canProctorIde] = await Promise.all([
-    user ? hasIcpcPermission(user, "icpc.manage") : Promise.resolve(false),
-    user && tourneyGate.writable ? canCreateTournament(user) : Promise.resolve(false),
-    user ? canManageIdeContest(user) : Promise.resolve(false),
-  ]);
+  const caps = await getContestCapabilities(user, policy, {
+    icpcWritable: icpcGate.writable,
+    tournamentsWritable: tourneyGate.writable,
+    minidivWritable: minidivGate.writable,
+  });
   const creatorPermissions = {
-    minidiv: Boolean(user?.cfHandle && minidivGate.writable),
-    tournament: Boolean(canMakeTourney),
-    icpc: Boolean(canManageIcpc && icpcGate.writable),
-    canProctorIde,
+    minidiv: caps.canCreateMinidiv,
+    tournament: caps.canCreateTournament,
+    icpc: caps.canCreateIcpc,
+    canProctorIde: caps.canProctorIde,
   };
-  const canCreateAny = creatorPermissions.minidiv || creatorPermissions.tournament || creatorPermissions.icpc;
-  const canManageTournaments = policy.can("tournaments.manage");
-  const canAccessJudgeTools = policy.can("judge.access") || policy.can("policy.manage");
-  const canAccessVault = Boolean(
-    canManageIcpc || canManageTournaments || policy.can("icpc.problems.edit"),
-  );
 
   // Fetch cached club snapshot (20s TTL) plus tab-specific data lazily so switching tabs stays fast.
   const [clubData, seatMapTemplates, upcomingData, liveData, analysisData] = await Promise.all([
     listUnifiedClubContests({
-      includeIcpc: icpcGate.visible || canManageIcpc,
+      includeIcpc: icpcGate.visible || caps.canManageIcpc,
       includeTournaments: tourneyGate.visible,
       includeMinidivs: minidivGate.visible,
-      canManageIcpc,
-      canManageTournaments,
+      canManageIcpc: caps.canManageIcpc,
+      canManageTournaments: caps.canManageTournaments,
       nowMs: now,
     }),
-    canManageIcpc && icpcGate.writable ? listSeatMapTemplates().catch(() => []) : Promise.resolve([]),
+    caps.canCreateIcpc ? listSeatMapTemplates().catch(() => []) : Promise.resolve([]),
     tab === "upcoming"
       ? Promise.all([
           baseUrl(),
@@ -259,7 +251,7 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
                 ● Watch PSUT live
               </ButtonLink>
             )}
-            {canCreateAny && (
+            {caps.canCreateAny && (
               <UnifiedContestCreator
                 permissions={creatorPermissions}
                 nowMs={now}
@@ -290,9 +282,10 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
           kind={kindFilter}
           delivery={deliveryFilter}
           scope={scopeFilter}
-          canManageIcpc={canManageIcpc}
-          canAccessJudgeTools={canAccessJudgeTools}
-          canAccessVault={canAccessVault}
+          hasOrganizerTools={caps.hasOrganizerTools}
+          canManageSeatMaps={caps.canManageSeatMaps}
+          canAccessJudgeTools={caps.canAccessBackupJudges}
+          canAccessVault={caps.canManageVault}
         />
       )}
 
@@ -330,7 +323,8 @@ function ClubContestsView({
   kind,
   delivery,
   scope,
-  canManageIcpc,
+  hasOrganizerTools,
+  canManageSeatMaps,
   canAccessJudgeTools,
   canAccessVault,
 }: {
@@ -339,7 +333,8 @@ function ClubContestsView({
   kind: ClubKindFilter;
   delivery: ClubDeliveryFilter;
   scope: ClubScopeFilter;
-  canManageIcpc: boolean;
+  hasOrganizerTools: boolean;
+  canManageSeatMaps: boolean;
   canAccessJudgeTools: boolean;
   canAccessVault: boolean;
 }) {
@@ -490,7 +485,7 @@ function ClubContestsView({
           </ul>
         )}
 
-        {(canManageIcpc || canAccessJudgeTools || canAccessVault) && (
+        {hasOrganizerTools && (
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3 text-xs text-ink/75">
             <span className="font-medium">Organizer tools:</span>
             {canAccessVault && (
@@ -498,7 +493,7 @@ function ClubContestsView({
                 Problem Vault
               </ButtonLink>
             )}
-            {canManageIcpc && (
+            {canManageSeatMaps && (
               <ButtonLink href="/icpc?tab=seat-maps" variant="ghost" size="sm">
                 Seat Maps
               </ButtonLink>

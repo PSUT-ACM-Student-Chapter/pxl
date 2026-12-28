@@ -16,7 +16,8 @@ import {
   pickLatestReadyLinuxPackage,
   PolygonApiError,
 } from "@/lib/polygon-client";
-import { canAccessProblemVault, ingestZipFileIntoVault } from "@/lib/problem-vault";
+import { canManageProblemVault } from "@/lib/contest-policy";
+import { ingestZipFileIntoVault } from "@/lib/problem-vault";
 import { normalizeVaultDifficulty } from "@/lib/problem-vault-rules";
 
 export const runtime = "nodejs";
@@ -38,7 +39,7 @@ export async function POST(req: Request) {
   }
 
   const user = await currentUser();
-  if (!user || !(await canAccessProblemVault(user))) {
+  if (!user || !(await canManageProblemVault(user))) {
     return NextResponse.json(
       { ok: false, error: "You don't have permission to add problems to the vault." },
       { status: 403, headers: NO_STORE },

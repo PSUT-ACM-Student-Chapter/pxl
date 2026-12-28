@@ -5,7 +5,8 @@ import { Pxl } from "@/components/Pxl";
 import { Badge, ButtonLink, FilterBar, Inset, PageHeader, resolveSafeHref } from "@/components/ui";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { canAccessProblemVault, listVaultProblems } from "@/lib/problem-vault";
+import { canManageProblemVault } from "@/lib/contest-policy";
+import { listVaultProblems } from "@/lib/problem-vault";
 import {
   judgingModeBadge,
   vaultDifficultyBadge,
@@ -26,7 +27,7 @@ export default async function ProblemVaultPage({
   searchParams: Promise<{ difficulty?: string; source?: string; q?: string; err?: string }>;
 }) {
   const [user, sp] = await Promise.all([requireUser(), searchParams]);
-  const allowed = await canAccessProblemVault(user);
+  const allowed = await canManageProblemVault(user);
   if (!allowed) {
     return (
       <div className="space-y-4">
@@ -42,7 +43,7 @@ export default async function ProblemVaultPage({
         />
         <Window title="Access Required">
           <p className="text-sm text-ink/80">
-            Only committee members, ICPC problem editors, and tournament managers can open the Problem Vault.
+            Only members with Problem Vault management access can open the Problem Vault.
           </p>
         </Window>
       </div>

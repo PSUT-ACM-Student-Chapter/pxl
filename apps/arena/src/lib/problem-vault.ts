@@ -22,7 +22,7 @@ import { isCoordinatorEnabled, pushCoordinatorTicket } from "./icpc-coordinator-
 import { ingestCdpZipToCas } from "./icpc-merkle";
 import { parseAndNormalizeProblemZipFile } from "./icpc-package";
 import { notifyWorkersOfNewJob } from "./icpc-worker-wakeups";
-import { hasCapabilityByUserId } from "./policy";
+import { canDeleteAnyVaultProblem, canUsePolygonProblems, type PolicyUserLike } from "./contest-policy";
 import {
   MAX_VAULT_NOTES_LEN,
   MAX_VAULT_TITLE_LEN,
@@ -40,19 +40,6 @@ export type VaultResult<T = object> = ({ ok: true } & T) | { ok: false; error: s
 
 export const MAX_TOURNAMENT_SOURCE_BYTES = 128 * 1024;
 const TOURNAMENT_SUBMIT_COOLDOWN_MS = 5_000;
-
-/** Restrict Problem Vault access strictly to staff problem/contest managers (never regular members). */
-export async function canAccessProblemVault(
-  user: { id: string; isAdmin: boolean; cfHandle?: string | null } | null,
-): Promise<boolean> {
-  if (!user) return false;
-  const [icpcManage, icpcEdit, tourneyManage] = await Promise.all([
-    hasCapabilityByUserId(user, "icpc.manage"),
-    hasCapabilityByUserId(user, "icpc.problems.edit"),
-    hasCapabilityByUserId(user, "tournaments.manage"),
-  ]);
-  return icpcManage || icpcEdit || tourneyManage;
-}
 
 export type VaultProblemUsageSummary = {
   id: string;
@@ -314,7 +301,7 @@ export async function ingestZipFileIntoVault(input: {
 
 export async function deleteVaultProblem(
   vaultId: string,
-  actor: { id: string; isAdmin: boolean },
+  actor: PolicyUserLike,
 ): Promise<VaultResult> {
   const [row] = await db
     .select({ id: problemVault.id, createdBy: problemVault.createdBy, judgingMode: problemVault.judgingMode })
@@ -322,9 +309,7 @@ export async function deleteVaultProblem(
     .where(eq(problemVault.id, vaultId))
     .limit(1);
   if (!row) return { ok: false, error: "Problem not found." };
-  const isManager =
-    (await hasCapabilityByUserId(actor, "icpc.manage")) ||
-    (await hasCapabilityByUserId(actor, "tournaments.manage"));
+  const isManager = await canDeleteAnyVaultProblem(actor);
   if (!isManager && row.createdBy !== actor.id) {
     return { ok: false, error: "Only the problem uploader or a contest manager can delete this problem." };
   }
@@ -845,10 +830,10 @@ export async function getTournamentMatchPollState(
  */
 export async function canDownloadVaultStatement(
   vaultProblemId: string,
-  user: { id: string; isAdmin: boolean; cfHandle?: string | null } | null,
+  user: { id: string; isAdmin?: boolean; isDeveloper?: boolean; isCommittee?: boolean; email?: string; cfHandle?: string | null } | null,
 ): Promise<boolean> {
   if (!user) return false;
-  if (await canAccessProblemVault(user)) return true;
+  if (await canUsePolygonProblems(user)) return true;
 
   const [{ n }] = await db
     .select({ n: sql<number>`count(*)::int` })
