@@ -1613,7 +1613,7 @@ export function SeatMapClient({
     (extrasOpen !== "none" || saveAsTemplateOpen);
 
   const saveBusy = isSaving || pending;
-  const saveBtnCompactLabel = isSaving
+  const saveBtnLabel = isSaving
     ? "SAVING…"
     : dirty && autosaveStatus === "error"
       ? "⚠ RETRY SAVE"
@@ -1621,17 +1621,6 @@ export function SeatMapClient({
         ? "⚠ FIX ISSUE"
         : dirty
           ? "💾 SAVE *"
-          : autosaveStatus === "autosaved"
-            ? "✓ AUTO-SAVED"
-            : "✓ SAVED";
-  const saveBtnFullLabel = isSaving
-    ? "SAVING…"
-    : dirty && autosaveStatus === "error"
-      ? "⚠ RETRY SAVE"
-      : dirty && autosaveStatus === "invalid"
-        ? "⚠ FIX & SAVE *"
-        : dirty
-          ? "💾 SAVE CHANGES *"
           : autosaveStatus === "autosaved"
             ? "✓ AUTO-SAVED"
             : "✓ SAVED";
@@ -1882,7 +1871,7 @@ export function SeatMapClient({
                   type="button"
                   onClick={handleUndo}
                   disabled={undoStack.length === 0}
-                  className="border border-line/40 bg-panel px-2 py-1 text-[11px] font-bold text-ink disabled:opacity-35 hover:border-line"
+                  className="inline-flex h-7 items-center justify-center border border-line/40 bg-panel px-2 text-[11px] font-bold leading-none text-ink disabled:opacity-35 hover:border-line"
                   title="Undo (Ctrl+Z)"
                   aria-label="Undo"
                 >
@@ -1892,7 +1881,7 @@ export function SeatMapClient({
                   type="button"
                   onClick={handleRedo}
                   disabled={redoStack.length === 0}
-                  className="border border-line/40 bg-panel px-2 py-1 text-[11px] font-bold text-ink disabled:opacity-35 hover:border-line"
+                  className="inline-flex h-7 items-center justify-center border border-line/40 bg-panel px-2 text-[11px] font-bold leading-none text-ink disabled:opacity-35 hover:border-line"
                   title="Redo (Ctrl+Y)"
                   aria-label="Redo"
                 >
@@ -1901,7 +1890,7 @@ export function SeatMapClient({
                 <button
                   type="button"
                   onClick={() => setSnapEnabled((v) => !v)}
-                  className={`border px-2 py-1 text-[11px] font-bold ${
+                  className={`inline-flex h-7 items-center justify-center border px-2 text-[11px] font-bold leading-none ${
                     snapEnabled
                       ? "border-acm bg-acm/20 text-title"
                       : "border-line/40 bg-panel text-ink/70"
@@ -1915,7 +1904,7 @@ export function SeatMapClient({
                 <button
                   type="button"
                   onClick={toggleLockBackground}
-                  className={`border px-2 py-1 text-[11px] font-bold ${
+                  className={`inline-flex h-7 items-center justify-center border px-2 text-[11px] font-bold leading-none ${
                     lockBackground
                       ? "border-amber-500 bg-amber-500/20 text-title"
                       : "border-line/40 bg-panel text-ink/75"
@@ -1933,7 +1922,7 @@ export function SeatMapClient({
                     setExtrasOpen((v) => (v === "presets" ? "none" : "presets"));
                   }}
                   aria-expanded={extrasOpen === "presets"}
-                  className={`border px-2 py-1 text-[11px] font-bold ${
+                  className={`inline-flex h-7 items-center justify-center border px-2 text-[11px] font-bold leading-none ${
                     extrasOpen === "presets"
                       ? "border-acm bg-acm text-white"
                       : "border-line/40 bg-panel text-ink/85 hover:border-line"
@@ -1947,7 +1936,7 @@ export function SeatMapClient({
                   title="Renumber seats"
                   aria-label="Renumber seats"
                   aria-expanded={extrasOpen === "renumber"}
-                  className={`border px-2 py-1 text-[11px] font-bold ${
+                  className={`inline-flex h-7 items-center justify-center border px-2 text-[11px] font-bold leading-none ${
                     extrasOpen === "renumber"
                       ? "border-acm bg-acm text-white"
                       : "border-line/40 bg-panel text-ink/85 hover:border-line"
@@ -1959,7 +1948,7 @@ export function SeatMapClient({
                   type="button"
                   onClick={() => setExtrasOpen((v) => (v === "room" ? "none" : "room"))}
                   aria-expanded={extrasOpen === "room"}
-                  className={`border px-2 py-1 text-[11px] font-bold ${
+                  className={`inline-flex h-7 items-center justify-center border px-2 text-[11px] font-bold leading-none ${
                     extrasOpen === "room"
                       ? "border-acm bg-acm text-white"
                       : "border-line/40 bg-panel text-ink/85 hover:border-line"
@@ -1973,7 +1962,7 @@ export function SeatMapClient({
                   title="Keyboard shortcuts (?)"
                   aria-label="Keyboard shortcuts"
                   aria-expanded={extrasOpen === "shortcuts"}
-                  className={`border px-2 py-1 text-[11px] font-bold ${
+                  className={`inline-flex h-7 items-center justify-center border px-2 text-[11px] font-bold leading-none ${
                     extrasOpen === "shortcuts"
                       ? "border-acm bg-acm text-white"
                       : "border-line/40 bg-panel text-ink/85 hover:border-line"
@@ -1990,16 +1979,16 @@ export function SeatMapClient({
                 onClick={handleSave}
                 disabled={saveBusy}
                 title={saveBtnTitle}
-                className={`btn whitespace-nowrap px-2.5 py-1 text-[11px] ${dirty ? "btn-primary" : "btn-ghost"}`}
+                className={`btn h-7 w-[118px] shrink-0 justify-center whitespace-nowrap px-2 py-0 font-mono text-[11px] font-bold leading-none ${dirty ? "btn-primary" : "btn-ghost"}`}
               >
-                {saveBtnCompactLabel}
+                {saveBtnLabel}
               </button>
             )}
 
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="btn btn-ghost whitespace-nowrap px-2.5 py-1 text-[11px] font-bold"
+              className="btn btn-ghost h-7 shrink-0 whitespace-nowrap px-2.5 py-0 font-mono text-[11px] font-bold leading-none"
               title="Exit Full-Screen Studio (Shift+F)"
             >
               ✕ EXIT
@@ -2023,7 +2012,7 @@ export function SeatMapClient({
         <>
           {/* Header Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/30 pb-3 print:hidden">
-            <div className="space-y-0.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink/70">
                 {isTemplateMode ? (
                   <Link href="/icpc?tab=seat-maps" className="hover:text-ink hover:underline">
@@ -2040,6 +2029,21 @@ export function SeatMapClient({
               <h1 className="font-pixel text-base text-title sm:text-lg">
                 {isTemplateMode ? templateName || "Seat Map Template" : `${contest.title} · Seat Map`}
               </h1>
+              {mode === "edit" && canManage && (
+                <p
+                  role="status"
+                  title={saveStatusHint?.title}
+                  className={`h-4 truncate font-mono text-[11px] leading-4 ${
+                    saveStatusHint?.tone === "err"
+                      ? "font-bold text-rose-800 dark:text-rose-200"
+                      : saveStatusHint?.tone === "warn"
+                        ? "font-bold text-amber-800 dark:text-amber-300"
+                        : "text-ink/60"
+                  }`}
+                >
+                  {saveStatusHint?.text ?? ""}
+                </p>
+              )}
             </div>
 
             {/* Mode Switcher & Primary Save */}
@@ -2069,39 +2073,22 @@ export function SeatMapClient({
               )}
 
               {mode === "edit" && canManage && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleSave}
-                    disabled={saveBusy}
-                    title={saveBtnTitle}
-                    className={`btn whitespace-nowrap text-xs ${dirty ? "btn-primary" : "btn-ghost"}`}
-                  >
-                    {saveBtnFullLabel}
-                  </button>
-                  {saveStatusHint && (
-                    <span
-                      role="status"
-                      title={saveStatusHint.title}
-                      className={`font-mono text-[11px] ${
-                        saveStatusHint.tone === "err"
-                          ? "font-bold text-rose-800 dark:text-rose-200"
-                          : saveStatusHint.tone === "warn"
-                            ? "font-bold text-amber-800 dark:text-amber-300"
-                            : "hidden text-ink/60 sm:inline"
-                      }`}
-                    >
-                      {saveStatusHint.text}
-                    </span>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={saveBusy}
+                  title={saveBtnTitle}
+                  className={`btn h-11 w-[192px] shrink-0 justify-center whitespace-nowrap px-3 py-0 text-xs leading-none ${dirty ? "btn-primary" : "btn-ghost"}`}
+                >
+                  {saveBtnLabel}
+                </button>
               )}
 
               {activeLab && (
                 <button
                   type="button"
                   onClick={toggleFullscreen}
-                  className="btn btn-ghost text-xs"
+                  className="btn btn-ghost h-11 shrink-0 whitespace-nowrap py-0 text-xs leading-none"
                   title="Expand into Full-Screen Studio Mode (Shift+F)"
                 >
                   ⤢ FULLSCREEN
@@ -2123,7 +2110,7 @@ export function SeatMapClient({
                       }),
                     );
                   }}
-                  className="btn btn-ghost text-xs"
+                  className="btn btn-ghost h-11 shrink-0 whitespace-nowrap py-0 text-xs leading-none"
                   title="Download crisp 2× PNG image for Discord or WhatsApp"
                 >
                   ⬇ PNG
@@ -2134,7 +2121,7 @@ export function SeatMapClient({
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="btn btn-ghost text-xs"
+                  className="btn btn-ghost h-11 shrink-0 whitespace-nowrap py-0 text-xs leading-none"
                   title="Print lab seat map"
                 >
                   🖨 PRINT
@@ -2405,30 +2392,32 @@ export function SeatMapClient({
                   >
                     ↷ REDO{redoStack.length > 0 ? ` (${redoStack.length})` : ""}
                   </button>
-                  {dirty && (
-                    <button
-                      type="button"
-                      disabled={isSaving}
-                      onClick={() => {
-                        editVersionRef.current += 1;
-                        dispatchHistory({ type: "REVERT", saved: savedSnapshotRef.current });
-                        if (isTemplateMode) {
-                          setTemplateName(savedTemplateMetaRef.current.templateName);
-                          setTemplateDescription(savedTemplateMetaRef.current.templateDescription);
-                        }
-                        clearLocalDraft();
-                        setAwaitingManualPublish(false);
-                        setAutosaveStatus("idle");
-                        setAutosaveDetail(null);
-                        setSelectedIds(new Set());
-                        setFlash({ kind: "ok", text: "Reverted to last saved layout (Ctrl+Z to undo revert)." });
-                      }}
-                      className="border border-signal/50 bg-surface px-2 py-1 font-bold text-rose-800 dark:text-rose-200 disabled:opacity-40 hover:bg-signal/10"
-                      title="Discard all unsaved edits and revert to last saved state"
-                    >
-                      ↩ REVERT
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={!dirty || isSaving}
+                    onClick={() => {
+                      editVersionRef.current += 1;
+                      dispatchHistory({ type: "REVERT", saved: savedSnapshotRef.current });
+                      if (isTemplateMode) {
+                        setTemplateName(savedTemplateMetaRef.current.templateName);
+                        setTemplateDescription(savedTemplateMetaRef.current.templateDescription);
+                      }
+                      clearLocalDraft();
+                      setAwaitingManualPublish(false);
+                      setAutosaveStatus("idle");
+                      setAutosaveDetail(null);
+                      setSelectedIds(new Set());
+                      setFlash({ kind: "ok", text: "Reverted to last saved layout (Ctrl+Z to undo revert)." });
+                    }}
+                    className={`border bg-surface px-2 py-1 font-bold disabled:opacity-35 ${
+                      dirty
+                        ? "border-signal/50 text-rose-800 dark:text-rose-200 hover:bg-signal/10"
+                        : "border-line/40 text-ink"
+                    }`}
+                    title={dirty ? "Discard all unsaved edits and revert to last saved state" : "No unsaved edits to revert"}
+                  >
+                    ↩ REVERT
+                  </button>
                   <button
                     type="button"
                     onClick={() => setSnapEnabled((v) => !v)}
