@@ -54,6 +54,7 @@ type RawUnifiedSnapshot = {
     problemSource: "polygon" | "codeforces" | "links" | "mixed";
     createdAt: Date;
     winnerHandle: string | null;
+    winnerName: string | null;
   }>;
   icpcCountMap: ReadonlyMap<string, number>;
   tourneyCountMap: ReadonlyMap<string, number>;
@@ -157,6 +158,7 @@ async function loadUnifiedSnapshot(opts: Omit<UnifiedClubQueryOptions, "nowMs">)
               problemSource: minidivs.problemSource,
               createdAt: minidivs.createdAt,
               winnerHandle: users.cfHandle,
+              winnerName: users.name,
             })
             .from(minidivs)
             .leftJoin(users, eq(users.id, minidivs.winnerId))
@@ -293,6 +295,7 @@ export async function listUnifiedClubContests(opts: UnifiedClubQueryOptions): Pr
     const playersN = divCountMap.get(d.id) ?? 0;
     const href = `/minidiv/${d.id}`;
 
+    const winnerLabel = d.winnerHandle?.trim() || d.winnerName?.trim() || null;
     items.push({
       key: `minidiv:${d.id}`,
       kind: "minidiv",
@@ -306,7 +309,7 @@ export async function listUnifiedClubContests(opts: UnifiedClubQueryOptions): Pr
       problemSource: normalizeProblemSource(d.problemSource, "codeforces"),
       startsAtMs: d.startsAt ? d.startsAt.getTime() : null,
       sortTimeMs: d.startsAt ? d.startsAt.getTime() : d.createdAt.getTime(),
-      meta: `${d.problemCount} problems · ${formatDurationMin(d.durationMin)} · ${playersN} player${playersN === 1 ? "" : "s"}${d.winnerHandle ? ` · 🏆 ${d.winnerHandle}` : ""}`,
+      meta: `${d.problemCount} problems · ${formatDurationMin(d.durationMin)} · ${playersN} player${playersN === 1 ? "" : "s"}${winnerLabel ? ` · 🏆 ${winnerLabel}` : ""}`,
       href,
       primaryCta: isLive ? "Standings ▶" : d.status === "lobby" ? "Join lobby ▶" : "Results",
       primaryVariant: isLive ? "danger" : d.status === "lobby" ? "primary" : "secondary",

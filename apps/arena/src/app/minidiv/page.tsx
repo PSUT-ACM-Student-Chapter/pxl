@@ -9,9 +9,10 @@ import { Tabs } from "@/components/Tabs";
 import { Badge, ButtonLink, PageHeader, type BadgeTone } from "@/components/ui";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
+import { canUsePolygonFromPolicy } from "@/lib/contest-policy-rules";
 import { canManageIdeContest } from "@/lib/ide-contest";
 import { COUNTS, DURATIONS, listMinidivs } from "@/lib/minidiv";
-import { checkFeature } from "@/lib/policy";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { contestMetaBadges } from "@/lib/contests-unified-rules";
 import { CreateForm } from "./CreateForm";
 
@@ -38,7 +39,7 @@ function RoundList({ rows }: { rows: Round[] }) {
             <Badge tone={STATUS_TONE[r.status] ?? "neutral"} className="w-20 justify-center uppercase">
               {r.status}
             </Badge>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-44 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Link href={`/minidiv/${r.id}`} className="font-semibold text-title hover:underline">
                   {r.title}
@@ -55,9 +56,11 @@ function RoundList({ rows }: { rows: Round[] }) {
                 {r.winner ? ` · 🏆 ${r.winner}` : ""}
               </div>
             </div>
-            <ButtonLink href={`/minidiv/${r.id}`} variant={r.status === "lobby" ? "primary" : "secondary"} size="sm">
-              {r.status === "lobby" ? "Join ▶" : r.status === "running" ? "Standings ▶" : "Open"}
-            </ButtonLink>
+            <div className="flex w-full justify-end sm:w-auto">
+              <ButtonLink href={`/minidiv/${r.id}`} variant={r.status === "lobby" ? "primary" : "secondary"} size="sm">
+                {r.status === "lobby" ? "Join ▶" : r.status === "running" ? "Standings ▶" : "Open"}
+              </ButtonLink>
+            </div>
           </li>
         );
       })}
@@ -68,8 +71,9 @@ function RoundList({ rows }: { rows: Round[] }) {
 export default async function MinidivPage({ searchParams }: PageProps<"/minidiv">) {
   const sp = await searchParams;
   const me = await requireUser();
-  const gate = await checkFeature("minidiv");
+  const [gate, policy] = await Promise.all([checkFeature("minidiv"), currentPolicy()]);
   if (!gate.visible) return <FeatureUnavailable title="Mini Div" decision={gate} />;
+  const canUsePolygon = canUsePolygonFromPolicy(policy.can);
   const tab: Tab = sp.tab === "host" && gate.writable ? "host" : "join";
   const [rows, canProctor] = await Promise.all([listMinidivs(), canManageIdeContest(me)]);
   const open = rows.filter((r) => r.status === "lobby" || r.status === "running");
@@ -82,14 +86,14 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
       <PageHeader
         icon={<Pxl mood="wow" size={56} />}
         title="Mini Div"
-        subtitle="Your own mini Codeforces round with friends: 4–6 unsolved problems and live ICPC standings."
+        subtitle="Quick timed contests with friends: auto-picked Codeforces rounds or curated Polygon sets with live ICPC standings."
         actions={
           <>
-            <ButtonLink href="/contests?tab=club&kind=minidiv" variant="ghost" size="sm">
+            <ButtonLink href="/contests?source=psut&kind=minidiv" variant="ghost" size="sm">
               ← All Contests
             </ButtonLink>
             {tab === "join" && gate.writable && (
-              <ButtonLink href="/minidiv?tab=host" variant="primary" size="sm">
+              <ButtonLink href={canUsePolygon ? "/contests?create=minidiv" : "/minidiv?tab=host"} variant="primary" size="sm">
                 + Host a Mini Div
               </ButtonLink>
             )}
@@ -115,7 +119,7 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
             {open.length === 0 ? (
               <Empty
                 mood="happy"
-                action={gate.writable ? { href: "/minidiv?tab=host", label: "Host a Mini Div" } : undefined}
+                action={gate.writable ? { href: canUsePolygon ? "/contests?create=minidiv" : "/minidiv?tab=host", label: "Host a Mini Div" } : undefined}
               >
                 No Mini Div is open right now. Host one and invite your friends!
               </Empty>
@@ -131,6 +135,14 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
         </div>
       ) : (
         <Window title="Host a Mini Div" tour="div-form">
+          {canUsePolygon && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-line-soft bg-subtle/60 px-3 py-2 text-xs text-ink/85">
+              <span>Want to host a native Polygon Mini Div from the Problem Vault?</span>
+              <ButtonLink href="/contests?create=minidiv&source=polygon" variant="secondary" size="sm">
+                Open Polygon Creator →
+              </ButtonLink>
+            </div>
+          )}
           {me.cfHandle ? (
             <>
               <CreateForm counts={COUNTS} durations={DURATIONS} canEnableContestMode={canProctor} />
@@ -146,7 +158,7 @@ export default async function MinidivPage({ searchParams }: PageProps<"/minidiv"
               <ButtonLink href="/me?tab=accounts" variant="primary" size="sm">
                 Link your handle
               </ButtonLink>
-              <span className="text-ink/80">to host or join a Mini Div.</span>
+              <span className="text-ink/80">to host a Codeforces Mini Div.</span>
             </div>
           )}
         </Window>

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
+import { canUsePolygonProblems } from "@/lib/contest-policy";
 import { invalidateUnifiedContestsCache } from "@/lib/contests-unified";
 import {
   normalizeDeliveryMode,
@@ -53,7 +54,9 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
   const venue = normalizeVenue(form.get("venue"), deliveryMode);
   const problemSource =
     kind === "minidiv"
-      ? "codeforces"
+      ? normalizeProblemSource(form.get("problemSource"), "codeforces") === "polygon"
+        ? "polygon"
+        : "codeforces"
       : normalizeProblemSource(form.get("problemSource"), kind === "icpc" ? "polygon" : "codeforces");
 
   // ---------------- ICPC ----------------
@@ -155,7 +158,12 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
   // ---------------- Mini Div ----------------
   const write = await guardFeatureWrite("minidiv");
   if (!write.ok) return { ok: false, error: write.error };
-  const me = await requireMember();
+  const isPolygonMinidiv = problemSource === "polygon";
+  const me = isPolygonMinidiv ? await requireUser() : await requireMember();
+  if (isPolygonMinidiv && !(await canUsePolygonProblems(me))) {
+    return { ok: false, error: "You don't have permission to use Polygon / Problem Vault problems in Mini Divs." };
+  }
+
   const title = String(form.get("title") ?? "").trim();
   if (title.length < 3 || title.length > 60) {
     return { ok: false, error: "Give the Mini Div a title (3–60 characters)." };
@@ -175,6 +183,9 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
   const rawTag = String(form.get("tag") ?? "").trim();
   const safeTag = (GIT_GUD_TAGS as readonly string[]).includes(rawTag) ? rawTag : "";
   const letters = letterDiv === "any" ? LETTERS_MODE : `${LETTERS_MODE}:${letterDiv}`;
+  const vaultProblemIds = isPolygonMinidiv
+    ? form.getAll("vaultProblemId").map((v) => String(v))
+    : undefined;
 
   const startParsed = parseAmmanDate(form.get("startsAt"));
   if (startParsed.provided && !startParsed.date) {
@@ -193,11 +204,12 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
     problemCount,
     durationMin,
     ratingOffset,
-    tag: mode === "letters" ? letters : safeTag || null,
+    tag: isPolygonMinidiv ? null : mode === "letters" ? letters : safeTag || null,
     startsAt,
     deliveryMode,
     venue,
     problemSource,
+    vaultProblemIds,
   });
   if (!res.ok) return { ok: false, error: res.error };
 
@@ -216,5 +228,6 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
   invalidateUnifiedContestsCache();
   revalidatePath("/minidiv");
   revalidatePath("/contests");
+  if (isPolygonMinidiv) revalidatePath("/contests/vault");
   return { ok: true, href: `/minidiv/${res.id}` };
 }

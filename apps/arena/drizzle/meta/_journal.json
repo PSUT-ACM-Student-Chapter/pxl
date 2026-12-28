@@ -729,6 +729,13 @@
       "when": 1800042000000,
       "tag": "0103_user_nav_prefs",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1800128400000,
+      "tag": "0104_minidiv_polygon_native",
+      "breakpoints": true
     }
   ]
 }

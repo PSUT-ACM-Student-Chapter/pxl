@@ -102,7 +102,8 @@ export function resolveContestCapabilities(input: {
   const canAccessBackupJudges = canAccessBackupJudgesFromPolicy(input.can);
   const canManageSeatMaps = input.canManageIcpc;
 
-  const canCreateMinidiv = Boolean(input.minidivWritable && input.hasCfHandle);
+  // Polygon Mini Divs do not require a Codeforces handle; Codeforces Mini Divs do.
+  const canCreateMinidiv = Boolean(input.minidivWritable && (input.hasCfHandle || canUsePolygon));
   const canCreateTournament = Boolean(input.tournamentsWritable && input.canCreateTournament);
   const canCreateIcpc = Boolean(input.icpcWritable && input.canManageIcpc);
 

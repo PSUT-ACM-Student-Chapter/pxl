@@ -1,8 +1,10 @@
 import "server-only";
-import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNotNull, or, sql } from "drizzle-orm";
 import {
   db,
   judgeJobs,
+  minidivProblems,
+  minidivs,
   problems,
   problemVault,
   problemVaultUsages,
@@ -303,31 +305,109 @@ export async function deleteVaultProblem(
   vaultId: string,
   actor: PolicyUserLike,
 ): Promise<VaultResult> {
-  const [row] = await db
-    .select({ id: problemVault.id, createdBy: problemVault.createdBy, judgingMode: problemVault.judgingMode })
-    .from(problemVault)
-    .where(eq(problemVault.id, vaultId))
-    .limit(1);
-  if (!row) return { ok: false, error: "Problem not found." };
   const isManager = await canDeleteAnyVaultProblem(actor);
-  if (!isManager && row.createdBy !== actor.id) {
-    return { ok: false, error: "Only the problem uploader or a contest manager can delete this problem." };
-  }
-  if (row.judgingMode === "native") {
-    const [attached] = await db
-      .select({ id: tournamentProblems.id })
-      .from(tournamentProblems)
-      .where(eq(tournamentProblems.vaultProblemId, vaultId))
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ id: problemVault.id, createdBy: problemVault.createdBy, judgingMode: problemVault.judgingMode })
+      .from(problemVault)
+      .where(eq(problemVault.id, vaultId))
+      .for("update")
       .limit(1);
-    if (attached) {
-      return {
-        ok: false,
-        error: "Cannot delete a native Polygon problem while it is attached to a tournament bank.",
-      };
+    if (!row) return { ok: false as const, error: "Problem not found." };
+    if (!isManager && row.createdBy !== actor.id) {
+      return { ok: false as const, error: "Only the problem uploader or a contest manager can delete this problem." };
     }
-  }
-  await db.delete(problemVault).where(eq(problemVault.id, vaultId));
-  return { ok: true };
+    if (row.judgingMode === "native") {
+      const [[attachedTourney], [attachedMinidiv]] = await Promise.all([
+        tx
+          .select({ id: tournamentProblems.id })
+          .from(tournamentProblems)
+          .where(eq(tournamentProblems.vaultProblemId, vaultId))
+          .limit(1),
+        tx
+          .select({ minidivId: minidivProblems.minidivId })
+          .from(minidivProblems)
+          .innerJoin(minidivs, eq(minidivs.id, minidivProblems.minidivId))
+          .where(and(eq(minidivProblems.vaultProblemId, vaultId), inArray(minidivs.status, ["lobby", "running"])))
+          .limit(1),
+      ]);
+      if (attachedTourney) {
+        return {
+          ok: false as const,
+          error: "Cannot delete a native Polygon problem while it is attached to a tournament bank.",
+        };
+      }
+      if (attachedMinidiv) {
+        return {
+          ok: false as const,
+          error: "Cannot delete a native Polygon problem while it is attached to an open or running Mini Div.",
+        };
+      }
+    }
+    await tx.delete(problemVault).where(eq(problemVault.id, vaultId));
+    return { ok: true as const };
+  });
+}
+
+/**
+ * Lean projection of ready native Polygon problems from the Problem Vault for Mini Div pickers.
+ * Avoids reading wide `manifestJson` or `samples` blobs into memory.
+ */
+export async function listNativeVaultPolygonProblems(limit = 80, includeIds: readonly string[] = []) {
+  const cap = Math.min(150, Math.max(1, limit));
+  const selectFields = {
+    id: problemVault.id,
+    title: problemVault.title,
+    difficulty: problemVault.difficulty,
+    topics: problemVault.topics,
+    timeLimitMs: problemVault.timeLimitMs,
+    memoryLimitMb: problemVault.memoryLimitMb,
+    statementPdfHash: problemVault.statementPdfHash,
+  };
+  const readyCondition = and(
+    eq(problemVault.sourceKind, "polygon"),
+    eq(problemVault.judgingMode, "native"),
+    isNotNull(problemVault.manifestSha256),
+    isNotNull(problemVault.manifestJson),
+  );
+
+  const recentRows = await db
+    .select(selectFields)
+    .from(problemVault)
+    .where(readyCondition)
+    .orderBy(desc(problemVault.createdAt))
+    .limit(cap);
+
+  const seen = new Set(recentRows.map((r) => r.id));
+  const missingIncludeIds = includeIds.filter((id) => id && !seen.has(id));
+  const extraRows = missingIncludeIds.length
+    ? await db
+        .select(selectFields)
+        .from(problemVault)
+        .where(and(readyCondition, inArray(problemVault.id, missingIncludeIds)))
+    : [];
+
+  const rows = [...recentRows, ...extraRows];
+  const ids = rows.map((r) => r.id);
+  const usageCounts = ids.length
+    ? await db
+        .select({ id: problemVaultUsages.vaultProblemId, n: sql<number>`count(*)::int` })
+        .from(problemVaultUsages)
+        .where(inArray(problemVaultUsages.vaultProblemId, ids))
+        .groupBy(problemVaultUsages.vaultProblemId)
+    : [];
+  const countMap = new Map(usageCounts.map((u) => [u.id, u.n]));
+
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    difficulty: r.difficulty,
+    topics: Array.isArray(r.topics) ? r.topics : [],
+    usageCount: countMap.get(r.id) ?? 0,
+    timeLimitMs: r.timeLimitMs,
+    memoryLimitMb: r.memoryLimitMb,
+    hasStatementPdf: Boolean(r.statementPdfHash),
+  }));
 }
 
 /** Atomically attach a Problem Vault entry into a Tournament's bank and record usage. */

@@ -2,10 +2,12 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Flash } from "@/components/Flash";
 import { currentUser } from "@/lib/auth";
+import { canManageVaultFromPolicy, canUsePolygonFromPolicy } from "@/lib/contest-policy-rules";
 import { canManageIdeContest, findSessionForTarget } from "@/lib/ide-contest";
 import { minidivView, pollMinidiv } from "@/lib/minidiv";
 import { currentPolicy } from "@/lib/policy";
-import { cancel, forceStart, join, leave } from "../actions";
+import { listNativeVaultPolygonProblems } from "@/lib/problem-vault";
+import { cancel, forceStart, join, leave, submitMinidivCodeAction, updateMinidivProblemsAction } from "../actions";
 import { MinidivRoom } from "./MinidivRoom";
 
 export default async function MinidivRoomPage({ params, searchParams }: PageProps<"/minidiv/[id]">) {
@@ -13,14 +15,28 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
   const { e } = await searchParams;
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
   const user = await currentUser();
-  await pollMinidiv(id).catch(() => {});
+  const preloaded = await pollMinidiv(id).catch(() => null);
   const [view, canProctor, contestSession, policy] = await Promise.all([
-    minidivView(id, user?.id),
+    minidivView(id, user?.id, preloaded),
     canManageIdeContest(user),
     findSessionForTarget({ minidivId: id }),
     currentPolicy(),
   ]);
   if (!view) notFound();
+
+  const canUsePolygon = Boolean(user && canUsePolygonFromPolicy(policy.can));
+  const canManageVault = Boolean(user && canManageVaultFromPolicy(policy.can));
+  const canEditPolygon = Boolean(
+    view.problemSource === "polygon" && view.status === "lobby" && view.isHost && canUsePolygon,
+  );
+  const attachedVaultIds = view.hostLobbyProblems
+    .map((p) => p.vaultProblemId)
+    .filter((vid): vid is string => typeof vid === "string" && vid.length > 0);
+  const vaultPolygonProblems = canEditPolygon
+    ? await listNativeVaultPolygonProblems(80, attachedVaultIds).catch(() => [])
+    : [];
+  const canJoin = view.problemSource === "polygon" ? Boolean(user) : Boolean(user?.cfHandle);
+
   return (
     <div className="space-y-4">
       {typeof e === "string" && <Flash>{e}</Flash>}
@@ -56,7 +72,22 @@ export default async function MinidivRoomPage({ params, searchParams }: PageProp
           )}
         </div>
       </div>
-      <MinidivRoom initial={view} canJoin={Boolean(user?.cfHandle)} canStart={view.isHost || policy.can("club.games")} actions={{ join, leave, cancel, forceStart }} />
+      <MinidivRoom
+        initial={view}
+        canJoin={canJoin}
+        canStart={view.isHost || policy.can("club.games")}
+        canEditPolygon={canEditPolygon}
+        canManageVault={canManageVault}
+        vaultPolygonProblems={vaultPolygonProblems}
+        actions={{
+          join,
+          leave,
+          cancel,
+          forceStart,
+          updateProblems: updateMinidivProblemsAction,
+          submitCode: submitMinidivCodeAction,
+        }}
+      />
     </div>
   );
 }
