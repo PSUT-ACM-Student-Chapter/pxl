@@ -72,6 +72,8 @@ type Engine struct {
 	isolatePath   string
 	tools         toolchain.Bins
 	toolchainHash string
+	pchMu         sync.RWMutex
+	pchBuildMu    sync.Mutex
 	pchIncludeDir string // optional precompiled bits/stdc++.h.gch directory
 	javaCDSPath   string // optional pre-baked JVM Class Data Sharing archive
 
@@ -110,11 +112,17 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 	}
 
 	tools := toolchain.Resolve()
+	tcHash := computeToolchainHash(tools)
 
 	pchDir := os.Getenv("PXL_CPP_PCH_DIR")
 	if pchDir == "" {
-		if _, err := os.Stat("/opt/pxl-pch/bits/stdc++.h.gch"); err == nil {
+		if info, err := os.Lstat("/opt/pxl-pch/bits/stdc++.h.gch"); err == nil && info.Mode().IsRegular() {
 			pchDir = "/opt/pxl-pch"
+		} else if store != nil {
+			autoDir := filepath.Join(store.RootDir(), "pch", tcHash[:min(12, len(tcHash))])
+			if info, err := os.Lstat(filepath.Join(autoDir, "bits", "stdc++.h.gch")); err == nil && info.Mode().IsRegular() && info.Size() > 1024 {
+				pchDir = autoDir
+			}
 		}
 	}
 	cdsPath := os.Getenv("PXL_JAVA_CDS_ARCHIVE")
@@ -130,7 +138,7 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 		mode:          mode,
 		isolatePath:   isolatePath,
 		tools:         tools,
-		toolchainHash: computeToolchainHash(tools),
+		toolchainHash: tcHash,
 		pchIncludeDir: pchDir,
 		javaCDSPath:   cdsPath,
 		freeBox:       make(chan int, boxCount),
@@ -149,6 +157,104 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 
 func (e *Engine) IsolationMode() string { return e.mode }
 func (e *Engine) ToolchainHash() string { return e.toolchainHash }
+
+func (e *Engine) activePchDir() string {
+	e.pchMu.RLock()
+	d := e.pchIncludeDir
+	e.pchMu.RUnlock()
+	return d
+}
+
+// PCHReady reports whether a precompiled C++ bits/stdc++.h.gch header is active and ready.
+func (e *Engine) PCHReady() bool {
+	return e.activePchDir() != ""
+}
+
+// EnsureCppPCH builds a reusable C++20 bits/stdc++.h.gch precompiled header inside the worker's
+// private CAS directory when g++ is available and no PCH is active yet. Never writes into shared /tmp (#731).
+func (e *Engine) EnsureCppPCH(ctx context.Context) bool {
+	if e.PCHReady() {
+		return true
+	}
+	if e.tools.Gpp == "" || e.casStore == nil {
+		return false
+	}
+	e.pchBuildMu.Lock()
+	defer e.pchBuildMu.Unlock()
+	if e.PCHReady() {
+		return true
+	}
+
+	suffix := e.toolchainHash
+	if len(suffix) > 12 {
+		suffix = suffix[:12]
+	}
+	pchRoot := filepath.Join(e.casStore.RootDir(), "pch")
+	baseDir := filepath.Join(pchRoot, suffix)
+	bitsDir := filepath.Join(baseDir, "bits")
+	gchPath := filepath.Join(bitsDir, "stdc++.h.gch")
+
+	if info, err := os.Lstat(gchPath); err == nil && info.Mode().IsRegular() && info.Size() > 1024 {
+		_ = os.Chmod(baseDir, 0o755)
+		_ = os.Chmod(bitsDir, 0o755)
+		_ = os.Chmod(gchPath, 0o644)
+		e.pchMu.Lock()
+		e.pchIncludeDir = baseDir
+		e.pchMu.Unlock()
+		return true
+	}
+
+	if err := os.MkdirAll(pchRoot, 0o700); err != nil {
+		return false
+	}
+	if err := os.MkdirAll(bitsDir, 0o755); err != nil {
+		return false
+	}
+	_ = os.Chmod(baseDir, 0o755)
+	_ = os.Chmod(bitsDir, 0o755)
+	// Verify none of the created path components are symlinks before writing.
+	for _, p := range []string{pchRoot, baseDir, bitsDir} {
+		if info, err := os.Lstat(p); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+
+	tmpSrcFile, err := os.CreateTemp(bitsDir, "stdc++.src-*.hpp")
+	if err != nil {
+		return false
+	}
+	tmpSrc := tmpSrcFile.Name()
+	_, writeErr := tmpSrcFile.WriteString("#include <bits/stdc++.h>\n")
+	closeErr := tmpSrcFile.Close()
+	defer os.Remove(tmpSrc)
+	if writeErr != nil || closeErr != nil {
+		return false
+	}
+
+	tmpGchFile, err := os.CreateTemp(bitsDir, "stdc++.h.gch.tmp-*")
+	if err != nil {
+		return false
+	}
+	tmpGch := tmpGchFile.Name()
+	_ = tmpGchFile.Close()
+	defer os.Remove(tmpGch)
+
+	buildCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(buildCtx, e.tools.Gpp, "-std=gnu++20", "-O2", "-x", "c++-header", tmpSrc, "-o", tmpGch)
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	// Allow isolate's bind-mounted unprivileged UID to read the compiled standard header inside pch/<suffix>.
+	_ = os.Chmod(tmpGch, 0o644)
+	if err := os.Rename(tmpGch, gchPath); err != nil {
+		return false
+	}
+	e.pchMu.Lock()
+	e.pchIncludeDir = baseDir
+	e.pchMu.Unlock()
+	return true
+}
 
 // CompileCacheStats returns cumulative compile cache hits and misses for telemetry and tests.
 func (e *Engine) CompileCacheStats() (hits, misses uint64) {
@@ -223,7 +329,8 @@ func computeToolchainHash(tools toolchain.Bins) string {
 func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*CompiledArtifact, error) {
 	lang := normalizeLanguage(language)
 	srcHash := cas.SHA256Hex([]byte(sourceCode))
-	flagsKey := compilerFlagsKey(lang, e.pchIncludeDir)
+	pchDir := e.activePchDir()
+	flagsKey := compilerFlagsKey(lang, pchDir)
 	compileKey := cas.SHA256Hex([]byte(fmt.Sprintf("%s|%s|%s|%s|%s", e.toolchainHash, e.mode, lang, flagsKey, srcHash)))
 	cacheDir, err := e.casStore.CompileCacheDir(compileKey)
 	if err != nil {
@@ -248,9 +355,9 @@ func (e *Engine) Compile(ctx context.Context, language, sourceCode string) (*Com
 	var compileOut string
 	var isCE bool
 	if e.mode == "linux_isolate" {
-		compileOut, isCE, err = e.compileInIsolate(ctx, lang, sourceCode, stageDir)
+		compileOut, isCE, err = e.compileInIsolate(ctx, lang, sourceCode, stageDir, pchDir)
 	} else {
-		compileOut, isCE, err = e.compileInProcessDev(ctx, lang, sourceCode, stageDir)
+		compileOut, isCE, err = e.compileInProcessDev(ctx, lang, sourceCode, stageDir, pchDir)
 	}
 	if err != nil {
 		// Infrastructure/cancel failure: NEVER poison the compile cache with `.pxl-ce`!
@@ -321,7 +428,7 @@ func readCachedArtifact(lang, compileKey, cacheDir string) *CompiledArtifact {
 	return nil
 }
 
-func (e *Engine) compileInIsolate(ctx context.Context, lang, sourceCode, stageDir string) (string, bool, error) {
+func (e *Engine) compileInIsolate(ctx context.Context, lang, sourceCode, stageDir, pchDir string) (string, bool, error) {
 	boxID, err := e.acquireBox(ctx)
 	if err != nil {
 		return "", false, err
@@ -366,16 +473,16 @@ func (e *Engine) compileInIsolate(ctx context.Context, lang, sourceCode, stageDi
 		"--dir=/etc/alternatives:maybe",
 		"--env=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	}
-	if e.pchIncludeDir != "" && lang == "cpp" {
-		args = append(args, "--dir="+e.pchIncludeDir)
+	if pchDir != "" && lang == "cpp" {
+		args = append(args, "--dir="+pchDir)
 	}
 	args = append(args, "--run", "--")
 
 	switch lang {
 	case "cpp":
 		gppArgs := []string{"/usr/bin/g++", "-std=gnu++20", "-O2", "-pipe"}
-		if e.pchIncludeDir != "" {
-			gppArgs = append(gppArgs, "-I"+e.pchIncludeDir)
+		if pchDir != "" {
+			gppArgs = append(gppArgs, "-I"+pchDir)
 		}
 		gppArgs = append(gppArgs, "-o", "main", "main.cpp")
 		args = append(args, gppArgs...)
@@ -446,7 +553,7 @@ func (e *Engine) compileInIsolate(ctx context.Context, lang, sourceCode, stageDi
 	return output, false, nil
 }
 
-func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stageDir string) (string, bool, error) {
+func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stageDir, pchDir string) (string, bool, error) {
 	compCtx, cancel := context.WithTimeout(ctx, CompileTimeout)
 	defer cancel()
 
@@ -459,8 +566,8 @@ func (e *Engine) compileInProcessDev(ctx context.Context, lang, sourceCode, stag
 			return "", false, err
 		}
 		args := []string{"-std=gnu++20", "-O2", "-pipe"}
-		if e.pchIncludeDir != "" {
-			args = append(args, "-I"+e.pchIncludeDir)
+		if pchDir != "" {
+			args = append(args, "-I"+pchDir)
 		}
 		args = append(args, "-o", binPath, srcPath)
 		cmd = exec.CommandContext(compCtx, e.tools.Gpp, args...)

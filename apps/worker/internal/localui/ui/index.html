@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="pxl-csrf" content="__PXL_CSRF_TOKEN__">
+<title>PXL Judge Worker — Local Console</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f4ee;
+  --surface: #ffffff;
+  --panel: #efece3;
+  --ink: #1b222c;
+  --muted: #556070;
+  --line: #232c38;
+  --border: #c9c3b5;
+  --accent: #1d5fd1;
+  --accent-ink: #ffffff;
+  --ok-bg: #e6f6ec;
+  --ok-fg: #116236;
+  --ok-bd: #39a36a;
+  --warn-bg: #fef4dd;
+  --warn-fg: #854d0e;
+  --warn-bd: #d99316;
+  --err-bg: #fdeaea;
+  --err-fg: #9f1b24;
+  --err-bd: #dc3545;
+  --shadow: 3px 3px 0 rgba(27,34,44,.16);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f141c;
+    --surface: #171e29;
+    --panel: #1f2836;
+    --ink: #e8eef7;
+    --muted: #98a6bb;
+    --line: #3c4d66;
+    --border: #2c394d;
+    --accent: #4d8eff;
+    --accent-ink: #081224;
+    --ok-bg: rgba(34,197,94,.16);
+    --ok-fg: #7bf1a8;
+    --ok-bd: rgba(74,222,128,.45);
+    --warn-bg: rgba(245,158,11,.16);
+    --warn-fg: #fcd34d;
+    --warn-bd: rgba(251,191,36,.45);
+    --err-bg: rgba(239,68,68,.16);
+    --err-fg: #fca5a5;
+    --err-bd: rgba(248,113,113,.5);
+    --shadow: 3px 3px 0 rgba(0,0,0,.45);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f141c;
+  --surface: #171e29;
+  --panel: #1f2836;
+  --ink: #e8eef7;
+  --muted: #98a6bb;
+  --line: #3c4d66;
+  --border: #2c394d;
+  --accent: #4d8eff;
+  --accent-ink: #081224;
+  --ok-bg: rgba(34,197,94,.16);
+  --ok-fg: #7bf1a8;
+  --ok-bd: rgba(74,222,128,.45);
+  --warn-bg: rgba(245,158,11,.16);
+  --warn-fg: #fcd34d;
+  --warn-bd: rgba(251,191,36,.45);
+  --err-bg: rgba(239,68,68,.16);
+  --err-fg: #fca5a5;
+  --err-bd: rgba(248,113,113,.5);
+  --shadow: 3px 3px 0 rgba(0,0,0,.45);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.wrap { max-width: 980px; margin: 0 auto; padding: 20px 16px 40px; }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; padding-bottom: 16px; border-bottom: 2px solid var(--line); margin-bottom: 18px;
+}
+.brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.brand h1 { margin: 0; font-size: 16px; letter-spacing: .04em; text-transform: uppercase; }
+.sub { color: var(--muted); font-size: 12px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+  font: 700 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-transform: uppercase; border: 1.5px solid var(--border); background: var(--panel); color: var(--ink);
+}
+.b-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+.b-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+.b-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+button {
+  cursor: pointer; border: 2px solid var(--border); background: var(--surface); color: var(--ink);
+  padding: 7px 12px; font: 700 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  transition: opacity .12s, border-color .12s;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+button:disabled { opacity: .5; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn-warn { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn-fg); }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.card {
+  background: var(--surface); border: 2px solid var(--line); box-shadow: var(--shadow);
+  padding: 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.card h2 { margin: 0; font: 700 13px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .04em; text-transform: uppercase; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; margin: 0; }
+.kv dt { color: var(--muted); font-size: 12px; }
+.kv dd { margin: 0; word-break: break-word; font-weight: 600; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.slot {
+  padding: 5px 9px; border: 1.5px solid var(--border); background: var(--panel);
+  font: 600 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.slot-busy { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
+.bar-wrap { width: 100%; height: 10px; background: var(--panel); border: 1px solid var(--border); overflow: hidden; }
+.bar-fill { height: 100%; background: var(--accent); transition: width .25s ease; }
+.bar-fill.ok { background: var(--ok-bd); }
+.bar-fill.warn { background: var(--warn-bd); }
+.bar-fill.err { background: var(--err-bd); }
+.notice {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 2px solid var(--border); background: var(--panel);
+  font: 600 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-bottom: 14px;
+}
+.notice.ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
+.notice.err { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
+.notice-close { padding: 2px 8px; font-size: 11px; border-width: 1.5px; }
+.form-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+input, select {
+  width: 100%; padding: 8px 10px; border: 2px solid var(--border); background: var(--panel);
+  color: var(--ink); font: 600 13px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.pair-input { font-size: 24px; letter-spacing: .24em; text-align: center; padding: 10px; }
+.seg { display: inline-flex; border: 2px solid var(--border); background: var(--panel); }
+.seg button { border: 0; background: transparent; padding: 6px 12px; }
+.seg button.active { background: var(--accent); color: var(--accent-ink); }
+.doc-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px dashed var(--border); font-size: 12px; }
+.doc-row:last-child { border-bottom: 0; }
+details summary { cursor: pointer; font: 700 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); user-select: none; }
+.log-list { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+.log-list li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; background: var(--panel); border-left: 3px solid var(--border); font: 12px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.log-list li.ok { border-left-color: var(--ok-bd); }
+.log-list li.warn { border-left-color: var(--warn-bd); }
+.log-list li.err { border-left-color: var(--err-bd); }
+.hidden { display: none !important; }
+.help { font-size: 12px; color: var(--muted); margin: 0; }
+.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1 class="mono">PXL Judge Worker</h1>
+      <span id="stateBadge" class="badge">Connecting…</span>
+      <span id="verTag" class="sub mono"></span>
+    </div>
+    <div class="toolbar">
+      <button id="btnPause" type="button" class="hidden">Pause (Drain)</button>
+      <button id="btnRewarm" type="button" class="hidden">Re-Warm Now</button>
+      <button id="btnReconnect" type="button" class="hidden">Reconnect</button>
+      <button id="btnEdit" type="button" class="hidden" aria-expanded="false" aria-controls="setupCard">Edit Settings</button>
+      <button id="btnTheme" type="button" aria-label="Toggle light or dark theme">Theme</button>
+    </div>
+  </header>
+
+  <div id="offlineBanner" class="notice err hidden" role="alert">
+    <span>Worker daemon unreachable — check that <span class="mono">pxl-worker</span> is still running, then reload this page.</span>
+    <button id="btnReloadPage" type="button" class="notice-close">Reload</button>
+  </div>
+
+  <div id="notice" class="notice hidden" role="status" aria-live="polite">
+    <span id="noticeText"></span>
+    <button id="btnDismissNotice" type="button" class="notice-close" aria-label="Dismiss notification">Close</button>
+  </div>
+
+  <!-- 1-Step Guided Setup & Settings Card -->
+  <section id="setupCard" class="card hidden" aria-label="Worker Setup and Settings">
+    <div class="card-head">
+      <h2 id="setupTitle">Connect This Worker in 1 Step</h2>
+      <div class="seg" role="group" aria-label="Authentication method">
+        <button id="tabPair" type="button" class="active" aria-pressed="true">6-Digit Pairing Code</button>
+        <button id="tabToken" type="button" aria-pressed="false">Worker Token</button>
+        <button id="tabKeep" type="button" class="hidden" aria-pressed="false">Keep Saved Token</button>
+      </div>
+    </div>
+
+    <form id="setupForm" style="display:flex;flex-direction:column;gap:14px;">
+      <div id="pairBox">
+        <label>
+          6-Digit Pairing Code (from Arena Admin Studio &rarr; Judge Workers &rarr; + Add Worker)
+          <input id="fPairCode" class="pair-input" inputmode="numeric" maxlength="7" placeholder="123-456" autocomplete="off">
+        </label>
+        <p class="help" style="margin-top:4px;">Single-use, valid for 5 minutes. Pool and CPU slots are filled automatically from Arena when paired.</p>
+      </div>
+
+      <div id="tokenBox" class="hidden">
+        <label>
+          Worker Bearer Token (pxl_wrk_…)
+          <input id="fToken" type="password" placeholder="pxl_wrk_..." autocomplete="off">
+        </label>
+        <p class="help" style="margin-top:4px;">Saved locally to <span id="envPathHint" class="mono">pxl-worker.env</span> with 0600 permissions and never shown again.</p>
+      </div>
+
+      <div id="keepBox" class="hidden">
+        <p class="help">Keeping your existing saved worker token on disk. Update Arena URL, name, pool, slots, or CAS quota below.</p>
+      </div>
+
+      <div class="form-grid">
+        <label>
+          Arena URL (comma-separated for failover)
+          <input id="fArenas" type="text" required placeholder="https://arena.psutacm.com">
+        </label>
+        <label>
+          Worker Name
+          <input id="fName" type="text" maxlength="64" placeholder="Lab-301-PC-01">
+        </label>
+      </div>
+
+      <details id="advancedBox">
+        <summary id="advancedSummary">Advanced Hardware &amp; Pool Options</summary>
+        <div class="form-grid" style="margin-top:10px;">
+          <label>
+            Pool
+            <select id="fPool">
+              <option value="official">Official (Contest Linux sandbox)</option>
+              <option value="reference">Reference (Canonical tie-breaker)</option>
+              <option value="ide">IDE / Burst (Laptops / Windows)</option>
+              <option value="emergency">Emergency (0%-CPU VPS standby)</option>
+            </select>
+          </label>
+          <label>
+            CPU Slots (1–32)
+            <input id="fSlots" type="number" min="1" max="32" value="2">
+          </label>
+          <label>
+            CAS Disk Limit (GiB)
+            <input id="fCasGb" type="number" min="1" max="1024" value="4">
+          </label>
+          <label>
+            Sandbox Mode
+            <select id="fIso">
+              <option value="auto">Auto (ioi/isolate if present)</option>
+              <option value="isolate">Strict ioi/isolate (Linux)</option>
+              <option value="process">Process mode (Windows / IDE)</option>
+            </select>
+          </label>
+        </div>
+      </details>
+
+      <div class="row">
+        <span class="help">Bound strictly to <span class="mono">127.0.0.1</span> (local PC only).</span>
+        <div class="toolbar">
+          <button id="btnCancelSetup" type="button" class="hidden">Cancel</button>
+          <button id="btnSave" type="submit" class="btn-primary">Connect &amp; Save</button>
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <!-- Live Dashboard -->
+  <main id="dashGrid" class="grid hidden">
+    <section class="card" aria-label="Connection">
+      <div class="card-head">
+        <h2>Connection</h2>
+        <span id="pingBadge" class="badge">-- ms</span>
+      </div>
+      <dl class="kv">
+        <dt>Active Arena</dt><dd id="vArena" class="mono">—</dd>
+        <dt>Worker</dt><dd id="vWorker" class="mono">—</dd>
+        <dt>Pool &amp; Sandbox</dt><dd id="vPool">—</dd>
+        <dt>CPU Calibration</dt><dd id="vScale" class="mono">—</dd>
+      </dl>
+      <div id="vErrBox" class="notice err hidden" role="alert" style="margin:0;"></div>
+    </section>
+
+    <section class="card" aria-label="Live Slots and Activity">
+      <div class="card-head">
+        <h2>Live Slots &amp; Activity</h2>
+        <span id="vCompleted" class="badge">0 completed</span>
+      </div>
+      <div id="slotPills" class="pills"></div>
+      <details id="logDetails">
+        <summary>Recent Verdicts &amp; Events (<span id="vLogCount">0</span>)</summary>
+        <ul id="logList" class="log-list"></ul>
+      </details>
+    </section>
+
+    <section class="card" aria-label="Pre-Warm and CAS Disk">
+      <div class="card-head">
+        <h2>Pre-Warm &amp; Disk</h2>
+        <span id="warmBadge" class="badge">Idle</span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div class="row"><span class="sub">Contest Problems &amp; Checkers</span><strong id="vWarmText" class="mono" style="font-size:12px;">—</strong></div>
+        <div id="warmBarWrap" class="bar-wrap" role="progressbar" aria-label="Pre-warm progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="warmBar" class="bar-fill" style="width:0%"></div></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div class="row"><span class="sub">Local CAS Disk Usage</span><strong id="vDiskText" class="mono" style="font-size:12px;">—</strong></div>
+        <div id="diskBarWrap" class="bar-wrap" role="progressbar" aria-label="CAS disk usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="diskBar" class="bar-fill" style="width:0%"></div></div>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Doctor Health">
+      <div class="card-head">
+        <h2>Doctor Health</h2>
+        <button id="btnDoctor" type="button">Re-run Doctor</button>
+      </div>
+      <div id="doctorList"></div>
+    </section>
+  </main>
+</div>
+
+<script nonce="__PXL_SCRIPT_NONCE__">
+(function(){
+  const CSRF = document.querySelector('meta[name="pxl-csrf"]').content;
+  const $ = (id) => document.getElementById(id);
+  let authMode = 'pair';
+  let editing = false;
+  let lastStatus = null;
+  let pollInFlight = false;
+  let renderSeq = 0;
+  let failCount = 0;
+
+  function safeStorageGet(k) {
+    try { return localStorage.getItem(k); } catch (_) { return null; }
+  }
+  function safeStorageSet(k, v) {
+    try { localStorage.setItem(k, v); } catch (_) {}
+  }
+  function effectiveDark() {
+    const cur = document.documentElement.getAttribute('data-theme');
+    if (cur === 'dark') return true;
+    if (cur === 'light') return false;
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+  function syncThemeLabel() {
+    $('btnTheme').textContent = effectiveDark() ? 'Light Mode' : 'Dark Mode';
+  }
+  const savedTheme = safeStorageGet('pxl_worker_theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') {
+    document.documentElement.setAttribute('data-theme', savedTheme);
+  }
+  syncThemeLabel();
+  $('btnTheme').addEventListener('click', () => {
+    const next = effectiveDark() ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    safeStorageSet('pxl_worker_theme', next);
+    syncThemeLabel();
+  });
+
+  function showNotice(msg, kind) {
+    const el = $('notice');
+    $('noticeText').textContent = msg;
+    el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    el.setAttribute('aria-live', kind === 'err' ? 'assertive' : 'polite');
+    el.className = 'notice ' + (kind === 'err' ? 'err' : kind === 'ok' ? 'ok' : '');
+    el.classList.remove('hidden');
+  }
+  function hideNotice() {
+    $('notice').classList.add('hidden');
+  }
+  $('btnDismissNotice').addEventListener('click', hideNotice);
+  $('btnReloadPage').addEventListener('click', () => window.location.reload());
+
+  // Auto-format 6-digit pairing code as 123-456 for volunteers.
+  $('fPairCode').addEventListener('input', (e) => {
+    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+    e.target.value = digits.length > 3 ? (digits.slice(0, 3) + '-' + digits.slice(3)) : digits;
+  });
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    $('tabPair').classList.toggle('active', mode === 'pair');
+    $('tabToken').classList.toggle('active', mode === 'token');
+    $('tabKeep').classList.toggle('active', mode === 'keep');
+    $('tabPair').setAttribute('aria-pressed', String(mode === 'pair'));
+    $('tabToken').setAttribute('aria-pressed', String(mode === 'token'));
+    $('tabKeep').setAttribute('aria-pressed', String(mode === 'keep'));
+    $('pairBox').classList.toggle('hidden', mode !== 'pair');
+    $('tokenBox').classList.toggle('hidden', mode !== 'token');
+    $('keepBox').classList.toggle('hidden', mode !== 'keep');
+    // Keep Pair mode truly 1-step by collapsing advanced options; expand them for Token/Keep edits.
+    $('advancedBox').open = mode !== 'pair';
+    $('fName').placeholder = mode === 'pair' ? 'From pairing code (optional override)' : 'Lab-301-PC-01';
+    hideNotice();
+  }
+  $('tabPair').addEventListener('click', () => setAuthMode('pair'));
+  $('tabToken').addEventListener('click', () => setAuthMode('token'));
+  $('tabKeep').addEventListener('click', () => setAuthMode('keep'));
+
+  function populateForm(cfg, hasToken) {
+    $('fArenas').value = cfg.arenas || 'https://arena.psutacm.com';
+    $('fName').value = hasToken ? (cfg.name || '') : '';
+    $('fPool').value = cfg.pool || 'official';
+    $('fSlots').value = cfg.slots || 2;
+    $('fCasGb').value = cfg.casMaxGb || 4;
+    $('fIso').value = cfg.isolation || 'auto';
+    $('fPairCode').value = '';
+    $('fToken').value = '';
+    $('tabKeep').classList.toggle('hidden', !hasToken);
+    $('btnCancelSetup').classList.toggle('hidden', !hasToken);
+    $('setupTitle').textContent = hasToken ? 'Edit Worker Settings' : 'Connect This Worker in 1 Step';
+    setAuthMode(hasToken ? 'keep' : 'pair');
+  }
+
+  async function postJson(url, payload) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-PXL-CSRF': CSRF },
+      body: JSON.stringify(payload || {})
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response' }));
+    if (res.status === 403 && data && typeof data.error === 'string' && data.error.toLowerCase().includes('csrf')) {
+      showNotice('Worker restarted — reloading page to refresh session…', 'err');
+      setTimeout(() => window.location.reload(), 900);
+      throw new Error('Session refreshed — reloading…');
+    }
+    if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  function fmtGB(bytes) {
+    if (!bytes || bytes <= 0) return '0.0 GB';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(0) + ' MB';
+    return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function fmtLocalTime(iso) {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleTimeString([], { hour12: false });
+      }
+    } catch (_) {}
+    return iso.slice(11, 19);
+  }
+
+  function render(st, seq) {
+    if (typeof seq === 'number' && seq < renderSeq) return;
+    if (typeof seq === 'number') renderSeq = seq;
+    lastStatus = st;
+
+    $('verTag').textContent = 'v' + st.version + ' · ' + st.os + '/' + st.arch + ' (' + st.cpus + ' CPUs)';
+    $('envPathHint').textContent = st.envFile || 'pxl-worker.env';
+
+    const stateEl = $('stateBadge');
+    const isOnline = st.state === 'online';
+    const stateLabel = (st.localPaused && isOnline) ? 'Paused (Draining)' : (st.state || 'unknown');
+    stateEl.textContent = stateLabel;
+    stateEl.className = 'badge ' + (
+      (st.localPaused && isOnline) || st.state === 'draining' || st.state === 'reconnecting' || st.state === 'connecting' ? 'b-warn' :
+      isOnline ? 'b-ok' :
+      st.state === 'unconfigured' ? '' : 'b-err'
+    );
+
+    const configured = Boolean(st.config && st.config.hasToken);
+    const readOnly = Boolean(st.readOnlyConfig);
+    const btnPause = $('btnPause');
+    btnPause.textContent = st.localPaused ? 'Resume Claiming' : 'Pause (Drain)';
+    btnPause.classList.toggle('btn-primary', Boolean(st.localPaused));
+    btnPause.classList.toggle('btn-warn', !st.localPaused);
+    btnPause.classList.toggle('hidden', !configured);
+
+    $('btnRewarm').classList.toggle('hidden', !configured);
+    $('btnReconnect').classList.toggle('hidden', !configured || readOnly);
+    $('btnEdit').classList.toggle('hidden', !configured || readOnly);
+    $('btnEdit').setAttribute('aria-expanded', String(editing));
+
+    if (!configured && !readOnly) {
+      if ($('setupCard').classList.contains('hidden')) populateForm(st.config || {}, false);
+      $('setupCard').classList.remove('hidden');
+      $('dashGrid').classList.add('hidden');
+      return;
+    }
+
+    $('dashGrid').classList.remove('hidden');
+    $('setupCard').classList.toggle('hidden', readOnly || !editing);
+
+    $('pingBadge').textContent = st.pingMs > 0 ? (st.pingMs + ' ms') : (isOnline ? '<1 ms' : '-- ms');
+    $('pingBadge').className = 'badge ' + (isOnline ? 'b-ok' : 'b-warn');
+    $('vArena').textContent = st.activeArena || (st.arenas && st.arenas[0]) || st.config.arenas || '—';
+    $('vWorker').textContent = (st.config.name || 'worker') + (st.workerId ? (' (' + st.workerId + ')') : '');
+    $('vPool').textContent = (st.config.pool || 'official').toUpperCase() + ' · ' + (st.isolationMode || st.config.isolation || 'auto');
+    $('vScale').textContent = st.cpuScaleMilli > 0 ? ((st.cpuScaleMilli / 1000).toFixed(2) + 'x (' + st.cpuScaleMilli + ' milli)') : 'Calibrating…';
+
+    const errBox = $('vErrBox');
+    if (st.lastError) {
+      errBox.textContent = st.lastError;
+      errBox.classList.remove('hidden');
+    } else {
+      errBox.classList.add('hidden');
+    }
+
+    // Slots
+    $('vCompleted').textContent = (st.jobsCompleted || 0) + ' completed';
+    const slotsEl = $('slotPills');
+    slotsEl.textContent = '';
+    const active = st.activeJobs || [];
+    const total = Math.max(1, st.totalSlots || st.config.slots || 1);
+    for (let i = 0; i < total; i++) {
+      const pill = document.createElement('span');
+      if (i < active.length) {
+        const j = active[i];
+        pill.className = 'slot slot-busy';
+        pill.textContent = 'Slot ' + (i + 1) + ': ' + j.problemLabel + ' (' + j.stage + ')';
+      } else {
+        pill.className = 'slot';
+        pill.textContent = 'Slot ' + (i + 1) + ': Idle';
+      }
+      slotsEl.appendChild(pill);
+    }
+
+    // Events log
+    const events = st.recentEvents || [];
+    $('vLogCount').textContent = String(events.length);
+    const listEl = $('logList');
+    listEl.textContent = '';
+    for (const ev of events) {
+      const li = document.createElement('li');
+      li.className = ev.level || 'info';
+      const left = document.createElement('span');
+      left.textContent = ev.summary + (ev.detail ? ' — ' + ev.detail : '');
+      const right = document.createElement('span');
+      right.className = 'sub';
+      right.textContent = (ev.durationMs ? ev.durationMs + 'ms · ' : '') + fmtLocalTime(ev.timeIso);
+      li.appendChild(left);
+      li.appendChild(right);
+      listEl.appendChild(li);
+    }
+
+    // Warmth & disk (consistent readiness across problems + checkers + PCH)
+    const w = st.warmth || {};
+    const pTotal = w.totalProblems || 0;
+    const pWarm = pTotal > 0 ? Math.min(w.warmProblems || 0, pTotal) : (w.warmProblems || 0);
+    const cTotal = w.checkersTotal || 0;
+    const cReady = cTotal > 0 ? Math.min(w.checkersReady || 0, cTotal) : 0;
+    const checkersOk = cTotal === 0 || cReady >= cTotal;
+    const pchOk = Boolean(w.pchReady);
+    const chkText = checkersOk ? 'Checkers OK' : ('Checkers ' + cReady + '/' + cTotal);
+    const pchText = pchOk ? 'PCH OK' : 'PCH pending';
+    $('vWarmText').textContent = (pTotal > 0 ? ('Warm: ' + pWarm + '/' + pTotal + ' · ') : '') + chkText + ' · ' + pchText;
+
+    const totalSteps = pTotal + cTotal + 1; // +1 for PCH
+    const doneSteps = pWarm + cReady + (pchOk ? 1 : 0);
+    const pct = totalSteps > 0 ? Math.min(100, Math.round((doneSteps / totalSteps) * 100)) : 0;
+    const fullyReady = (pTotal === 0 || pWarm >= pTotal) && checkersOk && pchOk && w.prewarmState !== 'warming';
+
+    $('warmBar').style.width = pct + '%';
+    $('warmBar').className = 'bar-fill' + (fullyReady ? ' ok' : w.prewarmState === 'warming' ? ' warn' : '');
+    $('warmBarWrap').setAttribute('aria-valuenow', String(pct));
+
+    const wb = $('warmBadge');
+    if (w.prewarmState === 'warming') {
+      wb.textContent = 'Warming…';
+      wb.className = 'badge b-warn';
+    } else if (w.prewarmState === 'error') {
+      wb.textContent = 'Error';
+      wb.className = 'badge b-err';
+    } else if (fullyReady) {
+      wb.textContent = 'Ready';
+      wb.className = 'badge b-ok';
+    } else {
+      wb.textContent = 'Idle';
+      wb.className = 'badge';
+    }
+
+    const usedB = w.casUsedBytes || 0;
+    const maxB = w.casMaxBytes || ((st.config.casMaxGb || 4) * 1024 * 1024 * 1024);
+    const dPct = maxB > 0 ? Math.min(100, Math.round((usedB / maxB) * 100)) : 0;
+    $('vDiskText').textContent = fmtGB(usedB) + ' / ' + fmtGB(maxB) + ' (' + dPct + '%)';
+    $('diskBar').style.width = dPct + '%';
+    $('diskBar').className = 'bar-fill' + (dPct >= 95 ? ' err' : dPct >= 85 ? ' warn' : '');
+    $('diskBarWrap').setAttribute('aria-valuenow', String(dPct));
+
+    // Doctor
+    const docEl = $('doctorList');
+    docEl.textContent = '';
+    const checks = (st.doctor && st.doctor.checks) ? st.doctor.checks : [];
+    if (checks.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'help';
+      p.textContent = 'Running environment check…';
+      docEl.appendChild(p);
+    } else {
+      for (const c of checks) {
+        const row = document.createElement('div');
+        row.className = 'doc-row';
+        const left = document.createElement('div');
+        const name = document.createElement('strong');
+        name.className = 'mono';
+        name.textContent = c.name;
+        const det = document.createElement('div');
+        det.className = 'sub';
+        det.textContent = c.detail;
+        left.appendChild(name);
+        left.appendChild(det);
+        const b = document.createElement('span');
+        b.className = 'badge ' + (c.status === 'ok' ? 'b-ok' : c.status === 'warn' ? 'b-warn' : 'b-err');
+        b.textContent = c.status;
+        row.appendChild(left);
+        row.appendChild(b);
+        docEl.appendChild(row);
+      }
+    }
+  }
+
+  async function poll() {
+    if (document.hidden || pollInFlight) return;
+    pollInFlight = true;
+    const mySeq = ++renderSeq;
+    try {
+      const res = await fetch('/api/status', { cache: 'no-store' });
+      const data = await res.json();
+      if (data && data.ok && data.status) {
+        failCount = 0;
+        $('offlineBanner').classList.add('hidden');
+        render(data.status, mySeq);
+      }
+    } catch (_) {
+      failCount += 1;
+      if (failCount >= 2) {
+        $('offlineBanner').classList.remove('hidden');
+        $('stateBadge').textContent = 'Offline';
+        $('stateBadge').className = 'badge b-err';
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  $('btnEdit').addEventListener('click', () => {
+    editing = !editing;
+    if (editing && lastStatus) populateForm(lastStatus.config || {}, true);
+    else hideNotice();
+    if (lastStatus) render(lastStatus);
+  });
+  $('btnCancelSetup').addEventListener('click', () => {
+    editing = false;
+    hideNotice();
+    if (lastStatus) render(lastStatus);
+  });
+
+  $('setupForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (authMode === 'pair') {
+      const digits = $('fPairCode').value.replace(/\D/g, '');
+      if (digits.length !== 6) {
+        showNotice('Enter all 6 digits of the pairing code from Arena Admin Studio.', 'err');
+        $('fPairCode').focus();
+        return;
+      }
+    }
+    const btn = $('btnSave');
+    btn.disabled = true;
+    btn.textContent = 'Connecting…';
+    try {
+      const res = await postJson('/api/setup', {
+        authMode,
+        pairingCode: $('fPairCode').value,
+        token: $('fToken').value,
+        arenas: $('fArenas').value,
+        name: $('fName').value,
+        pool: $('fPool').value,
+        slots: parseInt($('fSlots').value, 10) || 2,
+        casMaxGb: parseInt($('fCasGb').value, 10) || 4,
+        isolation: $('fIso').value
+      });
+      editing = false;
+      showNotice(res.message || 'Saved & reconnecting.', 'ok');
+      if (res.status) render(res.status, ++renderSeq);
+    } catch (err) {
+      showNotice(err.message || 'Failed to save configuration.', 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Connect & Save';
+    }
+  });
+
+  async function sendAction(action, btnEl) {
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const res = await postJson('/api/action', { action });
+      showNotice(res.message || 'Done.', 'ok');
+      if (res.status) render(res.status, ++renderSeq);
+    } catch (err) {
+      showNotice(err.message || 'Action failed.', 'err');
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  $('btnPause').addEventListener('click', () => {
+    const next = lastStatus && lastStatus.localPaused ? 'resume' : 'pause';
+    sendAction(next, $('btnPause'));
+  });
+  $('btnRewarm').addEventListener('click', () => sendAction('rewarm', $('btnRewarm')));
+  $('btnReconnect').addEventListener('click', () => sendAction('reconnect', $('btnReconnect')));
+  $('btnDoctor').addEventListener('click', async () => {
+    $('btnDoctor').disabled = true;
+    try {
+      const res = await postJson('/api/doctor', {});
+      showNotice('Doctor health check completed.', 'ok');
+      if (res.status) render(res.status, ++renderSeq);
+    } catch (err) {
+      showNotice(err.message || 'Doctor check failed.', 'err');
+    } finally {
+      $('btnDoctor').disabled = false;
+    }
+  });
+
+  poll();
+  setInterval(poll, 1500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+})();
+</script>
+</body>
+</html>

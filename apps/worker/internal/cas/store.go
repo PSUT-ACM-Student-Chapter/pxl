@@ -249,6 +249,14 @@ func (s *Store) RootDir() string {
 	return s.rootDir
 }
 
+// DiskStats returns the tracked CAS object bytes currently on disk and the configured quota ceiling.
+func (s *Store) DiskStats() (usedBytes, maxBytes int64) {
+	s.idxMu.RLock()
+	used := s.totalBytes
+	s.idxMu.RUnlock()
+	return used, s.maxBytes
+}
+
 // ValidHash checks whether h is a lowercase 64-char hex SHA-256 digest.
 func ValidHash(h string) bool {
 	_, ok := ParseDigest(h)

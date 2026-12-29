@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/calibrate"
@@ -26,23 +24,32 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/coordinator"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/doctor"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/loadtest"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/localui"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/peercas"
-	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/runner"
-	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sserelay"
 )
 
 const version = "0.5.0"
 
 func main() {
+	// Zero-config launch: double-clicking pxl-worker(.exe) with no CLI args opens the
+	// loopback-only Local Web UI at http://127.0.0.1:8091 (#731).
 	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(2)
+		if err := runUI(nil); err != nil {
+			log.Fatalf("pxl-worker ui: %v", err)
+		}
+		return
 	}
 
 	switch os.Args[1] {
+	case "ui":
+		if err := runUI(os.Args[2:]); err != nil {
+			log.Fatalf("pxl-worker ui: %v", err)
+		}
 	case "version", "--version", "-v":
 		fmt.Printf("pxl-worker %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+	case "help", "--help", "-h":
+		printUsage()
 	case "calibrate":
 		res := calibrate.Run()
 		fmt.Printf("cpu_scale_milli=%d (%.2fx reference) elapsed=%dms checksum=%x\n",
@@ -83,7 +90,8 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide|emergency] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process] [--peer-site <lan-site>] [--peer-listen 0.0.0.0:8092 --peer-advertise http://<lan-ip>:8092]")
+	fmt.Println("  pxl-worker [ui] [--listen 127.0.0.1:8091] [--env-file pxl-worker.env] [--no-browser]")
+	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide|emergency] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process] [--ui-listen 127.0.0.1:8091] [--peer-site <lan-site>] [--peer-listen 0.0.0.0:8092 --peer-advertise http://<lan-ip>:8092]")
 	fmt.Println("  pxl-worker cas-proxy --upstream <url> [--listen 0.0.0.0:8090] [--cas-dir /var/lib/pxl-cas-proxy] [--cas-max-gb 16]")
 	fmt.Println("  PXL_NODE_TOKEN=... pxl-worker cluster-sync --primary <url> --local <url> --contest-id <uuid> [--health-listen 127.0.0.1:8095]")
 	fmt.Println("  PXL_PROJECTOR_KEY=... pxl-worker sse-relay --upstream <url> --slug <contest-slug> [--listen 0.0.0.0:8096] [--max-clients 10000]")
@@ -115,7 +123,7 @@ func runJoin(args []string) error {
 	arenasFlag := fs.String("arenas", os.Getenv("PXL_ARENAS"), "Comma-separated Arena HTTPS base URLs")
 	tokenFlag := fs.String("token", os.Getenv("PXL_WORKER_TOKEN"), "Worker bearer token (prefer PXL_WORKER_TOKEN env var)")
 	nameFlag := fs.String("name", os.Getenv("PXL_WORKER_NAME"), "Human-readable worker name (defaults to hostname)")
-	poolFlag := fs.String("pool", envStrOrDefault("PXL_WORKER_POOL", "official"), "Worker pool: reference, official, or ide")
+	poolFlag := fs.String("pool", envStrOrDefault("PXL_WORKER_POOL", "official"), "Worker pool: reference, official, ide, or emergency")
 	slotsFlag := fs.Int("slots", envIntOrDefault("PXL_WORKER_SLOTS", max(1, runtime.NumCPU()/2)), "Number of concurrent judging slots")
 	casDirFlag := fs.String("cas-dir", envStrOrDefault("PXL_CAS_DIR", defaultCasDir()), "Local immutable CAS directory")
 	casMaxGbFlag := fs.Int("cas-max-gb", envIntOrDefault("PXL_CAS_MAX_GB", 4), "Maximum local CAS disk quota in GiB")
@@ -123,338 +131,79 @@ func runJoin(args []string) error {
 	peerSiteFlag := fs.String("peer-site", strings.TrimSpace(os.Getenv("PXL_PEER_SITE")), "Optional LAN site tag for P2P CAS discovery (e.g. psut-lab-a). Omit on cloud VPS / remote workers so they never dial unreachable campus LAN IPs")
 	peerListenFlag := fs.String("peer-listen", strings.TrimSpace(os.Getenv("PXL_PEER_LISTEN")), "Optional LAN listen address to serve cached CAS blobs to trusted peer workers (e.g. 0.0.0.0:8092)")
 	peerAdvertiseFlag := fs.String("peer-advertise", strings.TrimSpace(os.Getenv("PXL_PEER_ADVERTISE")), "Optional LAN URL advertised to peer workers (e.g. http://192.168.1.24:8092)")
+	uiListenFlag := fs.String("ui-listen", strings.TrimSpace(os.Getenv("PXL_UI_LISTEN")), "Optional loopback address for Local Web UI dashboard (e.g. 127.0.0.1:8091)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	name := strings.TrimSpace(*nameFlag)
-	if name == "" {
-		host, _ := os.Hostname()
-		if host == "" {
-			host = "pxl-worker"
-		}
-		name = host
+	cfg := localui.WorkerConfig{
+		Arenas:        *arenasFlag,
+		Token:         *tokenFlag,
+		HasToken:      strings.TrimSpace(*tokenFlag) != "",
+		Name:          *nameFlag,
+		Pool:          *poolFlag,
+		Slots:         *slotsFlag,
+		CasDir:        *casDirFlag,
+		CasMaxGB:      *casMaxGbFlag,
+		Isolation:     *isoFlag,
+		PeerSite:      *peerSiteFlag,
+		PeerListen:    *peerListenFlag,
+		PeerAdvertise: *peerAdvertiseFlag,
 	}
-	slots := *slotsFlag
-	if slots < 1 {
-		slots = 1
-	}
-	if slots > 32 {
-		slots = 32
-	}
-
-	endpoints := strings.Split(*arenasFlag, ",")
-	cli, err := client.New(endpoints, *tokenFlag)
-	if err != nil {
-		return err
-	}
-
-	maxBytes := int64(*casMaxGbFlag) * 1024 * 1024 * 1024
-	store, err := cas.Open(*casDirFlag, maxBytes)
-	if err != nil {
-		return fmt.Errorf("open CAS: %w", err)
-	}
-
-	eng, err := sandbox.NewEngine(store, *isoFlag, slots)
-	if err != nil {
-		return fmt.Errorf("init sandbox: %w", err)
-	}
-
-	peerAdvertise := strings.TrimSpace(*peerAdvertiseFlag)
-	peerListen := strings.TrimSpace(*peerListenFlag)
-	if (peerListen != "") != (peerAdvertise != "") {
-		return fmt.Errorf("--peer-listen and --peer-advertise must both be set together (or both omitted)")
-	}
-	if peerAdvertise != "" {
-		validPeer, err := peercas.ValidatePeerURL(peerAdvertise)
-		if err != nil {
-			return fmt.Errorf("invalid --peer-advertise URL: %w", err)
-		}
-		peerAdvertise = validPeer
-	}
-	peerSiteRaw := strings.TrimSpace(*peerSiteFlag)
-	peerSite, err := peercas.NormalizePeerSite(peerSiteRaw)
-	if err != nil {
-		return fmt.Errorf("invalid --peer-site: %w", err)
-	}
-	if peerSiteRaw != "" && peerSite == "" && peerAdvertise != "" {
-		return fmt.Errorf("--peer-site cannot be %q when --peer-listen/--peer-advertise is enabled", peerSiteRaw)
-	}
-	if peerSite == "" && peerAdvertise != "" {
-		peerSite = "default"
-	}
-
-	log.Printf("Running CPU calibration suite...")
-	cal := calibrate.Run()
-	log.Printf("Calibration complete: scale=%.2fx (%d milli, %dms), isolation=%s, toolchain=%s",
-		float64(cal.CPUScaleMilli)/1000.0, cal.CPUScaleMilli, cal.ElapsedMs, eng.IsolationMode(), eng.ToolchainHash())
 
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
 
-	regReq := client.RegisterRequest{
-		Name:          name,
-		Pool:          *poolFlag,
-		Arch:          runtime.GOARCH,
-		IsolationMode: eng.IsolationMode(),
-		CPUScaleMilli: cal.CPUScaleMilli,
-		Slots:         slots,
-		WarmProblems:  store.WarmManifests(),
-		PeerURL:       peerAdvertise,
-		PeerSite:      peerSite,
-	}
-
-	regResp, err := cli.Register(ctx, regReq)
-	if err != nil {
-		return fmt.Errorf("initial registration failed: %w", err)
-	}
-	effectiveScale := regResp.Worker.CPUScaleMilli
-	if effectiveScale <= 0 {
-		effectiveScale = cal.CPUScaleMilli
-	}
-	log.Printf("Connected as worker %s (pool=%s, status=%s, slots=%d, scale=%d)",
-		regResp.Worker.WorkerID, regResp.Worker.Pool, regResp.Worker.Status, slots, effectiveScale)
-
-	// Leaderless LAN P2P CAS client pool + optional read-only LAN server (non-IDE workers with an active LAN site only).
-	// Cloud VPS and remote home workers omit --peer-site/--peer-listen so peerPool stays nil with zero wasted LAN dials.
-	peerTokens := &peercas.TokenRing{}
-	var peerPool *peercas.Pool
-	var peerSrv *http.Server
-	var stopPeerOnce sync.Once
-	var peerStopped atomic.Bool
-	stopPeerServer := func() {
-		peerStopped.Store(true)
-		peerTokens.Clear()
-		stopPeerOnce.Do(func() {
-			if peerSrv != nil {
-				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_ = peerSrv.Shutdown(shutCtx)
-				cancel()
-			}
-		})
-	}
-	if regResp.Worker.Pool != "ide" && peerSite != "" {
-		peerPool = peercas.NewPool(peerAdvertise, peerTokens)
-		applyPeerDiscovery(peerPool, regResp.Peers, regResp.PeerAuthTokens)
-		defer peerPool.CloseIdleConnections()
-
-		if peerListen != "" {
-			ln, err := net.Listen("tcp", peerListen)
-			if err != nil {
-				return fmt.Errorf("listen P2P CAS server on %s: %w", peerListen, err)
-			}
-			peerSrv = &http.Server{
-				Handler:           peercas.NewServer(store, peerTokens).Handler(),
-				ReadHeaderTimeout: 5 * time.Second,
-				ReadTimeout:       15 * time.Second,
-				WriteTimeout:      30 * time.Second,
-				IdleTimeout:       60 * time.Second,
-			}
-			go func() {
-				log.Printf("[peercas] serving read-only authenticated LAN CAS on %s (site=%s, advertised=%s)", ln.Addr().String(), peerSite, peerAdvertise)
-				if err := peerSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-					log.Printf("[peercas] server error: %v", err)
-				}
-			}()
-		} else {
-			log.Printf("[peercas] LAN P2P CAS client enabled (site=%s, read-only)", peerSite)
+	var state *localui.RuntimeState
+	var rewarmCh chan struct{}
+	if strings.TrimSpace(*uiListenFlag) != "" {
+		if err := localui.ValidateLoopbackAddr(*uiListenFlag); err != nil {
+			return err
 		}
-	}
-
-	jobRunner := runner.New(cli, store, eng, effectiveScale, slots)
-	if peerPool != nil {
-		jobRunner.SetPeerPool(peerPool)
-	}
-
-	var workerStatus atomic.Value
-	workerStatus.Store(regResp.Worker.Status)
-	var bgWg sync.WaitGroup
-
-	// Background CAS pre-warming: downloads missing contest testcases via LAN P2P peers first,
-	// falling back to compact bitset packfiles from cas-proxy/Arena (#591).
-	bgWg.Add(1)
-	go func() {
-		defer bgWg.Done()
-		runPrewarmPass(ctx, cli, store, peerPool, peerAdvertise, peerSite, &peerStopped, &workerStatus)
-		ticker := time.NewTicker(90 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				runPrewarmPass(ctx, cli, store, peerPool, peerAdvertise, peerSite, &peerStopped, &workerStatus)
-			}
-		}
-	}()
-
-	// Periodic LRU disk quota & 5-minute student compile-cache cleanup in background.
-	bgWg.Add(1)
-	go func() {
-		defer bgWg.Done()
-		ticker := time.NewTicker(2 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if removed, err := store.PruneLRU(); err == nil && removed > 0 {
-					log.Printf("CAS LRU pruned %d old object(s)/cache(s)", removed)
-				}
-			}
-		}
-	}()
-
-	// Periodic spool flush for any completed results persisted during brief Arena outages (#590).
-	bgWg.Add(1)
-	go func() {
-		defer bgWg.Done()
-		jobRunner.FlushSpool(ctx)
-		for {
-			wait := runner.JitterDuration(10*time.Second, 0.25)
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-t.C:
-				jobRunner.FlushSpool(ctx)
-			}
-		}
-	}()
-
-	// Single claimer loop guarded by a slot semaphore (eliminates N-way idle polling storm
-	// while still dispatching up to `slots` concurrent jobs in parallel, with micro-batching #589).
-	const maxClaimBatch = 4
-	slotSem := make(chan struct{}, slots)
-	releaseSlots := func(n int) {
-		for i := 0; i < n; i++ {
-			<-slotSem
-		}
-	}
-	var wg sync.WaitGroup
-	backoff := 500 * time.Millisecond
-
-claimLoop:
-	for {
-		select {
-		case <-ctx.Done():
-			break claimLoop
-		case slotSem <- struct{}{}:
-		}
-
-		// Reserve up to min(4, freeSlots) non-blockingly so multi-slot workers fill bursts in 1 RTT (#589).
-		reserved := 1
-		for reserved < maxClaimBatch && reserved < slots {
-			select {
-			case slotSem <- struct{}{}:
-				reserved++
-			default:
-				goto doClaim
-			}
-		}
-
-	doClaim:
-		claimStart := time.Now()
-		claimResp, err := cli.Claim(ctx, client.ClaimRequest{
-			WarmProblems: store.WarmManifests(),
-			WaitMs:       3500,
-			MaxJobs:      reserved,
-		})
-		if err != nil {
-			releaseSlots(reserved)
-			if ctx.Err() != nil {
-				break claimLoop
-			}
-			wait := runner.JitterDuration(backoff, 0.30)
-			log.Printf("[claimer] claim error: %v (retrying in %s)", err, wait.Round(time.Millisecond))
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				break claimLoop
-			case <-t.C:
-			}
-			if backoff < 5*time.Second {
-				backoff *= 2
-				if backoff > 5*time.Second {
-					backoff = 5 * time.Second
-				}
-			}
-			continue
-		}
-		backoff = 500 * time.Millisecond
-		if claimResp.WorkerStatus != "" {
-			workerStatus.Store(claimResp.WorkerStatus)
-		}
-
-		if claimResp.WorkerStatus == "draining" || claimResp.WorkerStatus == "quarantined" || claimResp.WorkerStatus == "revoked" {
-			switch claimResp.WorkerStatus {
-			case "quarantined":
-				peerTokens.Clear()
-			case "revoked":
-				stopPeerServer()
-			}
-			releaseSlots(reserved)
-			wait := runner.JitterDuration(5*time.Second, 0.20)
-			log.Printf("[claimer] worker status=%s, idling %s", claimResp.WorkerStatus, wait.Round(time.Millisecond))
-			t := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				break claimLoop
-			case <-t.C:
-			}
-			continue
-		}
-
-		claimedJobs := claimResp.ClaimedJobs()
-		if len(claimedJobs) == 0 {
-			releaseSlots(reserved)
-			// Guard against tight HTTP spin loops when Arena returns immediately (e.g. saturated active_slots drift).
-			if time.Since(claimStart) < 500*time.Millisecond {
-				wait := runner.JitterDuration(750*time.Millisecond, 0.25)
-				t := time.NewTimer(wait)
+		state = localui.NewRuntimeState(version, "", cfg)
+		rewarmCh = make(chan struct{}, 1)
+		go func() {
+			rep := doctor.Run(cfg.CasDir)
+			state.SetDoctor(&rep)
+		}()
+		uiSrv := localui.NewServer(state, localui.Controls{
+			TriggerRewarm: func() {
 				select {
-				case <-ctx.Done():
-					t.Stop()
-					break claimLoop
-				case <-t.C:
+				case rewarmCh <- struct{}{}:
+				default:
 				}
+			},
+			SetLocalPaused: func(paused bool) { state.SetLocalPaused(paused) },
+			RunDoctor: func(casDir string) *doctor.Report {
+				rep := doctor.Run(casDir)
+				return &rep
+			},
+		})
+		ln, err := net.Listen("tcp", *uiListenFlag)
+		if err != nil {
+			return fmt.Errorf("listen local UI on %s: %w", *uiListenFlag, err)
+		}
+		srv := &http.Server{
+			Handler:           uiSrv.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       20 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+		log.Printf("[ui] local status dashboard listening at http://%s (loopback-only)", ln.Addr().String())
+		go func() {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				log.Printf("[ui] server error: %v", err)
 			}
-			continue
-		}
-		if len(claimedJobs) < reserved {
-			releaseSlots(reserved - len(claimedJobs))
-		}
-
-		for idx, claimed := range claimedJobs {
-			job := claimed
-			needsSlot := idx >= reserved
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				if needsSlot {
-					// Defensive: lazily acquire a slot if an upstream returned more jobs than reserved,
-					// so the claimer loop can never deadlock even if len(claimedJobs) > cap(slotSem).
-					slotSem <- struct{}{}
-				}
-				defer func() {
-					<-slotSem
-				}()
-				// Detached from SIGTERM ctx (capped by job.HardDeadlineAt inside Execute) so in-flight work finishes cleanly.
-				jobRunner.Execute(context.Background(), job)
-			}()
-		}
+		}()
+		defer func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = srv.Shutdown(shutCtx)
+			cancel()
+		}()
 	}
 
-	log.Printf("Shutdown signal received — draining in-flight job(s) and background tasks cleanly...")
-	stopPeerServer()
-	wg.Wait()
-	bgWg.Wait()
-	log.Printf("All in-flight jobs finished cleanly. Exiting.")
-	return nil
+	return runWorkerSession(ctx, cfg, state, rewarmCh)
 }
 
 func applyPeerDiscovery(pool *peercas.Pool, peers []client.PeerInfo, tokens *client.PeerAuthTokens) {
@@ -473,124 +222,6 @@ func applyPeerDiscovery(pool *peercas.Pool, peers []client.PeerInfo, tokens *cli
 		prev = tokens.Previous
 	}
 	pool.Update(urls, cur, prev)
-}
-
-func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *cas.Store, peerPool *peercas.Pool, peerAdvertise, peerSite string, peerStopped *atomic.Bool, statusVal *atomic.Value) {
-	isBlocked := func() bool {
-		s, _ := statusVal.Load().(string)
-		return s == "draining" || s == "quarantined" || s == "revoked"
-	}
-	if isBlocked() {
-		return
-	}
-	prewarmCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-
-	advertise := peerAdvertise
-	activeSite := peerSite
-	if peerStopped != nil && peerStopped.Load() {
-		advertise = ""
-		activeSite = ""
-	}
-	resp, err := cli.FetchPrewarmTargets(prewarmCtx, advertise, activeSite)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("[prewarm] fetch targets skipped: %v", err)
-		}
-		return
-	}
-	// Re-check status AFTER HTTP return so concurrent quarantine/revocation cannot have its cleared tokens re-hydrated.
-	if isBlocked() || (peerStopped != nil && peerStopped.Load()) {
-		return
-	}
-	applyPeerDiscovery(peerPool, resp.Peers, resp.PeerAuthTokens)
-
-	// Pin all active-contest manifests and testcase blobs so PruneLRU never evicts them mid-contest (#728).
-	activeHashes := make([]string, 0, len(resp.Targets)*16)
-	for _, target := range resp.Targets {
-		if cas.ValidHash(target.ManifestSha256) {
-			activeHashes = append(activeHashes, target.ManifestSha256)
-		}
-		activeHashes = append(activeHashes, target.OrderedHashes...)
-	}
-	store.SetPinnedHashes(activeHashes)
-
-	warmedNow := 0
-	blobsFetched := 0
-	peerBlobsFetched := 0
-	const maxChunksPerProblem = 16
-
-	for _, target := range resp.Targets {
-		if ctx.Err() != nil {
-			return
-		}
-		if !cas.ValidHash(target.ManifestSha256) || len(target.OrderedHashes) == 0 {
-			continue
-		}
-		// Try leaderless LAN P2P peers first to offload the primary VPS (#591).
-		if peerPool != nil {
-			if missing := store.Missing(target.OrderedHashes); len(missing) > 0 {
-				if n, _ := peerPool.FetchMissing(prewarmCtx, store, missing); n > 0 {
-					peerBlobsFetched += n
-					if _, nowComplete := store.EncodeHaveBitset(target.OrderedHashes); nowComplete {
-						store.MarkWarmManifest(target.ManifestSha256)
-						warmedNow++
-						continue
-					}
-				}
-			}
-		}
-		for chunk := 0; chunk < maxChunksPerProblem; chunk++ {
-			bitset, allPresent := store.EncodeHaveBitset(target.OrderedHashes)
-			if allPresent {
-				store.MarkWarmManifest(target.ManifestSha256)
-				if chunk > 0 {
-					warmedNow++
-				}
-				break
-			}
-			b64 := ""
-			for _, b := range bitset {
-				if b != 0 {
-					b64 = base64.StdEncoding.EncodeToString(bitset)
-					break
-				}
-			}
-			n, _, status, err := cli.StreamManifestPack(
-				prewarmCtx,
-				target.ContestID,
-				target.ManifestSha256,
-				b64,
-				store.UnpackBatchReader,
-			)
-			if err != nil {
-				log.Printf("[prewarm] problem %s manifest pack error: %v", target.Letter, err)
-				break
-			}
-			if status == 204 {
-				// Verify local completeness before marking warm.
-				if _, verified := store.EncodeHaveBitset(target.OrderedHashes); verified {
-					store.MarkWarmManifest(target.ManifestSha256)
-					if chunk > 0 {
-						warmedNow++
-					}
-				}
-				break
-			}
-			blobsFetched += n
-			if n == 0 {
-				break
-			}
-			if _, nowComplete := store.EncodeHaveBitset(target.OrderedHashes); nowComplete {
-				store.MarkWarmManifest(target.ManifestSha256)
-				warmedNow++
-				break
-			}
-		}
-	}
-	if warmedNow > 0 || blobsFetched > 0 || peerBlobsFetched > 0 {
-		log.Printf("[prewarm] warmed %d problem manifest(s), synced %d blob(s) from LAN peers + %d from Arena", warmedNow, peerBlobsFetched, blobsFetched)
-	}
 }
 
 func runDoctor(args []string) error {

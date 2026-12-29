@@ -10,10 +10,22 @@ import {
   validateLanPeerUrl,
 } from "@/lib/icpc-worker-peers";
 import { registerWorkerNode } from "@/lib/icpc-worker-scheduler";
+import { recordWorkerWarmth } from "@/lib/icpc-worker-warmth";
 
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 16 * 1024;
+
+const warmthSchema = z.object({
+  warmProblemCount: z.number().int().min(0).max(256).optional(),
+  totalProblems: z.number().int().min(0).max(256).optional(),
+  checkersReady: z.number().int().min(0).max(256).optional(),
+  checkersTotal: z.number().int().min(0).max(256).optional(),
+  pchReady: z.boolean().optional(),
+  casUsedMb: z.number().int().min(0).max(1_048_576).optional(),
+  casMaxMb: z.number().int().min(0).max(1_048_576).optional(),
+  prewarmState: z.enum(["idle", "warming", "ready"]).optional(),
+});
 
 const registerSchema = z.object({
   name: z.string().trim().min(1).max(64).optional(),
@@ -25,6 +37,7 @@ const registerSchema = z.object({
   warmProblems: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(64).optional(),
   peerUrl: z.string().trim().max(128).optional(),
   peerSite: z.string().trim().max(32).optional(),
+  warmth: warmthSchema.optional(),
 });
 
 /**
@@ -73,6 +86,10 @@ export async function POST(request: Request) {
       { ok: false, error: result.error },
       { status: 403, headers: { "Cache-Control": "no-store" } },
     );
+  }
+
+  if (parsed.data.warmth) {
+    recordWorkerWarmth(result.worker.workerId, parsed.data.warmth);
   }
 
   const trustedForP2P = result.worker.status === "online" && result.worker.pool !== "ide";
