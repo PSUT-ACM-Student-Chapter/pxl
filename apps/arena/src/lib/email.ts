@@ -2,22 +2,21 @@ import { hmac, safeEqual } from "./crypto";
 import {
   absoluteUrl,
   type AttendanceEmailInput,
+  type EmailTemplateId,
   emailSiteUrl,
   escapeHtml,
   renderAttendanceEmailTemplate,
-  renderEmailFooterParts,
-  renderEmailShell,
+  renderNotificationEmailTemplate,
 } from "./email-templates";
 import {
   type ClubSocialLinks,
   DEFAULT_REPLY_TO_EMAIL,
   isNotifyCategory,
-  NOTIFICATION_CATEGORIES,
   type NotifyCategory,
   sanitizeReplyToEmail,
 } from "./notify-rules";
 
-export { absoluteUrl, escapeHtml, type AttendanceEmailInput };
+export { absoluteUrl, escapeHtml, type AttendanceEmailInput, type EmailTemplateId };
 
 // Outbound email via Resend's REST API (zero extra npm dependencies).
 // Set RESEND_API_KEY (and optionally EMAIL_FROM / EMAIL_REPLY_TO).
@@ -71,8 +70,16 @@ export type NotificationEmailInput = {
   socialLinks?: ClubSocialLinks | null;
   /** Optional Reply-To email address configured in admin settings. */
   replyTo?: string | null;
+  /** Optional shared club footer tagline configured in admin settings. */
+  footerNote?: string | null;
   /** True when the sender explicitly forced email delivery (in addition to Discord DM). */
   forced?: boolean;
+  /** Optional themed email template preset (falls back to category default). */
+  emailTemplate?: EmailTemplateId | null;
+  /** Optional custom banner headline overriding the template default. */
+  emailBannerLabel?: string | null;
+  /** Optional custom CTA button label overriding the template default. */
+  emailCtaLabel?: string | null;
 };
 
 export function renderNotificationEmail(input: NotificationEmailInput): {
@@ -81,66 +88,31 @@ export function renderNotificationEmail(input: NotificationEmailInput): {
   text: string;
   headers: Record<string, string>;
 } {
-  const meta = NOTIFICATION_CATEGORIES[input.category];
-  const ctaUrl = absoluteUrl(input.url);
   const unsubUrl = input.userId ? unsubscribeUrl(input.userId, input.category) : null;
-  const settingsUrl = `${SITE()}/me?src=email#notifications`;
-  const { discordCalloutHtml, discordCalloutText, socialFooterHtml, socialText } = renderEmailFooterParts(
-    input.discordInviteUrl,
-    input.socialLinks,
+  const rendered = renderNotificationEmailTemplate(
+    {
+      category: input.category,
+      title: input.title,
+      body: input.body,
+      url: input.url,
+      discordInviteUrl: input.discordInviteUrl,
+      socialLinks: input.socialLinks,
+      replyTo: input.replyTo,
+      footerNote: input.footerNote,
+      forced: input.forced,
+      emailTemplate: input.emailTemplate,
+      emailBannerLabel: input.emailBannerLabel,
+      emailCtaLabel: input.emailCtaLabel,
+      unsubscribeUrl: unsubUrl,
+    },
+    { fallbackReplyTo: emailReplyTo() },
   );
-
-  const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim();
-  const subject = `[PXL Arena] ${cleanTitle}`.slice(0, 180);
-
-  const manageLinksHtml = unsubUrl
-    ? `<br />
-        <a href="${escapeHtml(settingsUrl)}" style="color:#1b2447;">Manage notification settings</a> ·
-        <a href="${escapeHtml(unsubUrl)}" style="color:#1b2447;">Unsubscribe from ${escapeHtml(meta.label)}</a>`
-    : "";
-
-  const bodyHtml = escapeHtml(input.body).replaceAll("\n", "<br />");
-  const emailReasonLabel = input.forced ? "this email" : "this backup email";
-  const html = renderEmailShell({
-    badge: meta.label.toUpperCase(),
-    bodyInnerHtml: `<h1 style="margin:0 0 12px;font-size:18px;line-height:1.35;color:#1b2447;">${escapeHtml(cleanTitle)}</h1>
-        <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#2b2b38;">${bodyHtml}</p>
-        <a href="${escapeHtml(ctaUrl)}" style="display:inline-block;background:#1b2447;color:#fffdf8;text-decoration:none;padding:10px 16px;border:2px solid #1b1b26;font-weight:700;font-size:13px;">
-          OPEN IN PXL ARENA ▶
-        </a>`,
-    footerInnerHtml: `You received ${emailReasonLabel} for <strong>${escapeHtml(meta.label)}</strong>.${manageLinksHtml}${socialFooterHtml}`,
-    discordCalloutHtml,
-  });
-
-  const text = [
-    `PSUT ACM // PXL ARENA — ${meta.label}`,
-    "",
-    cleanTitle,
-    "",
-    input.body,
-    "",
-    `Open in PXL Arena: ${ctaUrl}`,
-    "",
-    discordCalloutText,
-    ...socialText,
-    ...(unsubUrl
-      ? [
-          "",
-          "---",
-          `Manage settings: ${settingsUrl}`,
-          `Unsubscribe from ${meta.label}: ${unsubUrl}`,
-        ]
-      : []),
-  ].join("\n");
-
-  const headers: Record<string, string> = unsubUrl
-    ? {
-        "List-Unsubscribe": `<${unsubUrl}>`,
-        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-      }
-    : {};
-
-  return { subject, html, text, headers };
+  return {
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+    headers: rendered.headers,
+  };
 }
 
 /** Render a polished attendance confirmation email with Confirm / Decline action buttons. */
