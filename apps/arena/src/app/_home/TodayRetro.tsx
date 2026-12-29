@@ -8,7 +8,8 @@ import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";
 import { weekdayTimeFmt } from "@/components/format";
 import { type HomeBlockId, type HomeLayoutConfig, normalizeHomeLayout } from "@/lib/home-blocks";
-import { type HomeBlockEntry, HomeBlocks } from "./HomeBlocks";
+import { type HomeBlockEntry, HomeBlocks, type HomeQuickAccessConfig } from "./HomeBlocks";
+import { CustomizeHomeButton } from "./CustomizeHomeButton";
 import { WrappedHomeButton } from "./WrappedHomeButton";
 import { CoachNudge } from "./CoachNudge";
 
@@ -60,6 +61,7 @@ export function TodayRetro({
   userLayout,
   isAdmin,
   quickAccess,
+  quickAccessConfig,
   todoBlock,
   updatesBlock,
   liveFeedBlock,
@@ -72,6 +74,7 @@ export function TodayRetro({
   userLayout: { order: string[]; hidden: string[] } | null;
   isAdmin: boolean;
   quickAccess?: React.ReactNode;
+  quickAccessConfig?: HomeQuickAccessConfig;
   todoBlock?: HomeBlockEntry;
   updatesBlock: HomeBlockEntry;
   liveFeedBlock: HomeBlockEntry;
@@ -225,6 +228,7 @@ export function TodayRetro({
           <>
             {wrappedYear && <WrappedHomeButton year={wrappedYear} handle={handle} />}
             <TourButton />
+            <CustomizeHomeButton />
             <ButtonLink href={next.href} variant="primary">
               <span aria-hidden>▶</span> {next.label}
             </ButtonLink>
@@ -240,11 +244,13 @@ export function TodayRetro({
       />
       {!(t.firstSteps.daily && t.firstSteps.gitgud) && <GettingStarted t={t} />}
       <HomeBlocks
+        key={quickAccessConfig?.viewerScope ?? handle}
         blocks={blocks}
         initialLayout={initialLayout}
         globalLayout={globalLayout}
         initialCustomized={userLayout !== null}
         isAdmin={isAdmin}
+        quickAccessConfig={quickAccessConfig}
       />
     </section>
   );

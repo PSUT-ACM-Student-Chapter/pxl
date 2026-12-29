@@ -3,10 +3,13 @@ import test from "node:test";
 import {
   DEFAULT_HOME_LAYOUT,
   HOME_BLOCK_IDS,
+  HOME_LAYOUT_PRESETS,
+  matchHomePreset,
   moveHomeBlock,
   normalizeHomeLayout,
   normalizeHomeOrder,
   parseHomeLayout,
+  presetHomeLayout,
   sameHomeLayout,
   shiftHomeBlock,
   toggleHomeBlock,
@@ -106,4 +109,45 @@ test("sameHomeLayout compares order strictly and hidden as a set", () => {
     ),
     false,
   );
+});
+
+test("HOME_LAYOUT_PRESETS are all parseable and matchHomePreset identifies presets across available blocks", () => {
+  for (const preset of HOME_LAYOUT_PRESETS) {
+    const parsed = parseHomeLayout(presetHomeLayout(preset.id));
+    assert.ok(parsed, `preset ${preset.id} must be a valid full HomeLayoutConfig`);
+    assert.equal(matchHomePreset(parsed), preset.id);
+  }
+  // Mutating returned preset clone does not mutate HOME_LAYOUT_PRESETS
+  const competeClone = presetHomeLayout("compete");
+  competeClone.order.reverse();
+  competeClone.hidden.push("daily");
+  assert.equal(matchHomePreset(presetHomeLayout("compete")), "compete");
+
+  // Differing hidden state & order on an unavailable block ("hiit") is ignored
+  const availableWithoutHiit = HOME_BLOCK_IDS.filter((id) => id !== "hiit");
+  const baseCompete = presetHomeLayout("compete");
+  const shiftedUnavailable = {
+    order: ["hiit" as const, ...baseCompete.order.filter((id) => id !== "hiit")],
+    hidden: baseCompete.hidden.includes("hiit")
+      ? baseCompete.hidden.filter((id) => id !== "hiit")
+      : [...baseCompete.hidden, "hiit" as const],
+  };
+  assert.equal(matchHomePreset(shiftedUnavailable, availableWithoutHiit), "compete");
+
+  // Matching hidden set with swapped visible order does NOT match
+  const swappedOrder = presetHomeLayout("all");
+  [swappedOrder.order[0], swappedOrder.order[1]] = [swappedOrder.order[1]!, swappedOrder.order[0]!];
+  assert.equal(matchHomePreset(swappedOrder), null);
+
+  // Matching order with one extra hidden block does NOT match
+  const extraHidden = presetHomeLayout("all");
+  extraHidden.hidden.push("daily");
+  assert.equal(matchHomePreset(extraHidden), null);
+
+  // Custom layout returns null
+  const custom = {
+    order: [...HOME_BLOCK_IDS],
+    hidden: ["daily", "gitgud"] as (typeof HOME_BLOCK_IDS)[number][],
+  };
+  assert.equal(matchHomePreset(custom), null);
 });
