@@ -151,6 +151,19 @@ describe("icpc-worker-policy", () => {
       "emergency",
       "any",
     ]);
+    assert.deepEqual(eligibleJobPoolsForWorker("emergency", { officialOrRefOnlineCount: 1 }), []);
+    assert.deepEqual(
+      eligibleJobPoolsForWorker("emergency", { officialOrRefOnlineCount: 1, ideOnlineCount: 0 }),
+      [],
+    );
+    assert.deepEqual(
+      eligibleJobPoolsForWorker("emergency", { officialOrRefOnlineCount: 0, ideOnlineCount: 2 }),
+      ["emergency"],
+    );
+    assert.deepEqual(
+      eligibleJobPoolsForWorker("emergency", { officialOrRefOnlineCount: 0, ideOnlineCount: 0 }),
+      ["emergency", "ide", "any"],
+    );
     assert.deepEqual(eligibleJobPoolsForWorker("reference", { officialOrRefOnlineCount: 1 }), [
       "reference",
       "official",
@@ -158,6 +171,37 @@ describe("icpc-worker-policy", () => {
       "emergency",
       "any",
     ]);
+    // Standby emergency slots must NOT inflate free fleet slots when external official or ide workers are online.
+    assert.equal(
+      countEligibleFleetFreeSlots(
+        [
+          { pool: "official", scopedContestId: null, freeSlots: 4 },
+          { pool: "emergency", scopedContestId: null, freeSlots: 8 },
+        ],
+        "ide",
+        null,
+      ),
+      4,
+    );
+    assert.equal(
+      countEligibleFleetFreeSlots(
+        [
+          { pool: "ide", scopedContestId: null, freeSlots: 2 },
+          { pool: "emergency", scopedContestId: null, freeSlots: 8 },
+        ],
+        "ide",
+        null,
+      ),
+      2,
+    );
+    assert.equal(
+      countEligibleFleetFreeSlots(
+        [{ pool: "emergency", scopedContestId: null, freeSlots: 8 }],
+        "emergency",
+        null,
+      ),
+      8,
+    );
   });
 
   it("expires items accurately in HashedTimingWheel with cancel support", () => {

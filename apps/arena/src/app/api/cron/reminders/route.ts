@@ -2,6 +2,7 @@ import { verifyCronBearerToken } from "@pxl/server/http";
 import { checkRoundReminders } from "@/lib/discord";
 import { syncClosedFormsArenaTeams } from "@/lib/form-auto-teams-server";
 import { isIcpcContestPriorityActive } from "@/lib/icpc";
+import { getContestDayMode } from "@/lib/contest-lockdown";
 import { syncDueIcpcContests } from "@/lib/ide-contest";
 import { getArenaRuntimeProfile } from "@/lib/lan-profile";
 import { policyForUser } from "@/lib/policy";
@@ -25,6 +26,13 @@ export async function GET(request: Request) {
   if (profile !== "full" || isPortalReq) {
     await syncDueIcpcContests().catch((e) => console.error("[cron] icpc lifecycle failed", e));
     return Response.json({ ok: true, mode: isPortalReq ? "judge-portal" : profile });
+  }
+
+  // Unified Contest Day Mode (#730): keep ICPC auto-start/end ticking while skipping non-ICPC reminders.
+  const dayMode = await getContestDayMode().catch(() => null);
+  if (dayMode?.enabled && dayMode.pauseCrons) {
+    await syncDueIcpcContests().catch((e) => console.error("[cron] icpc lifecycle failed", e));
+    return Response.json({ ok: true, skipped: "contest_day_mode" });
   }
 
   // Contest Priority Mode: keep ICPC lifecycle ticking while deferring non-contest DB queries.

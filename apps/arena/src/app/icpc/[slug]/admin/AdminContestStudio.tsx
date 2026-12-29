@@ -95,6 +95,11 @@ import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
 import { TopologyCanvasPanel } from "./TopologyCanvasPanel";
 import { ScalingLimitsPanel } from "./ScalingLimitsPanel";
+import { ContestDayModePanel } from "./ContestDayModePanel";
+import {
+  DEFAULT_CONTEST_DAY_MODE,
+  type ContestDayModeConfig,
+} from "@/lib/contest-day-mode-core";
 import {
   DEFAULT_ICPC_SCALING_SETTINGS,
   type IcpcScalingSettings,
@@ -319,6 +324,7 @@ export function AdminContestStudio({
   initialProdDeployPaused = false,
   canPauseProdDeploys = false,
   initialScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
+  initialContestDayMode = DEFAULT_CONTEST_DAY_MODE,
 }: {
   initialTab?: StudioTab;
   initialAnchor?: string | null;
@@ -380,6 +386,7 @@ export function AdminContestStudio({
   initialProdDeployPaused?: boolean;
   canPauseProdDeploys?: boolean;
   initialScalingSettings?: IcpcScalingSettings;
+  initialContestDayMode?: ContestDayModeConfig;
 }) {
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
@@ -394,6 +401,12 @@ export function AdminContestStudio({
     const t = setTimeout(() => setProdDeployPaused(initialProdDeployPaused), 0);
     return () => clearTimeout(t);
   }, [initialProdDeployPaused]);
+  const [protectionMode, setProtectionMode] = useState(initialProtectionMode);
+  const [prevInitialProtectionMode, setPrevInitialProtectionMode] = useState(initialProtectionMode);
+  if (prevInitialProtectionMode !== initialProtectionMode) {
+    setPrevInitialProtectionMode(initialProtectionMode);
+    setProtectionMode(initialProtectionMode);
+  }
   const [tab, setTab] = useState<StudioTab>(initialTab);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
   const [runnerShareRef, setRunnerShareRef] = useState<string | null>(initialRunnerShareRef);
@@ -2421,7 +2434,7 @@ export function AdminContestStudio({
         decidedJudgeRequestIds={decidedJudgeReqIds}
         canGrantDomjudge={canGrantDomjudge}
         pushPublicKey={pushPublicKey}
-        initialContestLockdown={initialContestLockdown}
+        initialContestLockdown={lockdownOn}
         canGlobalManage={canGlobalManage}
         initialProdDeployPaused={prodDeployPaused}
         canPauseProdDeploys={canPauseProdDeploys}
@@ -3301,7 +3314,8 @@ export function AdminContestStudio({
                 topology={clusterTopology}
                 serverNowMs={effectiveNowMs}
                 canManageGlobal={canGlobalManage}
-                initialProtectionMode={initialProtectionMode}
+                initialProtectionMode={protectionMode}
+                onProtectionModeChange={setProtectionMode}
                 onNotify={notify}
               />
             ) : (
@@ -3312,6 +3326,20 @@ export function AdminContestStudio({
                 Could not load Cluster Topology &amp; LAN Sync telemetry. Refresh the page to retry.
               </div>
             )}
+
+            <ContestDayModePanel
+              slug={contest.slug}
+              canManageGlobal={canGlobalManage}
+              canPauseProdDeploys={canPauseProdDeploys}
+              initialDayMode={initialContestDayMode}
+              initialProdDeployPaused={prodDeployPaused}
+              initialContestLockdown={lockdownOn}
+              initialProtectionMode={protectionMode}
+              onLockdownChange={setLockdownOn}
+              onProdDeployPausedChange={setProdDeployPaused}
+              onProtectionModeChange={setProtectionMode}
+              onNotify={notify}
+            />
 
             <ScalingLimitsPanel
               slug={contest.slug}

@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
-import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
@@ -787,6 +787,22 @@ export async function readProblemStatementPdf(
     (bytes) => (bytes ? bytes.byteLength : 64),
     (bytes) => bytes !== null,
   );
+}
+
+/**
+ * Returns the byte size of `statement.pdf` via `fs.stat` without allocating or caching
+ * the PDF buffer in RAM (used by Pre-Flight diagnostics).
+ */
+export async function statProblemStatementPdfBytes(
+  contestId: string,
+  problemId: string,
+): Promise<number> {
+  try {
+    const st = await stat(path.join(problemDir(contestId, problemId), "statement.pdf"));
+    return Number.isFinite(st.size) ? st.size : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**

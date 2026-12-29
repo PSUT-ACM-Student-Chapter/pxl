@@ -2,6 +2,8 @@
 
 A permanent engineering & operations reference for the **PXL Native Judging Platform** (`apps/arena`, `apps/worker`, `apps/ide`, `infra/worker/`, `infra/lan/`). It explains **why** each architectural decision was made, **how** the system behaves under failures, and **every command** needed to develop locally and run live hybrid contests.
 
+> **200–300 Team Onsite Contest Playbook:** For the step-by-step contest-day checklist, 4-vCPU / 16 GB RAM VPS tuning, zero-Ubuntu WSL2 & hourly cloud VM worker guides, token minting instructions, Cloudflare WAF allowlist, and `pxl-worker loadtest` staging drills, see [`infra/LARGE_CONTEST_PLAYBOOK.md`](LARGE_CONTEST_PLAYBOOK.md).
+
 ---
 
 ## 1. Why We Built This

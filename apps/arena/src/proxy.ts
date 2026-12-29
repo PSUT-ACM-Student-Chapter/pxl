@@ -1,4 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { isPathSoftPausedInContestDayMode } from "@/lib/contest-day-mode-core";
+import { getContestDayMode } from "@/lib/contest-lockdown";
 import {
   getLanContestSlug,
   isJudgePortalRequest,
@@ -15,7 +17,7 @@ import {
 //
 // style-src keeps 'unsafe-inline' because React `style={…}` attributes can't
 // carry a nonce; inline styles can't run code.
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
   // Slim & Secure LAN Arena Profile (`ARENA_PROFILE=lan-contest`):
@@ -52,6 +54,18 @@ export function proxy(request: NextRequest) {
     return NextResponse.next({ request: { headers: baseHeaders } });
   }
 
+  // Contest Day Mode (#730): rewrite soft-paused heavy community routes (/duels, /minidiv, etc.)
+  // to the zero-DB /contest-day-paused landing page BEFORE Next.js executes their heavy page.tsx
+  // server components, while preserving `x-pathname: pathname` so locked ICPC contestants still
+  // trigger lockout violation logging in layout.tsx.
+  let rewriteToContestDayPaused = false;
+  if (!isLanContestProfile() && !judgePortal && isPathSoftPausedInContestDayMode(pathname)) {
+    const dayMode = await getContestDayMode().catch(() => null);
+    if (dayMode?.enabled && dayMode.pauseNonIcpcRoutes) {
+      rewriteToContestDayPaused = true;
+    }
+  }
+
   const trackExperimentsCookie = !judgePortal && !isLanContestProfile();
   const existingVisitorId = trackExperimentsCookie ? request.cookies.get("pxl_exp_id")?.value?.trim() : undefined;
   const hasValidVisitorId = Boolean(existingVisitorId && /^[a-f0-9-]{16,64}$/i.test(existingVisitorId));
@@ -86,7 +100,11 @@ export function proxy(request: NextRequest) {
   const response =
     judgePortal && pathname === "/"
       ? NextResponse.rewrite(new URL("/portal", request.url), { request: { headers: baseHeaders } })
-      : NextResponse.next({ request: { headers: baseHeaders } });
+      : rewriteToContestDayPaused
+        ? NextResponse.rewrite(new URL("/contest-day-paused", request.url), {
+            request: { headers: baseHeaders },
+          })
+        : NextResponse.next({ request: { headers: baseHeaders } });
   response.headers.set("Content-Security-Policy", csp);
   if (visitorId && !hasValidVisitorId) {
     response.cookies.set("pxl_exp_id", visitorId, {

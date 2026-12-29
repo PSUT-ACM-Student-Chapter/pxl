@@ -181,6 +181,7 @@ type HubProblem = {
   sampleCount: number;
   samples?: HubSample[];
   hasStatementPdf: boolean;
+  statementPdfUrl?: string;
   hasStatementText?: boolean;
   statementVersion?: number;
   solvedCount?: number | null;
@@ -305,7 +306,10 @@ function ProblemActionButtons({
       )}
       {problem.hasStatementPdf && (
         <a
-          href={`/api/icpc/${encodeURIComponent(slug)}/problems/${problem.id}/statement${typeof problem.statementVersion === "number" ? `?v=${problem.statementVersion}` : ""}`}
+          href={
+            problem.statementPdfUrl ||
+            `/api/icpc/${encodeURIComponent(slug)}/problems/${problem.id}/statement${typeof problem.statementVersion === "number" ? `?v=${problem.statementVersion}` : ""}`
+          }
           target="_blank"
           rel="noreferrer"
           onClick={(e) => e.stopPropagation()}
@@ -372,6 +376,7 @@ export function ContestHubClient({
   contestantAlertsEnabled = true,
   pushPublicKey = null,
   isSignedInUser = false,
+  initialProblemsetPdfUrl = null,
   problems: initialProblems,
 }: {
   slug: string;
@@ -390,11 +395,15 @@ export function ContestHubClient({
   contestantAlertsEnabled?: boolean;
   pushPublicKey?: string | null;
   isSignedInUser?: boolean;
+  initialProblemsetPdfUrl?: string | null;
   problems: HubProblem[];
 }) {
   const [myTeamId, setMyTeamId] = useState<string | null>(initialTeamId);
   const [liveStatus, setLiveStatus] = useState(contestStatus);
   const [liveFrozen, setLiveFrozen] = useState(initialFrozen);
+  const [liveProblemsetPdfUrl, setLiveProblemsetPdfUrl] = useState<string | null>(
+    initialProblemsetPdfUrl,
+  );
   const [liveAnnouncements, setLiveAnnouncements] = useState<IcpcAnnouncement[]>(initialAnnouncements);
   const [liveUpsolving, setLiveUpsolving] = useState(initialUpsolving);
   const [liveCodeArchive, setLiveCodeArchive] = useState(initialCodeArchive);
@@ -827,6 +836,7 @@ export function ContestHubClient({
             memoryLimitMb?: number;
             samples?: HubSample[];
             hasStatementPdf?: boolean;
+            statementPdfUrl?: string;
             hasStatementText?: boolean;
             statementVersion?: number;
             solvedCount?: number | null;
@@ -846,6 +856,16 @@ export function ContestHubClient({
 
         if (d.contest?.status) setLiveStatus(d.contest.status);
         if (typeof d.contest?.isFrozen === "boolean") setLiveFrozen(d.contest.isFrozen);
+        const nextBookletUrl = (d.contest as { problemsetPdfUrl?: string | null } | undefined)?.problemsetPdfUrl;
+        if (typeof nextBookletUrl === "string") {
+          setLiveProblemsetPdfUrl(nextBookletUrl);
+        } else if (
+          nextBookletUrl === null ||
+          d.contest?.status === "draft" ||
+          d.contest?.status === "scheduled"
+        ) {
+          setLiveProblemsetPdfUrl(null);
+        }
         if (typeof d.contest?.blockPostAcSubmissions === "boolean") setBlockPostAc(d.contest.blockPostAcSubmissions);
         if (typeof d.contest?.allowScoreboard === "boolean") setLiveAllowScoreboard(d.contest.allowScoreboard);
         if (typeof d.contest?.allowClarifications === "boolean") setLiveAllowClarifications(d.contest.allowClarifications);
@@ -893,6 +913,7 @@ export function ContestHubClient({
                 sampleCount: Array.isArray(p.samples) ? p.samples.length : 0,
                 samples: Array.isArray(p.samples) ? p.samples : [],
                 hasStatementPdf: Boolean(p.hasStatementPdf),
+                ...(typeof p.statementPdfUrl === "string" ? { statementPdfUrl: p.statementPdfUrl } : {}),
                 hasStatementText: Boolean(p.hasStatementText),
                 ...(typeof statementVersion === "number" ? { statementVersion } : {}),
                 ...(typeof solvedCount === "number" ? { solvedCount } : {}),
@@ -908,6 +929,7 @@ export function ContestHubClient({
                   x.sampleCount === nextProblems[i].sampleCount &&
                   (x.samples?.length ?? 0) === (nextProblems[i].samples?.length ?? 0) &&
                   x.hasStatementPdf === nextProblems[i].hasStatementPdf &&
+                  x.statementPdfUrl === nextProblems[i].statementPdfUrl &&
                   x.hasStatementText === nextProblems[i].hasStatementText &&
                   x.statementVersion === nextProblems[i].statementVersion &&
                   x.solvedCount === nextProblems[i].solvedCount &&
@@ -1835,7 +1857,10 @@ export function ContestHubClient({
           )}
           {activeReaderProb.hasStatementPdf && (
             <a
-              href={`/api/icpc/${encodeURIComponent(slug)}/problems/${activeReaderProb.id}/statement`}
+              href={
+                activeReaderProb.statementPdfUrl ||
+                `/api/icpc/${encodeURIComponent(slug)}/problems/${activeReaderProb.id}/statement${typeof activeReaderProb.statementVersion === "number" ? `?v=${activeReaderProb.statementVersion}` : ""}`
+              }
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center border-2 border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line hover:bg-panel"
@@ -1883,7 +1908,10 @@ export function ContestHubClient({
           </p>
           {activeReaderProb.hasStatementPdf && (
             <a
-              href={`/api/icpc/${encodeURIComponent(slug)}/problems/${activeReaderProb.id}/statement`}
+              href={
+                activeReaderProb.statementPdfUrl ||
+                `/api/icpc/${encodeURIComponent(slug)}/problems/${activeReaderProb.id}/statement${typeof activeReaderProb.statementVersion === "number" ? `?v=${activeReaderProb.statementVersion}` : ""}`
+              }
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110"
@@ -2518,6 +2546,18 @@ export function ContestHubClient({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {liveProblemsetPdfUrl && (
+                    <a
+                      href={liveProblemsetPdfUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Download all problem statements merged into a single PDF"
+                      className="inline-flex items-center gap-1 border-2 border-line/70 bg-surface px-2.5 py-1 font-mono text-[11px] font-bold uppercase text-title hover:border-line hover:bg-panel focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-2"
+                    >
+                      <span aria-hidden="true">📄</span>
+                      <span>Problemset PDF ↗</span>
+                    </a>
+                  )}
                   {problems.length >= 8 && (
                     <input
                       type="search"

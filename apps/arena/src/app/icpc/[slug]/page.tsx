@@ -30,6 +30,12 @@ import {
   supportsSoloSelfRegister,
 } from "@/lib/icpc-registration";
 import { resolveProblemJudgingMode } from "@/lib/icpc-rules";
+import { computeProblemsetBookletVersion } from "@/lib/icpc-problemset-booklet";
+import {
+  buildSignedProblemsetPdfPath,
+  buildSignedStatementPdfPath,
+  mintStatementPdfToken,
+} from "@/lib/icpc-statement-token";
 import { checkFeature } from "@/lib/policy";
 import { vapidPublicKey } from "@/lib/web-push";
 import { ContestRegisterCard } from "./_components/ContestRegisterCard";
@@ -395,8 +401,30 @@ export default async function IcpcContestHubPage({
           contestantAlertsEnabled={rolePolicy.notifications.contest_announcements.includes("contestant")}
           pushPublicKey={vapidPublicKey()}
           isSignedInUser={Boolean(user)}
+          initialProblemsetPdfUrl={
+            contestStarted && problems.length > 0
+              ? (() => {
+                  const tok = mintStatementPdfToken({
+                    contestId: contest.id,
+                    target: "booklet",
+                    version: computeProblemsetBookletVersion(problems, contest),
+                    nowSec: Math.floor(effective.nowMs / 1000),
+                  });
+                  return tok ? buildSignedProblemsetPdfPath(contest.slug, tok) : null;
+                })()
+              : null
+          }
           problems={problems.map((p, idx) => {
             const stats = canSeeSolveCounts && solveStatsByProblemId ? solveStatsByProblemId[p.id] : null;
+            const pdfTok =
+              contestStarted && p.statementPath
+                ? mintStatementPdfToken({
+                    contestId: contest.id,
+                    target: p.id,
+                    version: String(p.statementVersion),
+                    nowSec: Math.floor(effective.nowMs / 1000),
+                  })
+                : null;
             return {
               id: p.id,
               letter: p.letter,
@@ -409,6 +437,9 @@ export default async function IcpcContestHubPage({
               sampleCount: p.samples.length,
               samples: p.samples,
               hasStatementPdf: Boolean(p.statementPath),
+              ...(pdfTok
+                ? { statementPdfUrl: buildSignedStatementPdfPath(contest.slug, p.id, pdfTok) }
+                : {}),
               hasStatementText: Boolean(statementAvail[idx]),
               statementVersion: p.statementVersion,
               ...(stats

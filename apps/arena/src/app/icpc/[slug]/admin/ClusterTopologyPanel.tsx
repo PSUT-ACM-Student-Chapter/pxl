@@ -63,6 +63,7 @@ export function ClusterTopologyPanel({
   serverNowMs,
   canManageGlobal,
   initialProtectionMode,
+  onProtectionModeChange,
   onNotify,
 }: {
   slug: string;
@@ -71,6 +72,7 @@ export function ClusterTopologyPanel({
   serverNowMs: number;
   canManageGlobal: boolean;
   initialProtectionMode: boolean;
+  onProtectionModeChange?: (next: boolean) => void;
   onNotify?: (res: { ok: boolean; message?: string; error?: string }) => void;
 }) {
   const router = useRouter();
@@ -135,6 +137,7 @@ export function ClusterTopologyPanel({
         report(res);
         if (res.ok) {
           setProtectionMode(next);
+          onProtectionModeChange?.(next);
           router.refresh();
         }
       } catch {
