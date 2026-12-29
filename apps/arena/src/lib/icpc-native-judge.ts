@@ -1761,7 +1761,7 @@ export async function createNativeClarification(params: {
     if (params.parentId && params.authorRole === "judge") {
       await tx
         .update(icpcClarifications)
-        .set({ answered: true })
+        .set({ answered: true, archivedAt: null })
         .where(and(eq(icpcClarifications.id, params.parentId), eq(icpcClarifications.contestId, params.contestId)));
     }
 

@@ -126,6 +126,70 @@ describe("analyzeProblemHealth", () => {
     assert.ok(rows[1].anomaly?.includes("0 ACs"));
     assert.ok(rows[2].anomaly?.includes("TLE spike"));
   });
+
+  it("buildProblemHealthFromAggregates produces identical output to analyzeProblemHealth", async () => {
+    const { buildProblemHealthFromAggregates } = await import("./icpc-ops-alerts");
+    const problems = [
+      { letter: "A", title: "Easy" },
+      { letter: "B", title: "Broken" },
+      { letter: "C", title: "Tight TL" },
+      { letter: "D", title: "Untouched" },
+    ];
+    const subs = [
+      { problemLetter: "A", teamKey: "t1", verdict: "AC" },
+      { problemLetter: "A", teamKey: "t1", verdict: "WA" },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        problemLetter: "B",
+        teamKey: `t${i}`,
+        verdict: "WA",
+      })),
+      ...Array.from({ length: 10 }, (_, i) => ({
+        problemLetter: "C",
+        teamKey: `t${i}`,
+        verdict: "TLE",
+      })),
+    ];
+    const fromRaw = analyzeProblemHealth(problems, subs);
+    const fromSqlAgg = buildProblemHealthFromAggregates(problems, [
+      {
+        problemLetter: "A",
+        totalSubmissions: 2,
+        acCount: 1,
+        pendingCount: 0,
+        ceCount: 0,
+        rteCount: 0,
+        tleCount: 0,
+        waCount: 1,
+        uniqueTeamsAttempted: 1,
+        uniqueTeamsSolved: 1,
+      },
+      {
+        problemLetter: "B",
+        totalSubmissions: 16,
+        acCount: 0,
+        pendingCount: 0,
+        ceCount: 0,
+        rteCount: 0,
+        tleCount: 0,
+        waCount: 16,
+        uniqueTeamsAttempted: 16,
+        uniqueTeamsSolved: 0,
+      },
+      {
+        problemLetter: "C",
+        totalSubmissions: 10,
+        acCount: 0,
+        pendingCount: 0,
+        ceCount: 0,
+        rteCount: 0,
+        tleCount: 10,
+        waCount: 0,
+        uniqueTeamsAttempted: 10,
+        uniqueTeamsSolved: 0,
+      },
+    ]);
+    assert.deepEqual(fromSqlAgg, fromRaw);
+  });
 });
 
 describe("formatWaitingAge", () => {

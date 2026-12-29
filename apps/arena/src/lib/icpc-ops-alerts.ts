@@ -216,6 +216,88 @@ export type ProblemHealthRow = {
   anomaly: string | null;
 };
 
+export type ProblemHealthAggregateInput = {
+  problemLetter: string;
+  totalSubmissions: number;
+  acCount: number;
+  pendingCount: number;
+  ceCount: number;
+  rteCount: number;
+  tleCount: number;
+  waCount: number;
+  uniqueTeamsAttempted: number;
+  uniqueTeamsSolved: number;
+};
+
+function buildProblemHealthRow(
+  problem: { letter: string; title: string },
+  counts: {
+    total: number;
+    ac: number;
+    pending: number;
+    ce: number;
+    rte: number;
+    tle: number;
+    wa: number;
+    uniqueTeamsAttempted: number;
+    uniqueTeamsSolved: number;
+  },
+): ProblemHealthRow {
+  const acRatePct = counts.total > 0 ? Math.round((counts.ac / counts.total) * 100) : 0;
+
+  let anomaly: string | null = null;
+  if (counts.pending >= 5) {
+    anomaly = `${counts.pending} pending/stuck`;
+  } else if (counts.total >= 10 && counts.ac === 0 && counts.tle / counts.total >= 0.6) {
+    anomaly = `Heavy TLE spike (${counts.tle}/${counts.total}) — check time limit`;
+  } else if (counts.total >= 15 && counts.ac === 0) {
+    anomaly = `0 ACs after ${counts.total} attempts — check testdata/statement`;
+  } else if (counts.total >= 8 && (counts.ce + counts.rte) / counts.total >= 0.5) {
+    anomaly = `High CE/RTE rate (${counts.ce + counts.rte}/${counts.total})`;
+  }
+
+  return {
+    letter: problem.letter,
+    title: problem.title,
+    totalSubmissions: counts.total,
+    acCount: counts.ac,
+    pendingCount: counts.pending,
+    ceCount: counts.ce,
+    rteCount: counts.rte,
+    tleCount: counts.tle,
+    waCount: counts.wa,
+    uniqueTeamsAttempted: counts.uniqueTeamsAttempted,
+    uniqueTeamsSolved: counts.uniqueTeamsSolved,
+    acRatePct,
+    anomaly,
+  };
+}
+
+/**
+ * Build ProblemHealthRow[] directly from SQL `GROUP BY problem_id` aggregate rows
+ * (avoids loading 10,000+ raw submission rows into Node RAM).
+ */
+export function buildProblemHealthFromAggregates(
+  problems: readonly { letter: string; title: string }[],
+  aggregates: readonly ProblemHealthAggregateInput[],
+): ProblemHealthRow[] {
+  const byLetter = new Map(aggregates.map((a) => [a.problemLetter, a]));
+  return problems.map((p) => {
+    const agg = byLetter.get(p.letter);
+    return buildProblemHealthRow(p, {
+      total: agg?.totalSubmissions ?? 0,
+      ac: agg?.acCount ?? 0,
+      pending: agg?.pendingCount ?? 0,
+      ce: agg?.ceCount ?? 0,
+      rte: agg?.rteCount ?? 0,
+      tle: agg?.tleCount ?? 0,
+      wa: agg?.waCount ?? 0,
+      uniqueTeamsAttempted: agg?.uniqueTeamsAttempted ?? 0,
+      uniqueTeamsSolved: agg?.uniqueTeamsSolved ?? 0,
+    });
+  });
+}
+
 /**
  * Summarize per-problem submission health and flag contest-day anomalies
  * (e.g., 0 ACs after many attempts, high CE/RTE rate, heavy TLE spike, or stuck pending runs).
@@ -277,34 +359,17 @@ export function analyzeProblemHealth(
 
   return problems.map((p) => {
     const b = byLetter.get(p.letter)!;
-    const acRatePct = b.total > 0 ? Math.round((b.ac / b.total) * 100) : 0;
-
-    let anomaly: string | null = null;
-    if (b.pending >= 5) {
-      anomaly = `${b.pending} pending/stuck`;
-    } else if (b.total >= 10 && b.ac === 0 && b.tle / b.total >= 0.6) {
-      anomaly = `Heavy TLE spike (${b.tle}/${b.total}) — check time limit`;
-    } else if (b.total >= 15 && b.ac === 0) {
-      anomaly = `0 ACs after ${b.total} attempts — check testdata/statement`;
-    } else if (b.total >= 8 && (b.ce + b.rte) / b.total >= 0.5) {
-      anomaly = `High CE/RTE rate (${b.ce + b.rte}/${b.total})`;
-    }
-
-    return {
-      letter: p.letter,
-      title: p.title,
-      totalSubmissions: b.total,
-      acCount: b.ac,
-      pendingCount: b.pending,
-      ceCount: b.ce,
-      rteCount: b.rte,
-      tleCount: b.tle,
-      waCount: b.wa,
+    return buildProblemHealthRow(p, {
+      total: b.total,
+      ac: b.ac,
+      pending: b.pending,
+      ce: b.ce,
+      rte: b.rte,
+      tle: b.tle,
+      wa: b.wa,
       uniqueTeamsAttempted: b.attemptedTeams.size,
       uniqueTeamsSolved: b.solvedTeams.size,
-      acRatePct,
-      anomaly,
-    };
+    });
   });
 }
 

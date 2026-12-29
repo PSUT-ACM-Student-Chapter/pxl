@@ -72,8 +72,97 @@ import {
 } from "@/lib/icpc-submissions";
 import { syncIcpcContestRestrictions } from "@/lib/ide-contest";
 import { normalizeIdeRestrictions, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
+import { clarAutoArchiveKvKey, parseClarAutoArchiveMinutes, type ClarAutoArchiveMinutes } from "@/lib/icpc-clarifications";
+import { setKv } from "@/lib/kv";
 
 export type JudgeActionResult = { ok: true; message?: string } | { ok: false; error: string };
+
+export async function archiveClarificationAction(
+  slug: string,
+  clarificationId: string,
+  archived: boolean,
+): Promise<JudgeActionResult> {
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
+  if (!isNativeBackedContest(contest.judgeBackend)) {
+    return { ok: false, error: "Archiving clarifications requires Native Judging mode." };
+  }
+  const cleanId = clarificationId.trim();
+  if (!cleanId || cleanId.length > 64) return { ok: false, error: "Invalid clarification ID." };
+
+  const [existing] = await db
+    .select({
+      id: icpcClarifications.id,
+      authorRole: icpcClarifications.authorRole,
+      answered: icpcClarifications.answered,
+      isBroadcast: icpcClarifications.isBroadcast,
+    })
+    .from(icpcClarifications)
+    .where(and(eq(icpcClarifications.contestId, contest.id), eq(icpcClarifications.id, cleanId)))
+    .limit(1);
+
+  if (!existing) return { ok: false, error: "Clarification not found." };
+  if (archived && (existing.authorRole !== "team" || existing.isBroadcast)) {
+    return { ok: false, error: "Broadcast announcements stay pinned and cannot be archived." };
+  }
+  if (archived && !existing.answered) {
+    return { ok: false, error: "Answer the question before archiving it." };
+  }
+
+  if (archived) {
+    const [broadcastChild] = await db
+      .select({ id: icpcClarifications.id })
+      .from(icpcClarifications)
+      .where(
+        and(
+          eq(icpcClarifications.contestId, contest.id),
+          eq(icpcClarifications.parentId, cleanId),
+          eq(icpcClarifications.isBroadcast, true),
+        ),
+      )
+      .limit(1);
+    if (broadcastChild) {
+      return { ok: false, error: "Threads with a broadcast reply stay pinned and cannot be archived." };
+    }
+  }
+
+  await db
+    .update(icpcClarifications)
+    .set({ archivedAt: archived ? new Date() : null })
+    .where(and(eq(icpcClarifications.contestId, contest.id), eq(icpcClarifications.id, cleanId)));
+
+  invalidateJudgeConsoleCache(contest.id);
+  publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
+  revalidatePath(`/icpc/${slug}/judge`);
+  return { ok: true, message: archived ? "Thread archived." : "Thread restored to Answered." };
+}
+
+export async function updateClarAutoArchiveAction(
+  slug: string,
+  minutes: number,
+): Promise<JudgeActionResult & { minutes?: ClarAutoArchiveMinutes }> {
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  const actor = await resolveIcpcJudgeActor(contest.id);
+  if (!actor) return { ok: false, error: "You need icpc.judge permission." };
+
+  const normalized = parseClarAutoArchiveMinutes(String(minutes));
+  await setKv(clarAutoArchiveKvKey(contest.id), String(normalized));
+
+  invalidateJudgeConsoleCache(contest.id);
+  publishIcpcJudgeEvent({ type: "clarification", contestId: contest.id });
+  revalidatePath(`/icpc/${slug}/judge`);
+  return {
+    ok: true,
+    minutes: normalized,
+    message:
+      normalized > 0
+        ? `Auto-archiving answered private threads after ${normalized} min.`
+        : "Auto-archive turned off.",
+  };
+}
 
 export async function claimClarificationAction(
   slug: string,
