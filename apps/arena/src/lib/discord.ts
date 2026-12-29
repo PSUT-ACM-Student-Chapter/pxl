@@ -13,6 +13,7 @@ import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
 import { notHidden } from "./filters";
 import { md } from "./discord-md";
+import { buildArenaRatingPublishMessage, type ArenaRatingPublishNotice } from "./arena-rating-rules";
 
 export { md };
 
@@ -1239,6 +1240,41 @@ export async function postRatedRound(r: RoundResult) {
   await postToDiscord("contests", { content, embeds: [embed] }, "ratings");
 }
 
+/**
+ * Post PXL Arena Rating changes to #arena-announcements when a Solo ICPC contest
+ * or Tournament is published. Guarded atomically in `kv` (`claim`) so recalculating
+ * the same event never duplicates the Discord post.
+ */
+export async function postArenaRatingPublished(
+  input: Omit<ArenaRatingPublishNotice, "url"> & { path?: string },
+): Promise<boolean> {
+  if (!discordConfigured()) return false;
+  const config = await getDiscordConfig();
+  if (!config.events.ratings) return false;
+  if (!config.announceChannelId) return false;
+
+  const safePath =
+    input.path && input.path.startsWith("/") && !input.path.startsWith("//") && !input.path.includes("\\")
+      ? input.path
+      : "/ratings";
+  const url = `${SITE}${safePath}`;
+  const msg = buildArenaRatingPublishMessage({ ...input, url });
+  if (!msg) return false;
+
+  const key = `arena-rating:${input.sourceType}:${input.sourceId}`;
+  if (!(await claim(key))) return false;
+  try {
+    const ok = await postToDiscord("announce", msg, "ratings");
+    if (!ok) {
+      await db.delete(kv).where(eq(kv.key, `discord:done:${key}`)).catch(() => {});
+    }
+    return ok;
+  } catch (err) {
+    await db.delete(kv).where(eq(kv.key, `discord:done:${key}`)).catch(() => {});
+    throw err;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Tournaments (registration open, bracket locked, rounds live, champion)
 // ---------------------------------------------------------------------------
@@ -1252,6 +1288,7 @@ export async function notifyTournamentOpen(t: {
   minRating: number | null;
   regClosesAt: Date | null;
   startsAt: Date | null;
+  seedBy?: "cf" | "arena";
 }) {
   const config = await getDiscordConfig();
   if (!config.events.tournaments) return;
@@ -1278,7 +1315,12 @@ export async function notifyTournamentOpen(t: {
           url: `${SITE}/tournaments/${t.id}`,
           color: COLOR.acm,
           description: lines.join("\n"),
-          footer: { text: "Auto-seeded by Codeforces rating · register on the Arena." },
+          footer: {
+            text:
+              t.seedBy === "arena"
+                ? "Auto-seeded by Arena rating (CF fallback) · register on the Arena."
+                : "Auto-seeded by Codeforces rating · register on the Arena.",
+          },
         },
       ],
     },

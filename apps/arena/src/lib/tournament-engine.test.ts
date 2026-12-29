@@ -8,6 +8,7 @@ import {
   computeSwissStandings,
   knockoutSeedOrder,
   normalizeCohortTags,
+  normalizeSeedBy,
   normalizeTierConfig,
   pairSwissRound,
   parseSeatList,
@@ -15,8 +16,10 @@ import {
   pickDifficultyForMatch,
   pickDifficultyForMatchV2,
   randomizeOnsiteSeats,
+  resolveEffectiveSeedRating,
   resolveMatchViewerAccess,
   resolveStudentTier,
+  resolveTeamSeedRatings,
   resolveTeamTier,
   roundLabel,
   seedParticipants,
@@ -387,4 +390,80 @@ test("resolveMatchViewerAccess and canSeeMatchCompileOutput enforce frozen roste
   assert.equal(conflictAccess.side, null);
   assert.equal(canSeeMatchCompileOutput({ viewerId: "mateA", isManager: false, submissionUserId: "capA", access: conflictAccess }), false);
   assert.equal(canSeeMatchCompileOutput({ viewerId: "mateA", isManager: true, submissionUserId: "capA", access: conflictAccess }), true);
+});
+
+test("seedPlayers & seedParticipants: Arena Rating seeding with CF fallback and deterministic tie-breaking", () => {
+  assert.equal(normalizeSeedBy("arena"), "arena");
+  assert.equal(normalizeSeedBy("cf"), "cf");
+  assert.equal(normalizeSeedBy("unknown"), "cf");
+
+  assert.equal(resolveEffectiveSeedRating({ rating: 1700, arenaRating: 1550 }, "arena"), 1550);
+  assert.equal(resolveEffectiveSeedRating({ rating: 1700, arenaRating: null }, "arena"), 1700);
+  assert.equal(resolveEffectiveSeedRating({ rating: 1700, arenaRating: 1550 }, "cf"), 1700);
+  assert.equal(resolveEffectiveSeedRating({ rating: null, arenaRating: null }, "arena"), 0);
+
+  const sameTime = new Date("2026-12-01T10:00:00Z");
+  const earlier = new Date("2026-12-01T09:00:00Z");
+  const candidates = [
+    // Arena-unrated, CF 1500 (falls back to CF 1500)
+    { userId: "u-cf-fallback", rating: 1500, arenaRating: null, registeredAt: earlier },
+    // Arena-rated 1500 (beats CF-fallback 1500 on exact rating tie)
+    { userId: "u-arena-1500", rating: 1200, arenaRating: 1500, registeredAt: sameTime },
+    // Arena-rated 1750 (top seed in Arena mode even though CF is lower than u-cf-high)
+    { userId: "u-arena-top", rating: 1400, arenaRating: 1750, registeredAt: sameTime },
+    // Arena-unrated, CF 1650 (falls back to CF 1650 -> seed #2)
+    { userId: "u-cf-high", rating: 1650, arenaRating: null, registeredAt: sameTime },
+    // Exact tie on Arena rating & timestamp -> deterministic userId ASCII tie-break
+    { userId: "u-tie-b", rating: 1100, arenaRating: 1300, registeredAt: sameTime },
+    { userId: "u-tie-a", rating: 1100, arenaRating: 1300, registeredAt: sameTime },
+  ];
+
+  const arenaSeeded = seedParticipants(candidates, "seeded", "draw-1", "arena");
+  assert.deepEqual(
+    arenaSeeded.map((s) => [s.userId, s.seed, s.effectiveRating]),
+    [
+      ["u-arena-top", 1, 1750],
+      ["u-cf-high", 2, 1650],
+      ["u-arena-1500", 3, 1500],
+      ["u-cf-fallback", 4, 1500],
+      ["u-tie-a", 5, 1300],
+      ["u-tie-b", 6, 1300],
+    ],
+  );
+
+  // CF mode ignores arenaRating and uses CF rating with deterministic tie-breaking
+  const cfSeeded = seedPlayers(candidates, "cf");
+  assert.equal(cfSeeded[0].userId, "u-cf-high");
+  assert.equal(cfSeeded[0].effectiveRating, 1650);
+  assert.equal(cfSeeded[1].userId, "u-cf-fallback");
+  assert.equal(cfSeeded[1].effectiveRating, 1500);
+
+  // Team roster where max comes from CF fallback (1900) over a lower Arena-rated teammate (1100)
+  // must NOT get arenaRating=1900 (no unearned Arena tie-break advantage)
+  const mixedTeam = resolveTeamSeedRatings([
+    { rating: 1000, arenaRating: 1100 },
+    { rating: 1900, arenaRating: null },
+  ]);
+  assert.deepEqual(mixedTeam, { rating: 1900, arenaRating: null });
+
+  // Team roster where highest effective rating comes from Arena preserves arenaRating
+  const arenaLedTeam = resolveTeamSeedRatings([
+    { rating: 1500, arenaRating: 1900 },
+    { rating: 1700, arenaRating: null },
+  ]);
+  assert.deepEqual(arenaLedTeam, { rating: 1700, arenaRating: 1900 });
+
+  // random & pot_balanced modes preserve Arena rating (with CF fallback) in effectiveRating
+  const randomArena = seedParticipants(candidates, "random", "draw-2", "arena");
+  const potArena = seedParticipants(
+    candidates.map((c, i) => ({ ...c, tier: i < 2 ? "hard" : i < 4 ? "medium" : "easy" })),
+    "pot_balanced",
+    "draw-2",
+    "arena",
+  );
+  for (const res of [randomArena, potArena]) {
+    const byId = new Map(res.map((r) => [r.userId, r.effectiveRating]));
+    assert.equal(byId.get("u-arena-top"), 1750);
+    assert.equal(byId.get("u-cf-high"), 1650);
+  }
 });

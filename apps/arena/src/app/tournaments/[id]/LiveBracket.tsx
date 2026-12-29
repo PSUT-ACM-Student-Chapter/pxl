@@ -505,7 +505,7 @@ export function LiveBracket({
                       ? `> SHUFFLING ${view.tournament.participantMode === "team" ? "TEAMS" : "PLAYERS"} & DRAWING RANDOM BRACKET…`
                       : view.tournament.seedingMode === "pot_balanced"
                         ? `> SHUFFLING TIERED POTS & BALANCING BRACKET…`
-                        : `> SHUFFLING ${view.tournament.participantMode === "team" ? "TEAMS" : "PLAYERS"} & SEEDING BY RATING…`
+                        : `> SHUFFLING ${view.tournament.participantMode === "team" ? "TEAMS" : "PLAYERS"} & SEEDING BY ${view.tournament.seedBy === "arena" ? "ARENA" : "CF"} RATING…`
                     : view.players.length === 0
                       ? `> waiting for ${view.tournament.participantMode === "team" ? "teams" : "players"} to hop into the lobby…`
                       : view.tournament.participantMode === "team"

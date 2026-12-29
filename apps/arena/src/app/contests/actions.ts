@@ -19,6 +19,7 @@ import { currentPolicy, guardFeatureWrite } from "@/lib/policy";
 import { canCreateTournament, createTournament } from "@/lib/tournaments";
 import {
   normalizeParticipantMode,
+  normalizeSeedBy,
   normalizeSeedingMode,
   type TournamentFormat,
 } from "@/lib/tournament-engine";
@@ -112,6 +113,7 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
     const format: TournamentFormat = form.get("format") === "swiss" ? "swiss" : "knockout";
     const participantMode = normalizeParticipantMode(form.get("participantMode"));
     const seedingMode = normalizeSeedingMode(form.get("seedingMode"));
+    const seedBy = normalizeSeedBy(form.get("seedBy"));
     const wantsIde = form.get("ideContestMode") === "on";
     const canProctor = wantsIde ? await canManageIdeContest(user) : false;
     const ideContestMode = wantsIde && canProctor;
@@ -140,6 +142,7 @@ export async function createUnifiedContestAction(form: FormData): Promise<Unifie
       problemSource,
       participantMode,
       seedingMode,
+      seedBy,
     });
     if (!res.ok) return { ok: false, error: res.error };
     if (isStaff) {

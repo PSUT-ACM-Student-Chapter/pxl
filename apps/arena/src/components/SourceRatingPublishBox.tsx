@@ -41,7 +41,9 @@ export function SourceRatingPublishBox({
         rankLadder={rankLadder}
         provisionalCount={provisionalCount}
         onPreview={() => previewSourceRatingAction(sourceType, sourceId)}
-        onPublish={() => publishSourceRatingAction(sourceType, sourceId, revalidateHref)}
+        onPublish={(announceDiscord) =>
+          publishSourceRatingAction(sourceType, sourceId, revalidateHref, announceDiscord)
+        }
         onVoid={() => voidSourceRatingAction(sourceType, sourceId, revalidateHref)}
       />
     </Window>

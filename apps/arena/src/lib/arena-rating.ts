@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, notInArray, sql } from "drizzle-orm";
+import { after } from "next/server";
 import {
   normalizeRatingConfig,
   replayDualTracks,
@@ -38,7 +39,9 @@ import {
   type SoloScoreboardCandidate,
   type TournamentMatchCandidate,
 } from "./arena-rating-rules";
+import { bustBadgeContext, syncArenaRatingBadges } from "./badges";
 import { bustTag, cached } from "./cache";
+import { postArenaRatingPublished } from "./discord";
 import { notHidden } from "./filters";
 import { computeCachedContestScoreboard, getEffectiveContestState } from "./icpc-control-plane";
 import { getKv, setKv, tryLock, unlock } from "./kv";
@@ -728,9 +731,19 @@ export async function publishSourceRatingEvent(
   actor: AdminActor,
   sourceType: "icpc" | "tournament",
   sourceId: string,
-): Promise<Result<{ eventId: string; ratedCount: number; totalEvents: number }>> {
+  opts?: { announceDiscord?: boolean; path?: string },
+): Promise<Result<{ eventId: string; ratedCount: number; totalEvents: number; announced: boolean }>> {
   const locked = await tryLock(REPLAY_LOCK_NAME, 60_000);
   if (!locked) return { ok: false, error: "Another rating recalculation is running. Please try again in a few seconds." };
+
+  let published: {
+    eventId: string;
+    ratedCount: number;
+    totalEvents: number;
+    title: string;
+    contestClass: ContestClassId | null;
+    rankLadder: ArenaRatingConfig["rankLadder"];
+  };
 
   try {
     const config = await loadFreshArenaRatingConfig();
@@ -791,9 +804,89 @@ export async function publishSourceRatingEvent(
     await logAdmin(actor, "arena_rating.publish", `${sourceType}:${sourceId}`, `${bundle.title} (${result.ratedCount} rated)`);
     bustTag("arena-ratings");
     bustTag("boards");
-    return { ok: true, ...result };
+    bustBadgeContext();
+
+    published = {
+      ...result,
+      title: bundle.title,
+      contestClass: bundle.contestClass,
+      rankLadder: config.rankLadder,
+    };
   } finally {
     await unlock(REPLAY_LOCK_NAME);
+  }
+
+  // Run external Discord I/O & targeted badge sync OUTSIDE the global replay lock.
+  const changeRows = await db
+    .select({
+      userId: arenaRatingChanges.userId,
+      rank: arenaRatingChanges.rank,
+      oldRating: arenaRatingChanges.oldRating,
+      newRating: arenaRatingChanges.newRating,
+      delta: arenaRatingChanges.delta,
+      cfHandle: users.cfHandle,
+      name: users.name,
+      discordId: users.discordId,
+      hidden: users.hidden,
+      banned: users.banned,
+      testExpiresAt: users.testExpiresAt,
+    })
+    .from(arenaRatingChanges)
+    .innerJoin(users, eq(users.id, arenaRatingChanges.userId))
+    .where(and(eq(arenaRatingChanges.eventId, published.eventId), eq(arenaRatingChanges.track, "all_time")));
+
+  const publicChangeRows = changeRows.filter(
+    (r): r is typeof r & { userId: string } =>
+      Boolean(r.userId) && !r.hidden && !r.banned && r.testExpiresAt == null,
+  );
+
+  let announced = false;
+  if (opts?.announceDiscord !== false && publicChangeRows.length > 0) {
+    announced = await postArenaRatingPublished({
+      sourceType,
+      sourceId,
+      title: published.title,
+      contestClass: published.contestClass,
+      path: opts?.path ?? (sourceType === "tournament" ? `/tournaments/${sourceId}` : "/ratings"),
+      rankLadder: published.rankLadder,
+      rows: publicChangeRows.map((r) => ({
+        userId: r.userId,
+        handle: r.cfHandle || r.name || "member",
+        discordId: r.discordId,
+        rank: r.rank,
+        oldRating: r.oldRating,
+        newRating: r.newRating,
+        delta: r.delta,
+      })),
+    }).catch((err) => {
+      console.error("[arena-rating] discord announce failed", err);
+      return false;
+    });
+  }
+
+  const ratedUserIds = [...new Set(changeRows.map((r) => r.userId).filter((id): id is string => Boolean(id)))];
+  if (ratedUserIds.length > 0) {
+    await runInBackground(async () => {
+      await syncArenaRatingBadges(ratedUserIds, { includeSemesterPodium: true }).catch((err) => {
+        console.error("[arena-rating] badge sync failed", err);
+      });
+    });
+  }
+
+  return {
+    ok: true,
+    eventId: published.eventId,
+    ratedCount: published.ratedCount,
+    totalEvents: published.totalEvents,
+    announced,
+  };
+}
+
+async function runInBackground(fn: () => Promise<void>) {
+  try {
+    after(fn);
+  } catch {
+    await fn();
   }
 }
 
@@ -830,6 +923,7 @@ export async function voidSourceRatingEvent(
     await logAdmin(actor, "arena_rating.void", `${sourceType}:${sourceId}`, out.title);
     bustTag("arena-ratings");
     bustTag("boards");
+    bustBadgeContext();
     return { ok: true, totalEvents: out.totalEvents };
   } finally {
     await unlock(REPLAY_LOCK_NAME);
@@ -893,9 +987,10 @@ export async function recomputeAllRatingsWithCurrentConfig(
   const locked = await tryLock(REPLAY_LOCK_NAME, 90_000);
   if (!locked) return { ok: false, error: "Another rating recalculation is running. Please try again in a few seconds." };
 
+  let res: { eventCount: number; ratedUsers: number };
   try {
     const config = await loadFreshArenaRatingConfig();
-    const res = await db.transaction(async (tx) => persistSoloReplayTx(tx, { overrideConfig: config }));
+    res = await db.transaction(async (tx) => persistSoloReplayTx(tx, { overrideConfig: config }));
     await logAdmin(
       actor,
       "arena_rating.recompute_all",
@@ -904,10 +999,30 @@ export async function recomputeAllRatingsWithCurrentConfig(
     );
     bustTag("arena-ratings");
     bustTag("boards");
-    return { ok: true, ...res };
+    bustBadgeContext();
   } finally {
     await unlock(REPLAY_LOCK_NAME);
   }
+
+  if (res.ratedUsers > 0) {
+    await runInBackground(async () => {
+      const rows = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(isNotNull(users.arenaRating));
+      const ids = rows.map((r) => r.id);
+      if (ids.length > 0) {
+        await syncArenaRatingBadges(ids, {
+          includeSemesterPodium: true,
+          lockKey: "arena:sync-rating-badges",
+        }).catch((err) => {
+          console.error("[arena-rating] recompute badge sync failed", err);
+        });
+      }
+    });
+  }
+
+  return { ok: true, ...res };
 }
 
 // ---------------------------------------------------------------------------

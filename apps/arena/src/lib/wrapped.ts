@@ -1,6 +1,8 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import {
+  arenaRatingChanges,
+  arenaRatingEvents,
   coachAssignments,
   coachings,
   coachSessions,
@@ -25,6 +27,8 @@ import {
   wrappedEditions,
   wrappedSnapshots,
 } from "@/db";
+import { getArenaRatingConfig } from "./arena-rating";
+import { summarizeArenaRatingYear } from "./arena-rating-rules";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
@@ -352,6 +356,8 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     coachAsTrainee,
     coachAsCoach,
     badgesCount,
+    arenaRatingRows,
+    arenaRatingConfig,
   ] = await Promise.all([
     db.select({ duelRating: users.duelRating }).from(users).where(eq(users.id, userId)).limit(1),
     db.select().from(quests).where(and(eq(quests.userId, userId), gte(quests.createdAt, start), lt(quests.createdAt, end))),
@@ -407,6 +413,30 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
       .select({ c: sql<number>`count(*)::int` })
       .from(userBadges)
       .where(and(eq(userBadges.userId, userId), gte(userBadges.earnedAt, start), lt(userBadges.earnedAt, end))),
+    db
+      .select({
+        eventId: arenaRatingEvents.id,
+        occurredAt: arenaRatingEvents.occurredAt,
+        contestClass: arenaRatingEvents.contestClass,
+        rank: arenaRatingChanges.rank,
+        oldRating: arenaRatingChanges.oldRating,
+        newRating: arenaRatingChanges.newRating,
+        delta: arenaRatingChanges.delta,
+        performance: arenaRatingChanges.performance,
+      })
+      .from(arenaRatingChanges)
+      .innerJoin(arenaRatingEvents, eq(arenaRatingEvents.id, arenaRatingChanges.eventId))
+      .where(
+        and(
+          eq(arenaRatingChanges.userId, userId),
+          eq(arenaRatingChanges.track, "all_time"),
+          eq(arenaRatingEvents.status, "finalized"),
+          gte(arenaRatingEvents.occurredAt, start),
+          lt(arenaRatingEvents.occurredAt, end),
+        ),
+      )
+      .orderBy(asc(arenaRatingEvents.occurredAt), asc(arenaRatingEvents.id)),
+    getArenaRatingConfig(),
   ]);
 
   // Quests
@@ -531,6 +561,8 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     }
   }
 
+  const arenaRating = summarizeArenaRatingYear(arenaRatingRows, arenaRatingConfig.rankLadder);
+
   const isArenaActive =
     questsSolved > 0 ||
     dailyRows.length > 0 ||
@@ -540,7 +572,8 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     (lecturesDoneCount[0]?.c ?? 0) > 0 ||
     (lecturesTaughtCount[0]?.c ?? 0) > 0 ||
     coachStudyMin > 0 ||
-    traineeIds.length > 0;
+    traineeIds.length > 0 ||
+    (arenaRating?.eventsPlayed ?? 0) > 0;
 
   return {
     isArenaActive,
@@ -583,6 +616,7 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     shopItemsBought: 0,
     shopGpSpent: 0,
     soloRate: null,
+    arenaRating,
   };
 }
 

@@ -2,13 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_ARENA_RATING_CONFIG } from "@pxl/rating";
 import {
+  buildArenaRatingPublishMessage,
+  computeSemesterPodiumCounts,
+  extractArenaRatingHighlights,
   extractSoloIcpcStandings,
   extractTournamentMatches,
   formatRatingDelta,
   parseStoredRatingConfig,
+  summarizeArenaRatingYear,
   type SoloScoreboardCandidate,
   type TournamentMatchCandidate,
 } from "./arena-rating-rules";
+import { ARENA_RANK_MILESTONES, FAMILY_BY_ID } from "./badge-catalog";
 
 describe("Arena rating rules & extractors", () => {
   it("extracts Solo ICPC standings, skips 0-submission no-shows, and flags unlinked/multi-member seats", () => {
@@ -114,5 +119,177 @@ describe("Arena rating rules & extractors", () => {
     assert.equal(formatRatingDelta(42, 1200), "+42");
     assert.equal(formatRatingDelta(-18, 1200), "−18");
     assert.equal(formatRatingDelta(0, 1200), "0");
+  });
+
+  it("extracts Discord rating highlights (podium, top gainers, Kilo->Mega promotions) and escapes markdown", () => {
+    const rows = [
+      { userId: "u1", handle: "alice_cp", discordId: "123456789012345678", rank: 1, oldRating: 1410, newRating: 1495, delta: 85 },
+      { userId: "u2", handle: "bob*star", discordId: null, rank: 2, oldRating: 1620, newRating: 1660, delta: 40 },
+      { userId: "u3", handle: "carol", discordId: "not-a-snowflake", rank: 3, oldRating: null, newRating: 1320, delta: 1320 },
+      { userId: "u4", handle: "dave", discordId: null, rank: 4, oldRating: 1500, newRating: 1465, delta: -35 },
+    ];
+    const h = extractArenaRatingHighlights(rows, "pxl");
+    assert.equal(h.totalRated, 4);
+    assert.equal(h.gained, 2);
+    assert.equal(h.lost, 1);
+    assert.deepEqual(h.podium.map((r) => r.userId), ["u1", "u2", "u3"]);
+    assert.deepEqual(h.topGainers.map((r) => r.userId), ["u1", "u2"]);
+    assert.equal(h.promotions.length, 2);
+    assert.equal(h.promotions[0].fromTier, "Mega");
+    assert.equal(h.promotions[0].toTier, "Giga");
+    assert.equal(h.promotions[1].fromTier, "Kilo");
+    assert.equal(h.promotions[1].toTier, "Mega");
+
+    const msg = buildArenaRatingPublishMessage({
+      sourceType: "icpc",
+      sourceId: "00000000-0000-0000-0000-000000000001",
+      title: "Whiskers Round #3",
+      contestClass: "whiskers",
+      url: "https://arena.psutacm.com/ratings",
+      rankLadder: "pxl",
+      rows,
+    });
+    assert.ok(msg);
+    assert.ok(msg.content?.includes("alice\\_cp"));
+    assert.equal(msg.embeds[0].fields.length, 3);
+    assert.ok(msg.embeds[0].description.includes("Class: **Whiskers**"));
+    assert.ok(msg.embeds[0].fields[0].value.includes("<@123456789012345678>"));
+    assert.ok(!msg.embeds[0].fields[0].value.includes("not-a-snowflake"));
+    assert.ok(msg.embeds[0].fields[2].value.includes("Kilo → **Mega**"));
+
+    assert.equal(
+      buildArenaRatingPublishMessage({
+        sourceType: "tournament",
+        sourceId: "t1",
+        title: "Empty",
+        url: "https://arena.psutacm.com/ratings",
+        rows: [],
+      }),
+      null,
+    );
+  });
+
+  it("counts completed-semester Top 3 finishes accurately with tie handling and registers Arena badge families", () => {
+    const counts = computeSemesterPodiumCounts([
+      // Semester 1: tie for 3rd place -> both u3 and u4 get Top 3, u5 does not
+      { semesterId: "s1", userId: "u1", rating: 1800, maxRating: 1800, ratedCount: 5 },
+      { semesterId: "s1", userId: "u2", rating: 1700, maxRating: 1720, ratedCount: 4 },
+      { semesterId: "s1", userId: "u3", rating: 1600, maxRating: 1600, ratedCount: 3 },
+      { semesterId: "s1", userId: "u4", rating: 1600, maxRating: 1590, ratedCount: 3 },
+      { semesterId: "s1", userId: "u5", rating: 1500, maxRating: 1500, ratedCount: 3 },
+      // Semester 2: u1 repeats Top 3, u6 has 0 rated events (ignored)
+      { semesterId: "s2", userId: "u1", rating: 1850, maxRating: 1850, ratedCount: 4 },
+      { semesterId: "s2", userId: "u5", rating: 1750, maxRating: 1750, ratedCount: 4 },
+      { semesterId: "s2", userId: "u2", rating: 1650, maxRating: 1650, ratedCount: 4 },
+      { semesterId: "s2", userId: "u6", rating: 2200, maxRating: 2200, ratedCount: 0 },
+      // Semester 3: fewer than 3 rated players -> ignored
+      { semesterId: "s3", userId: "u5", rating: 1900, maxRating: 1900, ratedCount: 2 },
+      { semesterId: "s3", userId: "u2", rating: 1800, maxRating: 1800, ratedCount: 2 },
+    ]);
+
+    assert.equal(counts.get("u1"), 2);
+    assert.equal(counts.get("u2"), 2);
+    assert.equal(counts.get("u3"), 1);
+    assert.equal(counts.get("u4"), 1);
+    assert.equal(counts.get("u5"), 1);
+    assert.equal(counts.get("u6"), undefined);
+
+    // Badge catalog includes Kilo..Peta milestones and Semester Podium alongside existing CF badges
+    assert.deepEqual(
+      ARENA_RANK_MILESTONES.map((t) => [t.name, t.minRating]),
+      [
+        ["Kilo", 1250],
+        ["Mega", 1450],
+        ["Giga", 1650],
+        ["Tera", 1850],
+        ["Peta", 2050],
+      ],
+    );
+    assert.ok(FAMILY_BY_ID.get("arena-rank"));
+    assert.ok(FAMILY_BY_ID.get("arena-semester-podium"));
+    assert.ok(FAMILY_BY_ID.get("level-up"));
+  });
+
+  it("summarizes yearly Arena Rating peak, net gain, and best mascot class for PXL Rewind", () => {
+    assert.equal(summarizeArenaRatingYear([]), null);
+
+    const summary = summarizeArenaRatingYear([
+      // Placement round (oldRating: null) should not inflate netGain
+      { occurredAt: new Date("2026-03-01T12:00:00Z"), contestClass: "socks", rank: 4, oldRating: null, newRating: 1310, delta: 1310, performance: 1420 },
+      { occurredAt: new Date("2026-05-01T12:00:00Z"), contestClass: "whiskers", rank: 2, oldRating: 1310, newRating: 1480, delta: 170, performance: 1690 },
+      { occurredAt: new Date("2026-09-01T12:00:00Z"), contestClass: "luna", rank: 6, oldRating: 1480, newRating: 1455, delta: -25, performance: 1610 },
+      // Tournament (no mascot class)
+      { occurredAt: new Date("2026-10-01T12:00:00Z"), contestClass: null, rank: 1, oldRating: 1455, newRating: 1520, delta: 65, performance: 1750 },
+    ]);
+
+    assert.ok(summary);
+    assert.equal(summary.eventsPlayed, 4);
+    assert.equal(summary.startRating, null);
+    assert.equal(summary.endRating, 1520);
+    assert.equal(summary.peakRating, 1520);
+    assert.equal(summary.peakTier, "Mega");
+    assert.equal(summary.netGain, 210); // +170 - 25 + 65
+    assert.deepEqual(summary.bestMascotClass, {
+      id: "whiskers",
+      name: "Whiskers",
+      bestPerformance: 1690,
+      bestRank: 2,
+      events: 1,
+    });
+
+    // Deterministic eventId tie-break when two events share the exact same occurredAt
+    const sameTs = new Date("2026-06-01T12:00:00Z");
+    const tiedOrder = summarizeArenaRatingYear([
+      { eventId: "ev-b", occurredAt: sameTs, contestClass: "bo", rank: 1, oldRating: 1400, newRating: 1500, delta: 100, performance: 1650 },
+      { eventId: "ev-a", occurredAt: sameTs, contestClass: "bo", rank: 3, oldRating: 1350, newRating: 1400, delta: 50, performance: 1500 },
+    ]);
+    assert.ok(tiedOrder);
+    assert.equal(tiedOrder.startRating, 1350);
+    assert.equal(tiedOrder.endRating, 1500);
+
+    // Overlong handle is clipped safely and never produces empty Discord field values
+    const longHandleMsg = buildArenaRatingPublishMessage({
+      sourceType: "tournament",
+      sourceId: "t2",
+      title: "Long Name Cup",
+      url: "https://arena.psutacm.com/ratings",
+      rows: [
+        { userId: "u1", handle: "x".repeat(500), rank: 1, oldRating: 1200, newRating: 1300, delta: 100 },
+      ],
+    });
+    assert.ok(longHandleMsg);
+    assert.ok(longHandleMsg.embeds[0].fields[0].value.length > 0);
+    assert.ok(longHandleMsg.embeds[0].fields[0].value.length <= 1024);
+
+    // Podium boundary: 3-way tie for 1st (1,1,1,4 -> 4th excluded) & 2-way tie for 1st (1,1,3 -> 3rd included)
+    const tieBounds = computeSemesterPodiumCounts([
+      { semesterId: "s-3way", userId: "a", rating: 1900, maxRating: 1900, ratedCount: 3 },
+      { semesterId: "s-3way", userId: "b", rating: 1900, maxRating: 1900, ratedCount: 3 },
+      { semesterId: "s-3way", userId: "c", rating: 1900, maxRating: 1900, ratedCount: 3 },
+      { semesterId: "s-3way", userId: "d", rating: 1850, maxRating: 1850, ratedCount: 3 },
+      { semesterId: "s-2way", userId: "x", rating: 1800, maxRating: 1800, ratedCount: 3 },
+      { semesterId: "s-2way", userId: "y", rating: 1800, maxRating: 1800, ratedCount: 3 },
+      { semesterId: "s-2way", userId: "z", rating: 1700, maxRating: 1700, ratedCount: 3 },
+      { semesterId: "s-2way", userId: "w", rating: 1600, maxRating: 1600, ratedCount: 3 },
+    ]);
+    assert.equal(tieBounds.get("a"), 1);
+    assert.equal(tieBounds.get("b"), 1);
+    assert.equal(tieBounds.get("c"), 1);
+    assert.equal(tieBounds.get("d"), undefined);
+    assert.equal(tieBounds.get("x"), 1);
+    assert.equal(tieBounds.get("y"), 1);
+    assert.equal(tieBounds.get("z"), 1);
+    assert.equal(tieBounds.get("w"), undefined);
+
+    // Placement-only year has netGain=0 and respects non-pxl rankLadder ("cf")
+    const placementOnly = summarizeArenaRatingYear(
+      [
+        { eventId: "ev-1", occurredAt: new Date("2026-04-01T12:00:00Z"), contestClass: "bo", rank: 1, oldRating: null, newRating: 1650, delta: 1650, performance: 1700 },
+      ],
+      "cf",
+    );
+    assert.ok(placementOnly);
+    assert.equal(placementOnly.netGain, 0);
+    assert.equal(placementOnly.peakTier, "Expert");
   });
 });

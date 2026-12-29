@@ -41,6 +41,7 @@ import {
   checkEligibility,
   computeSwissStandings,
   normalizeParticipantMode,
+  normalizeSeedBy,
   normalizeSeedingMode,
   normalizeSkillTier,
   normalizeTierConfig,
@@ -49,13 +50,16 @@ import {
   parseTournamentProblemInput,
   pickDifficultyForMatchV2,
   randomizeOnsiteSeats,
+  resolveEffectiveSeedRating,
   resolveStudentTier,
+  resolveTeamSeedRatings,
   resolveTeamTier,
   roundLabel,
   seedParticipants,
   type TournamentDifficulty,
   type TournamentFormat,
   type TournamentParticipantMode,
+  type TournamentSeedBy,
   type TournamentSeedingMode,
   type TournamentTierConfig,
 } from "./tournament-engine";
@@ -364,6 +368,7 @@ export type CreateTournamentInput = {
   problemSource?: "polygon" | "codeforces" | "links" | "mixed";
   participantMode?: TournamentParticipantMode;
   seedingMode?: TournamentSeedingMode;
+  seedBy?: TournamentSeedBy;
   tierConfig?: Partial<TournamentTierConfig> | null;
 };
 
@@ -395,6 +400,7 @@ export async function createTournament(creatorId: string, input: CreateTournamen
     };
   }
   const seedingMode = normalizeSeedingMode(input.seedingMode);
+  const seedBy = normalizeSeedBy(input.seedBy);
   const tierConfig = normalizeTierConfig(input.tierConfig);
   const isTeamMode = participantMode === "team";
 
@@ -429,6 +435,7 @@ export async function createTournament(creatorId: string, input: CreateTournamen
       problemSource,
       participantMode,
       seedingMode,
+      seedBy,
       tierConfig,
       createdBy: creatorId,
     })
@@ -562,6 +569,7 @@ export async function registerPlayer(tournamentId: string, userId: string, teamI
         .select({
           userId: teamMembers.userId,
           cfRating: users.cfRating,
+          arenaRating: users.arenaRating,
           cfMaxRating: users.cfMaxRating,
           cfHandle: users.cfHandle,
         })
@@ -601,7 +609,11 @@ export async function registerPlayer(tournamentId: string, userId: string, teamI
         }
       }
 
-      const maxMemberRating = Math.max(0, ...roster.map((r) => r.cfRating ?? 0));
+      const seedBy = normalizeSeedBy(t.seedBy);
+      const teamSeedRatings = resolveTeamSeedRatings(
+        roster.map((r) => ({ rating: r.cfRating, arenaRating: r.arenaRating })),
+      );
+      const maxMemberRating = resolveEffectiveSeedRating(teamSeedRatings, seedBy);
       const inserted = await tx
         .insert(tournamentPlayers)
         .values({
@@ -628,12 +640,14 @@ export async function registerPlayer(tournamentId: string, userId: string, teamI
     const elig = checkEligibility(u, t);
     if (!elig.ok) return { ok: false as const, error: elig.reason };
 
+    const seedBy = normalizeSeedBy(t.seedBy);
+    const initialRating = resolveEffectiveSeedRating({ rating: u.cfRating, arenaRating: u.arenaRating }, seedBy);
     await tx
       .insert(tournamentPlayers)
       .values({
         tournamentId,
         userId,
-        ratingAtReg: u.cfRating ?? 0,
+        ratingAtReg: initialRating,
         rosterUserIds: [userId],
       })
       .onConflictDoNothing();
@@ -702,9 +716,10 @@ export async function updateTournamentSettings(
   tournamentId: string,
   input: {
     seedingMode?: TournamentSeedingMode;
+    seedBy?: TournamentSeedBy;
     tierConfig?: Partial<TournamentTierConfig>;
   },
-): Promise<Result<{ seedingMode: TournamentSeedingMode }>> {
+): Promise<Result<{ seedingMode: TournamentSeedingMode; seedBy: TournamentSeedBy }>> {
   const [t] = await db.select().from(tournaments).where(eq(tournaments.id, tournamentId));
   if (!t) return { ok: false, error: "Tournament not found." };
 
@@ -712,16 +727,18 @@ export async function updateTournamentSettings(
   const nextCfg = normalizeTierConfig({ ...currentCfg, ...(input.tierConfig ?? {}) });
   const canChangeSeeding = t.status === "registration" || t.status === "draft";
   const nextSeeding = canChangeSeeding && input.seedingMode ? normalizeSeedingMode(input.seedingMode) : t.seedingMode;
+  const nextSeedBy = canChangeSeeding && input.seedBy ? normalizeSeedBy(input.seedBy) : normalizeSeedBy(t.seedBy);
 
   await db
     .update(tournaments)
     .set({
       tierConfig: nextCfg,
       seedingMode: nextSeeding,
+      seedBy: nextSeedBy,
     })
     .where(eq(tournaments.id, tournamentId));
   bustTag("tournaments");
-  return { ok: true, seedingMode: nextSeeding };
+  return { ok: true, seedingMode: nextSeeding, seedBy: nextSeedBy };
 }
 
 /** Set or clear a per-tournament manual tier override for a registered player/team entry. */
@@ -909,6 +926,7 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
         tierOverride: tournamentPlayers.tierOverride,
         registeredAt: tournamentPlayers.registeredAt,
         cfRating: users.cfRating,
+        arenaRating: users.arenaRating,
         cfHandle: users.cfHandle,
         name: users.name,
         skillTier: users.skillTier,
@@ -934,7 +952,7 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
         : Promise.resolve([]),
       frozenUserIds.length
         ? tx
-            .select({ id: users.id, cfRating: users.cfRating, skillTier: users.skillTier })
+            .select({ id: users.id, cfRating: users.cfRating, arenaRating: users.arenaRating, skillTier: users.skillTier })
             .from(users)
             .where(inArray(users.id, frozenUserIds))
         : Promise.resolve([]),
@@ -943,6 +961,7 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
             .select({
               teamId: teamMembers.teamId,
               cfRating: users.cfRating,
+              arenaRating: users.arenaRating,
               skillTier: users.skillTier,
             })
             .from(teamMembers)
@@ -953,15 +972,19 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
 
     const teamNameById = new Map(teamRows.map((tr) => [tr.id, tr.name]));
     const frozenUserById = new Map(frozenUserRows.map((u) => [u.id, u]));
-    const fallbackByTeam = new Map<string, Array<{ clubTier: TournamentDifficulty | null; rating: number | null }>>();
+    const fallbackByTeam = new Map<
+      string,
+      Array<{ clubTier: TournamentDifficulty | null; rating: number | null; arenaRating: number | null }>
+    >();
     for (const m of fallbackRosterRows) {
       const list = fallbackByTeam.get(m.teamId) ?? [];
-      list.push({ clubTier: m.skillTier, rating: m.cfRating });
+      list.push({ clubTier: m.skillTier, rating: m.cfRating, arenaRating: m.arenaRating });
       fallbackByTeam.set(m.teamId, list);
     }
 
     const drawSeed = t.drawSeed || randomBytes(8).toString("hex");
     const seedingMode = normalizeSeedingMode(t.seedingMode);
+    const seedBy = normalizeSeedBy(t.seedBy);
     const seeded = seedParticipants(
       regRows.map((r) => {
         const members = r.teamId
@@ -969,35 +992,43 @@ export async function lockAndSeedTournament(tournamentId: string): Promise<Resul
             ? r.rosterUserIds
                 .map((uid) => frozenUserById.get(uid))
                 .filter((u): u is NonNullable<typeof u> => Boolean(u))
-                .map((u) => ({ clubTier: u.skillTier, rating: u.cfRating }))
+                .map((u) => ({ clubTier: u.skillTier, rating: u.cfRating, arenaRating: u.arenaRating }))
             : (fallbackByTeam.get(r.teamId) ?? [])
           : [];
-        const effectiveRating =
+        const teamRatings =
           r.teamId && members.length
-            ? Math.max(0, ...members.map((m) => m.rating ?? 0))
-            : r.cfRating;
+            ? resolveTeamSeedRatings(members)
+            : { rating: r.cfRating, arenaRating: r.arenaRating };
+        const cfEffective = teamRatings.rating;
+        const arenaEffective = teamRatings.arenaRating;
+        const membersForTier = members.map((m) => ({
+          clubTier: m.clubTier,
+          rating: resolveEffectiveSeedRating(m, seedBy) || null,
+        }));
         const resolved = r.teamId
           ? resolveTeamTier({
               override: r.tierOverride,
-              members,
+              members: membersForTier,
               derivation: tierCfg.teamTierDerivation,
               cutoffs,
             })
           : resolveStudentTier({
               override: r.tierOverride,
               clubTier: r.skillTier,
-              rating: r.cfRating,
+              rating: resolveEffectiveSeedRating({ rating: r.cfRating, arenaRating: r.arenaRating }, seedBy) || null,
               cutoffs,
             });
         return {
           userId: r.userId,
-          rating: effectiveRating,
+          rating: cfEffective,
+          arenaRating: arenaEffective,
           registeredAt: r.registeredAt,
           tier: resolved.tier,
         };
       }),
       seedingMode,
       drawSeed,
+      seedBy,
     );
 
     const teamIdByUserId = new Map(regRows.map((r) => [r.userId, r.teamId]));
@@ -1310,10 +1341,11 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
     ),
   ];
 
+  const seedBy = normalizeSeedBy(t.seedBy);
   const [frozenUserRows, fallbackRosterRows] = await Promise.all([
     frozenUserIds.length
       ? db
-          .select({ id: users.id, skillTier: users.skillTier, cfRating: users.cfRating })
+          .select({ id: users.id, skillTier: users.skillTier, cfRating: users.cfRating, arenaRating: users.arenaRating })
           .from(users)
           .where(inArray(users.id, frozenUserIds))
       : Promise.resolve([]),
@@ -1324,6 +1356,7 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
             userId: teamMembers.userId,
             skillTier: users.skillTier,
             cfRating: users.cfRating,
+            arenaRating: users.arenaRating,
           })
           .from(teamMembers)
           .innerJoin(users, eq(users.id, teamMembers.userId))
@@ -1349,10 +1382,16 @@ export async function spawnMatchDuel(matchId: string, expectedTournamentId?: str
           ? row.rosterUserIds
               .map((id) => frozenUserById.get(id))
               .filter((u): u is NonNullable<typeof u> => Boolean(u))
-              .map((u) => ({ clubTier: u.skillTier, rating: u.cfRating }))
+              .map((u) => ({
+                clubTier: u.skillTier,
+                rating: resolveEffectiveSeedRating({ rating: u.cfRating, arenaRating: u.arenaRating }, seedBy) || null,
+              }))
           : fallbackRosterRows
               .filter((r) => r.teamId === tid)
-              .map((x) => ({ clubTier: x.skillTier, rating: x.cfRating }));
+              .map((x) => ({
+                clubTier: x.skillTier,
+                rating: resolveEffectiveSeedRating({ rating: x.cfRating, arenaRating: x.arenaRating }, seedBy) || null,
+              }));
       const tier = resolveTeamTier({
         override: row?.tierOverride ?? null,
         members: mems,
@@ -1899,6 +1938,7 @@ export async function getTournamentView(
     viewer && (viewer.isAdmin || t.createdBy === viewer.id || (await hasCapabilityByUserId(viewer, "tournaments.manage"))),
   );
   const tierConfig = normalizeTierConfig(t.tierConfig);
+  const seedBy = normalizeSeedBy(t.seedBy);
   const cutoffs = { easyMaxRating: t.easyMaxRating, mediumMaxRating: t.mediumMaxRating };
 
   const [playerRows, matchRows, poolRows] = await Promise.all([
@@ -1908,6 +1948,7 @@ export async function getTournamentView(
         handle: users.cfHandle,
         name: users.name,
         cfRating: users.cfRating,
+        arenaRating: users.arenaRating,
         cfMaxRating: users.cfMaxRating,
         avatar: users.cfAvatar,
         skillTier: users.skillTier,
@@ -1967,6 +2008,7 @@ export async function getTournamentView(
             handle: users.cfHandle,
             name: users.name,
             cfRating: users.cfRating,
+            arenaRating: users.arenaRating,
             skillTier: users.skillTier,
           })
           .from(users)
@@ -1980,6 +2022,7 @@ export async function getTournamentView(
             handle: users.cfHandle,
             name: users.name,
             cfRating: users.cfRating,
+            arenaRating: users.arenaRating,
             skillTier: users.skillTier,
           })
           .from(teamMembers)
@@ -1997,11 +2040,17 @@ export async function getTournamentView(
   >();
   for (const m of fallbackTeamMemberRows) {
     const list = fallbackMembersByTeamId.get(m.teamId) ?? [];
-    list.push({ userId: m.userId, handle: m.handle ?? m.name, rating: m.cfRating, clubTier: m.skillTier });
+    list.push({
+      userId: m.userId,
+      handle: m.handle ?? m.name,
+      rating: resolveEffectiveSeedRating({ rating: m.cfRating, arenaRating: m.arenaRating }, seedBy) || null,
+      clubTier: m.skillTier,
+    });
     fallbackMembersByTeamId.set(m.teamId, list);
   }
 
   const showTiers = tierConfig.publicVisible || isManager;
+  const isPreLock = t.status === "registration" || t.status === "draft";
 
   const playerById = new Map(
     playerRows.map((p) => {
@@ -2011,9 +2060,19 @@ export async function getTournamentView(
           ? p.player.rosterUserIds
               .map((uid) => frozenUserById.get(uid))
               .filter((u): u is NonNullable<typeof u> => Boolean(u))
-              .map((u) => ({ userId: u.id, handle: u.handle ?? u.name, rating: u.cfRating, clubTier: u.skillTier }))
+              .map((u) => ({
+                userId: u.id,
+                handle: u.handle ?? u.name,
+                rating: resolveEffectiveSeedRating({ rating: u.cfRating, arenaRating: u.arenaRating }, seedBy) || null,
+                clubTier: u.skillTier,
+              }))
           : (fallbackMembersByTeamId.get(p.player.teamId) ?? [])
         : [];
+      const liveSoloRating = resolveEffectiveSeedRating({ rating: p.cfRating, arenaRating: p.arenaRating }, seedBy);
+      const liveTeamRating = p.player.teamId
+        ? Math.max(0, ...members.map((m) => m.rating ?? 0))
+        : liveSoloRating;
+      const displayRating = isPreLock ? liveTeamRating : (p.player.ratingAtReg || liveTeamRating || 0);
       const resolved = p.player.teamId
         ? resolveTeamTier({
             override: p.player.tierOverride,
@@ -2024,7 +2083,7 @@ export async function getTournamentView(
         : resolveStudentTier({
             override: p.player.tierOverride,
             clubTier: p.skillTier,
-            rating: p.player.ratingAtReg || p.cfRating || null,
+            rating: displayRating || null,
             cutoffs,
           });
       return [
@@ -2034,7 +2093,7 @@ export async function getTournamentView(
           handle: team ? team.name : (p.handle ?? p.name ?? "unknown"),
           cfHandle: p.handle,
           name: p.name,
-          rating: p.player.ratingAtReg || p.cfRating || 0,
+          rating: displayRating,
           avatar: p.avatar,
           seed: p.player.seed,
           points: p.player.points,

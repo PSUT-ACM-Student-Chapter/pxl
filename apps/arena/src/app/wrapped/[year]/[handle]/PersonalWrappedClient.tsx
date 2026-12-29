@@ -831,6 +831,35 @@ export function PersonalWrappedClient({
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
+              {p.arena.arenaRating && p.arena.arenaRating.eventsPlayed > 0 && (
+                <div
+                  className={`border-2 border-line bg-acm/10 p-3.5 text-xs ${
+                    (Boolean(p.arena.topRival) ? 1 : 0) + (p.arena.questsRerolls >= 5 ? 1 : 0) !== 1
+                      ? "sm:col-span-2"
+                      : ""
+                  }`}
+                >
+                  <div className="font-pixel text-[8px] text-acm-dark">◆ PXL ARENA RATING</div>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                    <span className="font-pixel text-sm text-title">
+                      Peak {p.arena.arenaRating.peakRating} ({p.arena.arenaRating.peakTier})
+                    </span>
+                    <span className="font-mono text-xs font-semibold text-ink/80">
+                      {p.arena.arenaRating.netGain >= 0
+                        ? `+${p.arena.arenaRating.netGain}`
+                        : `−${Math.abs(p.arena.arenaRating.netGain)}`}{" "}
+                      net · {p.arena.arenaRating.eventsPlayed} event{p.arena.arenaRating.eventsPlayed === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  {p.arena.arenaRating.bestMascotClass && (
+                    <div className="mt-1 text-ink/80">
+                      Best mascot class: <strong>{p.arena.arenaRating.bestMascotClass.name}</strong> (Performance{" "}
+                      {p.arena.arenaRating.bestMascotClass.bestPerformance} · #
+                      {p.arena.arenaRating.bestMascotClass.bestRank})
+                    </div>
+                  )}
+                </div>
+              )}
               {p.arena.topRival && (
                 <div className="border-2 border-line bg-signal/10 p-3.5 text-xs">
                   <div className="font-pixel text-[8px] text-signal">⚔ CERTIFIED ARENA RIVAL</div>
