@@ -157,9 +157,15 @@ export type AnalyticsApiPayload = {
   teams: AnalyticsTeamInfo[];
   problems: AnalyticsProblemInfo[];
   events: AnalyticsSubmissionEvent[];
+  totalEventsCount?: number;
+  eventsTruncated?: boolean;
   summary: ContestAnalyticsSummary;
   domjudgeError?: string | null;
 };
+
+export const MAX_ANALYTICS_EVENTS = 25_000;
+export const MAX_ANALYTICS_WAIT_MS = 3_600_000;
+export const MAX_ANALYTICS_JUDGE_MS = 600_000;
 
 const VALID_BUCKET_MINS = new Set<number>([5, 10, 15, 30]);
 const MAX_TIMELINE_BUCKETS = 120;
@@ -767,4 +773,115 @@ export function formatAnalyticsCsv(
   }
 
   return lines.join("\n");
+}
+
+export type NativeAnalyticsSubmissionRow = {
+  id: string;
+  problemId: string;
+  teamId: string | null;
+  language: string;
+  submittedAtMs: number;
+  effectiveVerdict: string;
+  maxRunTimeMs: number | null;
+  judgedAtMs: number | null;
+  judgementCpuMs: number | null;
+  attemptEpoch?: number | null;
+};
+
+const MAX_NEGATIVE_CLOCK_SKEW_MS = 5_000;
+
+function clampLatencyMs(value: number, maxMs: number): number {
+  return Math.min(maxMs, Math.max(0, Math.round(value)));
+}
+
+/**
+ * Convert compact Native PXL submission + judgement scalar rows into chronologically sorted
+ * `AnalyticsSubmissionEvent[]`.
+ * - Excludes jury/non-team runs, pre-contest test runs (`< startsAtMs`), and post-contest upsolving (`> endsAtMs`).
+ * - Omits `waitMs` for rejudges (`attemptEpoch > 1`) so late rejudges cannot poison queue-wait percentiles.
+ * - Uses `judgementCpuMs ?? maxRunTimeMs` (peak testcase CPU) as the execution estimate; turnaround minus CPU
+ *   approximates queue + compile + multi-case overhead.
+ */
+export function buildNativeAnalyticsEvents(params: {
+  rows: readonly NativeAnalyticsSubmissionRow[];
+  teams: readonly AnalyticsTeamInfo[];
+  problems: readonly AnalyticsProblemInfo[];
+  startsAtMs: number;
+  endsAtMs?: number;
+}): AnalyticsSubmissionEvent[] {
+  const teamById = new Map<string, AnalyticsTeamInfo>();
+  for (const t of params.teams) teamById.set(t.id, t);
+  const probById = new Map<string, AnalyticsProblemInfo>();
+  for (const p of params.problems) probById.set(p.id, p);
+
+  const hasEndBound = typeof params.endsAtMs === "number" && Number.isFinite(params.endsAtMs);
+  const endsAtMs = hasEndBound ? params.endsAtMs! : Infinity;
+
+  const events: AnalyticsSubmissionEvent[] = [];
+  const subTimes: number[] = [];
+  let alreadySorted = true;
+  let prevSubMs = -Infinity;
+  let prevId = "";
+
+  for (const row of params.rows) {
+    if (!row.teamId) continue;
+    const team = teamById.get(row.teamId);
+    if (!team) continue;
+    if (!Number.isFinite(row.submittedAtMs) || row.submittedAtMs < params.startsAtMs) continue;
+    if (row.submittedAtMs > endsAtMs) continue;
+
+    const prob = probById.get(row.problemId);
+    const minuteOffset = Math.max(0, Math.floor((row.submittedAtMs - params.startsAtMs) / 60_000));
+
+    let judgeMs: number | null = null;
+    let waitMs: number | null = null;
+    const rawCpu = row.judgementCpuMs ?? row.maxRunTimeMs;
+    if (typeof rawCpu === "number" && Number.isFinite(rawCpu) && rawCpu >= 0) {
+      judgeMs = clampLatencyMs(rawCpu, MAX_ANALYTICS_JUDGE_MS);
+    }
+    const isRejudge = typeof row.attemptEpoch === "number" && row.attemptEpoch > 1;
+    if (
+      !isRejudge &&
+      typeof row.judgedAtMs === "number" &&
+      Number.isFinite(row.judgedAtMs) &&
+      row.judgedAtMs >= row.submittedAtMs - MAX_NEGATIVE_CLOCK_SKEW_MS
+    ) {
+      const totalTurnaroundMs = Math.max(0, row.judgedAtMs - row.submittedAtMs);
+      const execMs = judgeMs ?? 0;
+      waitMs = clampLatencyMs(Math.max(0, totalTurnaroundMs - execMs), MAX_ANALYTICS_WAIT_MS);
+    }
+
+    if (
+      alreadySorted &&
+      (row.submittedAtMs < prevSubMs || (row.submittedAtMs === prevSubMs && row.id < prevId))
+    ) {
+      alreadySorted = false;
+    }
+    prevSubMs = row.submittedAtMs;
+    prevId = row.id;
+
+    subTimes.push(row.submittedAtMs);
+    events.push({
+      id: row.id,
+      minuteOffset,
+      problemId: prob?.id ?? row.problemId,
+      problemLetter: prob?.letter ?? "?",
+      teamId: team.id,
+      teamName: team.name,
+      verdict: row.effectiveVerdict || "PENDING",
+      language: row.language,
+      waitMs,
+      judgeMs,
+    });
+  }
+
+  if (alreadySorted) return events;
+
+  const order = Array.from({ length: events.length }, (_, i) => i);
+  order.sort((a, b) => {
+    const dt = subTimes[a] - subTimes[b];
+    if (dt !== 0) return dt;
+    return events[a].id < events[b].id ? -1 : events[a].id > events[b].id ? 1 : 0;
+  });
+  return order.map((idx) => events[idx]);
 }
