@@ -22,12 +22,20 @@ const allSections = ADMIN_GROUPS.flatMap((g) => g.items.map((s) => s.id));
 const admin: Viewer = { ...member, adminSections: allSections, adminLabel: "committee tools", coaching: { hasCoach: true, trainees: ["petr"], manager: true } };
 const hrefs = (v: Viewer) => new Set(searchEntries(v).map((e) => e.href));
 
-test("search lists every menu item (but external links)", () => {
+test("search lists every menu item, external apps, and allowed staff portals", () => {
   for (const v of [member, admin, { ...member, signedIn: false, handle: null }]) {
     const found = hrefs(v);
-    for (const item of [...navGroups(v).flatMap((g) => g.items), ...(staffGroup(v)?.items ?? []), ...accountItems(v)]) {
-      if (!item.external) assert.ok(found.has(item.href), `${item.label} (${item.href}) is missing from search`);
+    for (const item of [
+      ...navGroups(v).flatMap((g) => g.items),
+      ...(staffGroup(v)?.items ?? []),
+      ...(staffGroup(v)?.drawer?.items ?? []),
+      ...accountItems(v),
+    ]) {
+      assert.ok(found.has(item.href), `${item.label} (${item.href}) is missing from search`);
     }
+    assert.ok(found.has("https://psutacm.com/"), "PSUT ACM Site is indexed in command palette");
+    assert.ok(found.has(v.reviewsUrl), "Review a lecture is indexed in command palette");
+    assert.ok(found.has(v.signedIn ? "/api/ide/launch" : v.ideUrl), "PXL IDE is indexed in command palette");
   }
 });
 
@@ -149,6 +157,65 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
   assert.ok(!hrefs(member).has("/icpc?tab=domjudge"), "regular member does not see DOMjudge tab in search");
   assert.ok(hrefs(staffViewer).has("/icpc?tab=pc2"), "PC² tab is searchable for judge staff");
   assert.ok(!hrefs(member).has("/icpc?tab=pc2"), "regular member does not see PC² tab in search");
+});
+
+test("Staff Portals drawer is strictly role-gated, hidden for students/test accounts, and keeps IDE in a single home", () => {
+  // Regular student gets no Staff Portals drawer and no staff portals in Command Palette
+  assert.equal(staffGroup(member), null);
+  assert.ok(!hrefs(member).has("https://reviews.example/admin"));
+  assert.ok(!hrefs(member).has("https://reviews.example/trainer"));
+  assert.ok(!hrefs(member).has("https://judge.psutacm.com/login?next=%2Fjudge"));
+
+  // Staff with all 3 portal permissions sees all 3 inside manage.drawer (not duplicated in manage.items)
+  const fullStaff: Viewer = {
+    ...admin,
+    reviewsAdminAccess: true,
+    reviewsTrainerAccess: true,
+    judgeAccess: true,
+    judgeUrl: "https://judge.example/",
+  };
+  const staff = staffGroup(fullStaff)!;
+  assert.equal(staff.drawer?.label, "Staff Portals");
+  assert.deepEqual(
+    staff.drawer?.items.map((i) => i.href),
+    ["https://reviews.example/admin", "https://reviews.example/trainer", "https://judge.example/login?next=%2Fjudge"],
+  );
+  // Single visible home for PXL IDE (practice only, never in manage or manage.drawer)
+  const allVisibleItems = [
+    ...navGroups(fullStaff).flatMap((g) => g.items),
+    ...staff.items,
+    ...(staff.drawer?.items ?? []),
+  ];
+  assert.equal(
+    allVisibleItems.filter((i) => i.label.includes("PXL IDE")).length,
+    1,
+    "PXL IDE appears in exactly one visible menu home (practice)",
+  );
+  assert.equal(
+    allVisibleItems.filter((i) => i.label.includes("Review a lecture")).length,
+    1,
+    "Review a lecture appears in exactly one visible menu home (learn)",
+  );
+
+  // Command Palette indexes the allowed Staff Portals for fullStaff
+  const fullSearch = hrefs(fullStaff);
+  assert.ok(fullSearch.has("https://reviews.example/admin"));
+  assert.ok(fullSearch.has("https://reviews.example/trainer"));
+  assert.ok(fullSearch.has("https://judge.example/login?next=%2Fjudge"));
+
+  // Ephemeral test accounts NEVER receive Staff Portals (in menu drawer OR Command Palette)
+  const testStaff: Viewer = { ...fullStaff, isTestUser: true };
+  assert.equal(staffGroup(testStaff)?.drawer, undefined);
+  assert.ok(!hrefs(testStaff).has("https://reviews.example/admin"));
+  assert.ok(!hrefs(testStaff).has("https://reviews.example/trainer"));
+  assert.ok(!hrefs(testStaff).has("https://judge.example/login?next=%2Fjudge"));
+
+  // Trainer-only viewer sees only Reviews Trainer in Staff Portals
+  const trainerOnly: Viewer = { ...member, reviewsTrainerAccess: true };
+  assert.deepEqual(
+    staffGroup(trainerOnly)?.drawer?.items.map((i) => i.href),
+    ["https://reviews.example/trainer"],
+  );
 });
 
 test("isStaffRoute distinguishes staff management paths from student routes", () => {

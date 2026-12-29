@@ -1,6 +1,6 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { safeCompare } from "@pxl/policy/tokens";
+import { safeCompare } from "@pxl/auth/server";
 import { isDatabaseConfigured } from "@/db";
 import { startAnalyticsSession } from "@/lib/auth";
 import { resolveAnalyticsAccess } from "@/lib/policy";

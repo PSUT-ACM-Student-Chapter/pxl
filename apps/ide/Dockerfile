@@ -3,6 +3,7 @@
 FROM node:24-bookworm-slim AS deps
 WORKDIR /repo/apps/ide
 COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
+COPY packages/pxl-auth/package.json /repo/packages/pxl-auth/package.json
 COPY packages/pxl-policy/package.json /repo/packages/pxl-policy/package.json
 COPY packages/pxl-ide-protocol/package.json /repo/packages/pxl-ide-protocol/package.json
 COPY packages/pxl-analytics/package.json /repo/packages/pxl-analytics/package.json
@@ -14,6 +15,7 @@ FROM node:24-bookworm-slim AS builder
 WORKDIR /repo/apps/ide
 COPY --from=deps /repo/apps/ide/node_modules ./node_modules
 COPY packages/pxl-ui /repo/packages/pxl-ui
+COPY packages/pxl-auth /repo/packages/pxl-auth
 COPY packages/pxl-policy /repo/packages/pxl-policy
 COPY packages/pxl-ide-protocol /repo/packages/pxl-ide-protocol
 COPY packages/pxl-analytics /repo/packages/pxl-analytics

@@ -8,7 +8,7 @@ import { matchesBoSecretQuery, PANDA_SUMMON_EVENT } from "@/lib/panda";
 // Ctrl/⌘+K (or the search button): jump to any page or tab you can open
 // (lib/nav.ts), member or problem by typing. Arrow keys move, Enter opens, Escape closes.
 
-type Result = { href: string; label: string; hint: string; group: string };
+type Result = { href: string; label: string; hint: string; group: string; external?: boolean };
 type DirectoryEntry = { handle: string; name: string; rating: number | null; batch: number | null };
 type Found = { members: { handle: string; rating: number | null }[]; problems: { key: string; name: string; rating: number | null }[] };
 
@@ -103,8 +103,19 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   const results = useMemo<Result[]>(() => {
     const raw = q.trim();
     const term = raw.toLowerCase();
-    const pageHits = matchPages(pages, term).map((p) => ({ ...p, group: "Pages" }));
-    if (term.length < 2) return pageHits;
+    const pageHits = !term
+      ? pages
+          .filter((p) => !p.external)
+          .slice(0, 7)
+          .map((p) => ({ ...p, group: "Pages" }))
+      : matchPages(pages, term)
+          .filter((p) => !p.external)
+          .map((p) => ({ ...p, group: "Pages" }));
+    const appHits = (!term ? pages.filter((p) => p.external) : matchPages(pages, term).filter((p) => p.external)).map(
+      (p) => ({ ...p, group: "Apps & Portals" }),
+    );
+    const combinedPages = [...pageHits, ...appHits];
+    if (term.length < 2) return combinedPages;
     const memberHits = directory
       ? directory
           .filter((m) => m.handle.toLowerCase().includes(term) || m.name.toLowerCase().includes(term))
@@ -119,7 +130,7 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
       : [];
     return [
       ...boHit,
-      ...pageHits,
+      ...combinedPages,
       ...memberHits.map((m) => ({ href: `/u/${m.handle}`, label: m.handle, hint: m.rating ? `rating ${m.rating}` : "unrated", group: "Members" })),
       ...(cfOk && !exactMember ? [{ href: `/u/${encodeURIComponent(cfHandle)}`, label: cfHandle, hint: "scout Codeforces handle (live)", group: "Codeforces" }] : []),
       ...(found?.problems ?? []).map((p) => ({ href: cfProblemHref(p.key), label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open on Codeforces ↗`, group: "Problems" })),
@@ -132,14 +143,15 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
     // "#tour" starts PXL's tour instead of opening a page; "#bo" secretly summons Bo.
     if (r.href === "#tour") document.dispatchEvent(new Event("pxl:tour"));
     else if (r.href === "#bo") window.setTimeout(() => document.dispatchEvent(new Event(PANDA_SUMMON_EVENT)), 60);
-    else if (r.href.startsWith("http")) window.open(r.href, "_blank", "noopener,noreferrer");
+    else if (r.external || r.href.startsWith("http")) window.open(r.href, "_blank", "noopener,noreferrer");
+    else if (r.href.startsWith("/api/")) window.location.assign(r.href);
     else router.push(r.href);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(a + 1, results.length - 1));
+      setActive((a) => Math.min(a + 1, Math.max(0, results.length - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActive((a) => Math.max(a - 1, 0));

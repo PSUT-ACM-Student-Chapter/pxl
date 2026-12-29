@@ -221,6 +221,8 @@ function NavGroupItemList({
   onTogglePin: (href: string) => void;
 }) {
   const pinsFull = pinnedHrefs.length >= MAX_PINNED_FAVORITES;
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerId = useId();
   return (
     <div className="space-y-0.5">
       {group.items.map((item) => {
@@ -245,6 +247,48 @@ function NavGroupItemList({
           />
         );
       })}
+      {group.drawer && group.drawer.items.length > 0 && (
+        <div className={group.items.length > 0 ? "mt-1.5 border-t border-line-soft pt-1.5" : ""}>
+          <button
+            type="button"
+            aria-expanded={drawerOpen}
+            aria-controls={drawerOpen ? drawerId : undefined}
+            onClick={() => setDrawerOpen((v) => !v)}
+            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[2px] px-2.5 py-1.5 text-left font-mono text-[11px] font-bold tracking-wider text-ink/75 uppercase transition-colors hover:bg-surface hover:text-ink pointer-coarse:min-h-10 ${FOCUS_RING}`}
+          >
+            <span className="flex items-center gap-1.5">
+              <span>{group.drawer.label}</span>
+              <span className="border border-line-soft bg-surface px-1 font-mono text-[10px] font-semibold text-ink/75">
+                {group.drawer.items.length}
+              </span>
+            </span>
+            <span aria-hidden="true" className="text-xs leading-none">
+              {drawerOpen ? "▾" : "▸"}
+            </span>
+          </button>
+          {drawerOpen && (
+            <div id={drawerId} className="mt-0.5 space-y-0.5 pl-1">
+              {group.drawer.items.map((item) => (
+                <SidebarNavEntry
+                  key={`${group.label}-drawer-${item.href}-${item.label}`}
+                  item={item}
+                  pathname={pathname}
+                  pinned={false}
+                  canPin={false}
+                  pinsFull={pinsFull}
+                  onSelect={() =>
+                    onNavClick(surface, item.href, {
+                      group: group.label,
+                      isPinned: false,
+                      isRecent: false,
+                    })
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1332,6 +1376,7 @@ export function ArenaNavShell({
                       layoutVariant={activeLayout}
                       mruVariant={activeMru}
                       match={[...groups.flatMap((g) => g.match), ...(staff?.match ?? [])]}
+                      drawer={staff?.drawer}
                       items={[
                         ...groups.flatMap((g) => g.items.map((i) => ({ ...i, hint: `${g.label} · ${i.hint ?? ""}` }))),
                         ...(staff ? staff.items.map((i) => ({ ...i, hint: `manage · ${i.hint ?? ""}` })) : []),
@@ -1366,6 +1411,7 @@ export function ArenaNavShell({
                         icon={staff.icon}
                         label={staff.label}
                         items={staff.items}
+                        drawer={staff.drawer}
                         match={staff.match}
                         align="right"
                         staffMode="only"

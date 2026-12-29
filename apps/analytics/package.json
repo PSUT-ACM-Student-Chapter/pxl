@@ -9,11 +9,12 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-experiments/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs",
+    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-auth/src/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-experiments/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
     "@pxl/analytics": "file:../../packages/pxl-analytics",
+    "@pxl/auth": "file:../../packages/pxl-auth",
     "@pxl/experiments": "file:../../packages/pxl-experiments",
     "@pxl/policy": "file:../../packages/pxl-policy",
     "@pxl/server": "file:../../packages/pxl-server",

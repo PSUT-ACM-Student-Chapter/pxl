@@ -3,6 +3,20 @@ import type { NextConfig } from "next";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
+const ARENA_ORIGIN = (() => {
+  const raw = process.env.NEXT_PUBLIC_ARENA_URL?.trim();
+  if (!raw) return "https://arena.psutacm.com";
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "https:" || (process.env.NODE_ENV === "development" && u.protocol === "http:")) {
+      return u.origin;
+    }
+  } catch {
+    // Fall back to production Arena origin.
+  }
+  return "https://arena.psutacm.com";
+})();
+
 // The page is prerendered (static, served from the CDN), so a per-request
 // nonce isn't possible: Next's inline bootstrap scripts need 'unsafe-inline'.
 // That is acceptable here because nothing a visitor or a third party controls is
@@ -14,12 +28,12 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self' https://cloudflareinsights.com",
+  `connect-src 'self' ${ARENA_ORIGIN} https://cloudflareinsights.com`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
   "frame-ancestors 'none'",
-  "upgrade-insecure-requests",
+  ...(process.env.NODE_ENV === "development" ? [] : ["upgrade-insecure-requests"]),
 ].join("; ");
 
 const securityHeaders = [
@@ -36,7 +50,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: REPO_ROOT,
-  transpilePackages: ["@pxl/ui", "@pxl/analytics"],
+  transpilePackages: ["@pxl/ui", "@pxl/auth", "@pxl/analytics"],
   turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).

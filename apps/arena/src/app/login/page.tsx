@@ -1,6 +1,7 @@
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { SSO_PAUSE_COOKIE } from "@pxl/auth/server";
 import { Flash } from "@/components/Flash";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
@@ -32,15 +33,24 @@ const ERRORS: Record<string, string> = {
 };
 
 export default async function LoginPage({ searchParams }: PageProps<"/login">) {
-  const [{ e, next: rawNext, contest: rawContest, code: rawCode }, reqHeaders] = await Promise.all([
+  const [{ e, next: rawNext, contest: rawContest, code: rawCode }, reqHeaders, jar] = await Promise.all([
     searchParams,
     headers(),
+    cookies(),
   ]);
   const next = sanitizeNextPath(typeof rawNext === "string" ? rawNext : null);
   if (await currentUser()) redirect(next ?? "/");
   const isJudgePortal = reqHeaders.get("x-pxl-portal") === "judge" || isJudgePortalProfile();
   const judgeSsoReady = isJudgeSsoConfigured();
-  const error = typeof e === "string" ? ERRORS[e] : undefined;
+  const errParam = typeof e === "string" ? e : null;
+  const ssoPaused = jar.get(SSO_PAUSE_COOKIE)?.value === "1";
+
+  // Zero-click silent Arena SSO on Judge Portal /login (skipped after explicit sign-out or quiet miss).
+  if (isJudgePortal && judgeSsoReady && !errParam && !ssoPaused) {
+    redirect(`/api/sso/judge/start?prompt=none&next=${encodeURIComponent(next ?? "/judge")}`);
+  }
+
+  const error = errParam ? ERRORS[errParam] : undefined;
   const lockedSlug = typeof rawContest === "string" && /^[a-z0-9-]+$/i.test(rawContest) ? rawContest : null;
   const lockedCode = typeof rawCode === "string" && /^[a-z0-9-]+$/i.test(rawCode) ? rawCode : null;
   const devLogin = process.env.NODE_ENV !== "production" && process.env.DEV_LOGIN === "1";

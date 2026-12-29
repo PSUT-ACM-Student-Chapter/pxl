@@ -71,6 +71,15 @@ export function JudgePortalChrome({
             >
               PXL IDE ↗
             </a>
+            {user?.isStaff && (
+              <a
+                href={arenaUrl}
+                rel="noopener noreferrer"
+                className="chip text-xs"
+              >
+                ← Arena
+              </a>
+            )}
             <ThemeToggle initial={theme} variant="chip" />
             {user ? (
               <div className="flex items-center gap-1.5">

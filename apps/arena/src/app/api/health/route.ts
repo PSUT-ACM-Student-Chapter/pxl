@@ -17,7 +17,9 @@ export async function GET() {
       .where(eq(kv.key, PROD_DEPLOY_PAUSED_KV_KEY))
       .limit(1);
     const prodDeployPaused = parseProdDeployPauseValue(row?.value ?? null).paused;
-    return Response.json(commit ? { ok: true, commit, prodDeployPaused } : { ok: true, prodDeployPaused });
+    return Response.json(
+      commit ? { ok: true, commit, prodDeployPaused, ssoV2: true } : { ok: true, prodDeployPaused, ssoV2: true },
+    );
   } catch (e) {
     console.error("[health] db check failed", (e as Error).message);
     return Response.json(commit ? { ok: false, commit } : { ok: false }, { status: 503 });

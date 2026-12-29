@@ -3,6 +3,7 @@
 FROM node:24-bookworm-slim AS deps
 WORKDIR /repo/apps/site
 COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
+COPY packages/pxl-auth/package.json /repo/packages/pxl-auth/package.json
 COPY packages/pxl-analytics/package.json /repo/packages/pxl-analytics/package.json
 COPY apps/site/package.json apps/site/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
@@ -11,6 +12,7 @@ FROM node:24-bookworm-slim AS builder
 WORKDIR /repo/apps/site
 COPY --from=deps /repo/apps/site/node_modules ./node_modules
 COPY packages/pxl-ui /repo/packages/pxl-ui
+COPY packages/pxl-auth /repo/packages/pxl-auth
 COPY packages/pxl-analytics /repo/packages/pxl-analytics
 COPY apps/site ./
 ARG NEXT_PUBLIC_CF_BEACON_TOKEN=
