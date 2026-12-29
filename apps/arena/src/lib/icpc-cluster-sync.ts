@@ -30,6 +30,8 @@ import { invalidateJudgeConsoleCache } from "./icpc-judge";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import {
   awardNativeBalloonIfEligible,
+  invalidateNativeClarificationsCache,
+  invalidateNativeTeamSubmissionsCache,
   localClusterNodeId,
   revokeNativeUndeliveredBalloonIfNeeded,
 } from "./icpc-native-judge";
@@ -1080,6 +1082,8 @@ export async function applyIncomingClusterEvents(params: {
   if (insertedCount > 0) {
     bumpIcpcCacheGen();
     invalidateJudgeConsoleCache(params.contestId);
+    invalidateNativeTeamSubmissionsCache(params.contestId);
+    invalidateNativeClarificationsCache(params.contestId);
     if (balloonChanged) invalidateBalloonQueueCache(params.contestId);
     publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
     publishIcpcContestantEvent({ type: "contest_update", contestId: params.contestId });

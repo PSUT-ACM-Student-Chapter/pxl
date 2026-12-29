@@ -132,6 +132,7 @@ export function IcpcScoreboardTable({
   scope = "all",
   onScopeChange,
   showScopeToggle = false,
+  myTeamId = null,
 }: {
   problems: readonly UnifiedScoreboardProblem[];
   rows: readonly UnifiedScoreboardRow[];
@@ -142,6 +143,7 @@ export function IcpcScoreboardTable({
   scope?: IcpcStandingsScope;
   onScopeChange?: (scope: IcpcStandingsScope) => void;
   showScopeToggle?: boolean;
+  myTeamId?: string | null;
 }) {
   const stage = variant === "projector";
   const compactStage = stage && problems.length >= 10;
@@ -327,13 +329,14 @@ export function IcpcScoreboardTable({
                 const cellByLetter = new Map(r.problems.map((c) => [c.letter, c]));
                 const isUnofficial = isUnofficialCategory(r.category);
                 const categorySuffix = formatTeamCategorySuffix(r.category);
+                const isMyTeam = Boolean(r.isMe || (myTeamId && r.teamId === myTeamId));
                 return (
                   <tr
                     key={r.teamId}
                     className={
                       stage
                         ? "transition-colors hover:bg-slate-800/50"
-                        : `border-b border-line/20 ${r.isMe ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`
+                        : `border-b border-line/20 ${isMyTeam ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`
                     }
                   >
                     <td

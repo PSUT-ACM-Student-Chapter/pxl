@@ -182,7 +182,7 @@ export default async function IcpcContestHubPage({
     contestStarted && canSeeSolveCounts && contest.domjudgeContestId && problems.length > 0
       ? computeCachedContestScoreboard(contest, effective, {
           publicOnly: !effectiveStaff,
-          actorTeamId: activeTeam?.id ?? null,
+          actorTeamId: null,
           scope: effective.standingsPolicy.hubDefaultScope,
         })
           .then((board): Record<string, ProblemSolveStats> | null =>
@@ -389,6 +389,7 @@ export default async function IcpcContestHubPage({
           initialStandingsPolicy={effective.standingsPolicy}
           isStaff={effectiveStaff}
           canSubmit={Boolean(activeTeam)}
+          initialTeamId={activeTeam?.id ?? null}
           blockPostAcSubmissions={contest.blockPostAcSubmissions}
           contestantAccess={rolePolicy.contestantAccess}
           contestantAlertsEnabled={rolePolicy.notifications.contest_announcements.includes("contestant")}

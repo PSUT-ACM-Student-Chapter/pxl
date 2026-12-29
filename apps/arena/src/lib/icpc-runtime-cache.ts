@@ -9,6 +9,7 @@
 
 const globalCaches = globalThis as typeof globalThis & {
   __pxlIcpcCacheGen?: number;
+  __pxlIcpcConfigGen?: number;
   __pxlIcpcCacheSlots?: Record<string, unknown>;
 };
 
@@ -20,12 +21,33 @@ function getSlot<T>(name: string, create: () => T): T {
   return slots[name] as T;
 }
 
-/** Monotonic generation counter bumped whenever `invalidateIcpcCache()` runs. */
+/**
+ * Monotonic combined generation counter bumped by both config mutations and live
+ * submission/verdict activity. Use for activity-sensitive caches (scoreboard, judge console).
+ */
 export function getIcpcCacheGen(): number {
   return globalCaches.__pxlIcpcCacheGen ?? 0;
 }
 
+/**
+ * Monotonic config/roster generation counter bumped ONLY by admin/config/roster/policy
+ * mutations — never by normal submissions or auto-verdicts. Use for per-team auth/actor,
+ * contest metadata, problem list, role policy, and contest policy caches.
+ */
+export function getIcpcConfigGen(): number {
+  return globalCaches.__pxlIcpcConfigGen ?? 0;
+}
+
+/** Bump ONLY the activity generation counter (submissions, auto-verdicts, clarifications). */
+export function bumpIcpcActivityGen(): number {
+  const next = (globalCaches.__pxlIcpcCacheGen ?? 0) + 1;
+  globalCaches.__pxlIcpcCacheGen = next;
+  return next;
+}
+
+/** Full invalidation: bumps both config and activity generation counters (contest edits, disqualifications, role policy). */
 export function bumpIcpcCacheGen(): number {
+  globalCaches.__pxlIcpcConfigGen = (globalCaches.__pxlIcpcConfigGen ?? 0) + 1;
   const next = (globalCaches.__pxlIcpcCacheGen ?? 0) + 1;
   globalCaches.__pxlIcpcCacheGen = next;
   return next;
@@ -43,6 +65,8 @@ export class TtlSingleflightCache<T> {
   private readonly inflight = new Map<string, InflightToken<T>>();
   private readonly maxEntries: number;
   private readonly now: () => number;
+  private hitCount = 0;
+  private missCount = 0;
 
   constructor(opts?: { maxEntries?: number; now?: () => number }) {
     this.maxEntries = Math.max(1, opts?.maxEntries ?? 500);
@@ -61,7 +85,7 @@ export class TtlSingleflightCache<T> {
     }
   }
 
-  get(key: string): T | undefined {
+  private peek(key: string): T | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     if (entry.expiresAt <= this.now()) {
@@ -69,6 +93,12 @@ export class TtlSingleflightCache<T> {
       return undefined;
     }
     return entry.value;
+  }
+
+  get(key: string): T | undefined {
+    const value = this.peek(key);
+    if (value !== undefined) this.hitCount += 1;
+    return value;
   }
 
   set(key: string, value: T, ttlMs: number): void {
@@ -85,14 +115,24 @@ export class TtlSingleflightCache<T> {
     loader: () => Promise<T>,
     shouldCache: (value: T) => boolean = () => true,
   ): Promise<T> {
-    if (ttlMs <= 0) return loader();
+    if (ttlMs <= 0) {
+      this.missCount += 1;
+      return loader();
+    }
 
-    const cached = this.get(key);
-    if (cached !== undefined) return cached;
+    const cached = this.peek(key);
+    if (cached !== undefined) {
+      this.hitCount += 1;
+      return cached;
+    }
 
     const existing = this.inflight.get(key);
-    if (existing) return existing.promise;
+    if (existing) {
+      this.hitCount += 1;
+      return existing.promise;
+    }
 
+    this.missCount += 1;
     const token: InflightToken<T> = {
       promise: null as unknown as Promise<T>,
       invalidated: false,
@@ -146,6 +186,14 @@ export class TtlSingleflightCache<T> {
   get size(): number {
     return this.entries.size;
   }
+
+  get hits(): number {
+    return this.hitCount;
+  }
+
+  get misses(): number {
+    return this.missCount;
+  }
 }
 
 export function getGlobalTtlCache<T>(slotName: string, maxEntries = 500): TtlSingleflightCache<T> {
@@ -167,6 +215,8 @@ export class ByteLruSingleflightCache<T> {
   private readonly maxEntries: number;
   private readonly maxItemBytes: number;
   private currentBytes = 0;
+  private hitCount = 0;
+  private missCount = 0;
 
   constructor(opts: { maxBytes: number; maxEntries?: number; maxItemBytes?: number }) {
     this.maxBytes = Math.max(1, opts.maxBytes);
@@ -174,13 +224,19 @@ export class ByteLruSingleflightCache<T> {
     this.maxItemBytes = Math.max(1, opts.maxItemBytes ?? Math.floor(this.maxBytes / 2));
   }
 
-  get(key: string): T | undefined {
+  private peek(key: string): T | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     // Refresh recency (Map iteration order is insertion order).
     this.entries.delete(key);
     this.entries.set(key, entry);
     return entry.value;
+  }
+
+  get(key: string): T | undefined {
+    const value = this.peek(key);
+    if (value !== undefined) this.hitCount += 1;
+    return value;
   }
 
   set(key: string, value: T, rawBytes: number): void {
@@ -214,12 +270,19 @@ export class ByteLruSingleflightCache<T> {
     sizeOf: (value: T) => number,
     shouldCache: (value: T) => boolean = () => true,
   ): Promise<T> {
-    const cached = this.get(key);
-    if (cached !== undefined) return cached;
+    const cached = this.peek(key);
+    if (cached !== undefined) {
+      this.hitCount += 1;
+      return cached;
+    }
 
     const existing = this.inflight.get(key);
-    if (existing) return existing.promise;
+    if (existing) {
+      this.hitCount += 1;
+      return existing.promise;
+    }
 
+    this.missCount += 1;
     const token: InflightToken<T> = {
       promise: null as unknown as Promise<T>,
       invalidated: false,
@@ -272,6 +335,14 @@ export class ByteLruSingleflightCache<T> {
   get size(): number {
     return this.entries.size;
   }
+
+  get hits(): number {
+    return this.hitCount;
+  }
+
+  get misses(): number {
+    return this.missCount;
+  }
 }
 
 export function getGlobalByteLruCache<T>(
@@ -279,4 +350,70 @@ export function getGlobalByteLruCache<T>(
   opts: { maxBytes: number; maxEntries?: number; maxItemBytes?: number },
 ): ByteLruSingleflightCache<T> {
   return getSlot(slotName, () => new ByteLruSingleflightCache<T>(opts));
+}
+
+export type IcpcCacheSlotTelemetry = {
+  name: string;
+  entries: number;
+  bytes: number | null;
+  hits: number;
+  misses: number;
+};
+
+export type IcpcRuntimeCacheTelemetry = {
+  configGen: number;
+  activityGen: number;
+  totalEntries: number;
+  totalTrackedBytes: number;
+  totalTrackedMb: number;
+  totalHits: number;
+  totalMisses: number;
+  hitRatePct: number | null;
+  slots: IcpcCacheSlotTelemetry[];
+};
+
+/** Inspect live entry counts, byte budgets, and hit/miss ratios across all registered ICPC caches. */
+export function getIcpcCacheTelemetry(): IcpcRuntimeCacheTelemetry {
+  const rawSlots = globalCaches.__pxlIcpcCacheSlots ?? {};
+  const slots: IcpcCacheSlotTelemetry[] = [];
+  let totalEntries = 0;
+  let totalTrackedBytes = 0;
+  let totalHits = 0;
+  let totalMisses = 0;
+
+  for (const [name, instance] of Object.entries(rawSlots)) {
+    if (!instance || typeof instance !== "object") continue;
+    const maybe = instance as {
+      size?: unknown;
+      bytes?: unknown;
+      hits?: unknown;
+      misses?: unknown;
+    };
+    const entries = typeof maybe.size === "number" ? maybe.size : 0;
+    const bytes = typeof maybe.bytes === "number" ? maybe.bytes : null;
+    const hits = typeof maybe.hits === "number" ? maybe.hits : 0;
+    const misses = typeof maybe.misses === "number" ? maybe.misses : 0;
+    totalEntries += entries;
+    if (bytes !== null) totalTrackedBytes += bytes;
+    totalHits += hits;
+    totalMisses += misses;
+    slots.push({ name, entries, bytes, hits, misses });
+  }
+
+  slots.sort((a, b) => (b.bytes ?? 0) - (a.bytes ?? 0) || b.entries - a.entries);
+  const totalLookups = totalHits + totalMisses;
+  const hitRatePct = totalLookups > 0 ? Math.round((totalHits / totalLookups) * 1000) / 10 : null;
+  const totalTrackedMb = Math.round((totalTrackedBytes / (1024 * 1024)) * 10) / 10;
+
+  return {
+    configGen: getIcpcConfigGen(),
+    activityGen: getIcpcCacheGen(),
+    totalEntries,
+    totalTrackedBytes,
+    totalTrackedMb,
+    totalHits,
+    totalMisses,
+    hitRatePct,
+    slots,
+  };
 }

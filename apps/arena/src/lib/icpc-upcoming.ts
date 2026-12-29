@@ -5,7 +5,7 @@ import { db, formResponses, formTeamMembers, forms, icpcContests } from "@/db";
 import { evaluateFormAcceptingState } from "./form-capacity";
 import { extractStudentIdFromEmail } from "./form-schema";
 import { getUserRegisteredIcpcContestMap } from "./icpc-form-sync";
-import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { getGlobalTtlCache, getIcpcConfigGen } from "./icpc-runtime-cache";
 import {
   selectActiveIcpcBanner,
   toUpcomingIcpcContestItem,
@@ -49,7 +49,7 @@ const rawUserCountExpr = sql<number>`coalesce(sum(${formResponses.partySize}), 0
  * via `evaluateFormAcceptingState` only when a linked open form declares a cap.
  */
 async function loadUpcomingIcpcRows(): Promise<RawUpcomingIcpcRow[]> {
-  const gen = getIcpcCacheGen();
+  const gen = getIcpcConfigGen();
   return upcomingRowsCache.getOrLoad(
     `upcoming:g${gen}`,
     UPCOMING_CACHE_TTL_MS,
@@ -157,7 +157,7 @@ async function loadUpcomingIcpcRows(): Promise<RawUpcomingIcpcRow[]> {
         linkedFormAtCapacity: Boolean(r.linkedFormId && fullFormIds.has(r.linkedFormId)),
       }));
     },
-    () => getIcpcCacheGen() === gen,
+    () => getIcpcConfigGen() === gen,
   );
 }
 
@@ -262,14 +262,14 @@ const getCachedUserRegisteredSet = cache(
     studentId: string | null,
     items: readonly UpcomingIcpcContestItem[],
   ): Promise<ReadonlySet<string>> => {
-    const gen = getIcpcCacheGen();
+    const gen = getIcpcConfigGen();
     const scopeKey = items.map((i) => i.id).sort().join(",");
     const cacheKey = `u:${userId}:g${gen}:${scopeKey}`;
     return userBannerRegCache.getOrLoad(
       cacheKey,
       USER_BANNER_CACHE_TTL_MS,
       () => resolveUserRegisteredIds({ id: userId, email: userEmail, studentId }, items),
-      () => getIcpcCacheGen() === gen,
+      () => getIcpcConfigGen() === gen,
     );
   },
 );

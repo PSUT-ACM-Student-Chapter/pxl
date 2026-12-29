@@ -23,7 +23,7 @@ import {
 import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
 import { hmac, safeEqual } from "./crypto";
-import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { getGlobalTtlCache, getIcpcConfigGen } from "./icpc-runtime-cache";
 import { upsertIcpcTeamFiles } from "./icpc-code-archive";
 import { sanitizeTeamFilesBatch } from "./icpc-code-policy";
 import {
@@ -720,7 +720,7 @@ const icpcParticipantEnsuredCache = getGlobalTtlCache<true>("ide:icpc-participan
 
 /** Short-TTL singleflight cache for lab-login ICPC team identity on hot IDE polling routes. */
 export async function getCachedIcpcTeamIdentity(contestId: string, teamId: string) {
-  const key = `${contestId}:${teamId}:g${getIcpcCacheGen()}`;
+  const key = `${contestId}:${teamId}:c${getIcpcConfigGen()}`;
   return icpcTeamIdentityCache.getOrLoad(key, ICPC_TEAM_IDENTITY_TTL_MS, async () => {
     const [team] = await db
       .select({

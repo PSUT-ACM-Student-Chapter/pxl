@@ -19,7 +19,12 @@ import {
   type IcpcBlindHourPolicy,
 } from "./icpc-blind-hour";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
-import { isNativeBackedContest, loadNativeScoreboardInputs } from "./icpc-native-judge";
+import {
+  invalidateNativeClarificationsCache,
+  invalidateNativeTeamSubmissionsCache,
+  isNativeBackedContest,
+  loadNativeScoreboardInputs,
+} from "./icpc-native-judge";
 import {
   areIcpcStatementsOpen,
   computeContestScoreboard,
@@ -32,7 +37,12 @@ import {
   type IcpcManualVerdict,
 } from "./icpc-rules";
 import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
-import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import {
+  getGlobalByteLruCache,
+  getGlobalTtlCache,
+  getIcpcCacheGen,
+  getIcpcConfigGen,
+} from "./icpc-runtime-cache";
 import {
   evictIncrementalScoreboardView,
   getIncrementalScoreboard,
@@ -40,6 +50,7 @@ import {
   invalidateIncrementalScoreboard,
   setIncrementalScoreboard,
 } from "./icpc-scoreboard-delta";
+import { buildPreSerializedEtagPayload, type PreSerializedEtagPayload } from "./icpc-etag";
 import {
   isUnofficialCategory,
   parseStandingsPolicy,
@@ -104,12 +115,12 @@ type CachedContestPolicies = {
 const CONTEST_POLICIES_TTL_MS = 15_000;
 const contestPoliciesCache = getGlobalTtlCache<CachedContestPolicies>("icpc:contest-policies", 200);
 
-const CONTEST_BALLOONS_TTL_MS = 3_500;
+const CONTEST_BALLOONS_TTL_MS = 10_000;
 const contestBalloonsByTeamCache = getGlobalTtlCache<
   ReadonlyMap<string, Readonly<Record<string, ProblemBalloonStatus>>>
 >("icpc:contest-balloons-by-team", 100);
 
-const CONTEST_REVIEWS_TTL_MS = 3_000;
+const CONTEST_REVIEWS_TTL_MS = 10_000;
 const contestReviewsBySubCache = getGlobalTtlCache<ReadonlyMap<string, IcpcManualVerdict>>(
   "icpc:contest-reviews-by-sub",
   100,
@@ -121,14 +132,20 @@ const BALLOON_STATUS_RANK: Record<ProblemBalloonStatus, number> = {
   claimed: 3,
 };
 
+/** Targeted invalidation for contest balloons-by-team cache (called only when balloons actually change). */
+export function invalidateContestBalloonsByTeamCache(contestId: string): void {
+  contestBalloonsByTeamCache.deletePrefix(`${contestId}:`);
+}
+
 /**
  * Contest-wide singleflight cache of balloon statuses indexed by `teamId -> problemId -> status`.
- * Replaces N per-team Postgres queries on `/api/icpc/[slug]/state` with 1 query every 3.5s.
+ * Replaces N per-team Postgres queries on `/api/icpc/[slug]/state` with 1 query every 10s
+ * (invalidated immediately when a balloon is awarded, claimed, delivered, or revoked).
  */
 export async function getCachedContestBalloonsByTeam(
   contestId: string,
 ): Promise<ReadonlyMap<string, Readonly<Record<string, ProblemBalloonStatus>>>> {
-  const key = `${contestId}:g${getIcpcCacheGen()}`;
+  const key = `${contestId}:c${getIcpcConfigGen()}`;
   return contestBalloonsByTeamCache.getOrLoad(key, CONTEST_BALLOONS_TTL_MS, async () => {
     const rows = await db
       .select({
@@ -168,7 +185,7 @@ export async function getCachedContestBalloonsByTeam(
 export async function getCachedContestReviewsBySub(
   contestId: string,
 ): Promise<ReadonlyMap<string, IcpcManualVerdict>> {
-  const key = `${contestId}:g${getIcpcCacheGen()}`;
+  const key = `${contestId}:c${getIcpcConfigGen()}`;
   return contestReviewsBySubCache.getOrLoad(key, CONTEST_REVIEWS_TTL_MS, async () => {
     const rows = await db
       .select({
@@ -195,7 +212,7 @@ export async function getEffectiveContestState(
   >,
   nowMs: number = Date.now(),
 ): Promise<EffectiveContestState> {
-  const policiesKey = `${contest.id}:g${getIcpcCacheGen()}`;
+  const policiesKey = `${contest.id}:c${getIcpcConfigGen()}`;
   const { blindHourPolicy, upsolvingPolicy, standingsPolicy, codeArchivePolicy } =
     await contestPoliciesCache.getOrLoad(
       policiesKey,
@@ -275,10 +292,11 @@ type CachedScoreboardPayload = {
   solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   officialSolveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   domjudgeConnected: boolean;
+  preSerialized?: Map<string, PreSerializedEtagPayload>;
 };
 
 const SCOREBOARD_CACHE_TTL_MS = 2_500;
-const scoreboardCache = getGlobalTtlCache<CachedScoreboardPayload>("icpc:scoreboard", 100);
+const scoreboardCache = getGlobalTtlCache<CachedScoreboardPayload>("icpc:scoreboard", 24);
 
 export function invalidateContestScoreboardCache(contestId: string): void {
   const prefix = `${contestId}:`;
@@ -287,6 +305,8 @@ export function invalidateContestScoreboardCache(contestId: string): void {
   contestBalloonsByTeamCache.deletePrefix(prefix);
   contestReviewsBySubCache.deletePrefix(prefix);
   invalidateIncrementalScoreboard(contestId);
+  invalidateNativeTeamSubmissionsCache(contestId);
+  invalidateNativeClarificationsCache(contestId);
 }
 
 export function invalidateContestDomjudgeCaches(domjudgeContestId: string | null | undefined): void {
@@ -407,6 +427,10 @@ export async function computeCachedContestScoreboard(
   hasUnofficialTeams: boolean;
   solveStatsByProblemId: Record<string, ProblemSolveStats> | null;
   domjudgeConnected: boolean;
+  getOrBuildPreSerialized: (
+    variantKey: string,
+    buildHashPayload: () => Record<string, unknown>,
+  ) => PreSerializedEtagPayload;
 }> {
   const freezeCutoffMs = effective.isEffectivelyFrozen ? effective.effectiveFreezeCutoffMs : null;
   const ttlMs = opts.ttlMs ?? SCOREBOARD_CACHE_TTL_MS;
@@ -435,6 +459,10 @@ export async function computeCachedContestScoreboard(
           hasUnofficialTeams: warm.hasUnofficialTeams,
           solveStatsByProblemId,
           domjudgeConnected: true,
+          getOrBuildPreSerialized: (variantKey, buildHashPayload) =>
+            opts.actorTeamId
+              ? buildPreSerializedEtagPayload(buildHashPayload())
+              : warm.getOrBuildPreSerialized(variantKey, buildHashPayload),
         };
       }
       // Immediately evict expired or window-mismatched warm engine so verdict bursts never reuse it.
@@ -533,6 +561,7 @@ export async function computeCachedContestScoreboard(
       solveStatsByProblemId,
       officialSolveStatsByProblemId,
       domjudgeConnected: inputs.domjudgeConnected,
+      preSerialized: new Map<string, PreSerializedEtagPayload>(),
     };
   });
 
@@ -553,6 +582,18 @@ export async function computeCachedContestScoreboard(
     hasUnofficialTeams: base.hasUnofficialTeams,
     solveStatsByProblemId,
     domjudgeConnected: base.domjudgeConnected,
+    getOrBuildPreSerialized: (variantKey, buildHashPayload) => {
+      if (opts.actorTeamId) {
+        return buildPreSerializedEtagPayload(buildHashPayload());
+      }
+      const store = (base.preSerialized ??= new Map<string, PreSerializedEtagPayload>());
+      const existing = store.get(variantKey);
+      if (existing) return existing;
+      if (store.size >= 8) store.clear();
+      const built = buildPreSerializedEtagPayload(buildHashPayload());
+      store.set(variantKey, built);
+      return built;
+    },
   };
 }
 

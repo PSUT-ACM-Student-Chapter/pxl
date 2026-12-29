@@ -15,7 +15,7 @@ import { getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { listRealJudgehosts } from "@/lib/icpc-health";
 import { countPendingSubmissions, evaluateDomjudgeOpsAlerts } from "@/lib/icpc-ops-alerts";
 import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
-import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
+import { getGlobalTtlCache, getIcpcCacheGen, getIcpcCacheTelemetry } from "@/lib/icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "@/lib/icpc-staff-notify";
 
 const ADMIN_LIVE_TTL_MS = 2_500;
@@ -225,8 +225,25 @@ export async function GET(
     };
   });
 
+  const mem = process.memoryUsage();
+  const toMb = (bytes: number) => Math.round((bytes / (1024 * 1024)) * 10) / 10;
+  const cacheStats = getIcpcCacheTelemetry();
+
   return Response.json(
-    { ...payload, serverNowMs: Date.now() },
+    {
+      ...payload,
+      serverNowMs: Date.now(),
+      runtime: {
+        rssMb: toMb(mem.rss),
+        heapUsedMb: toMb(mem.heapUsed),
+        heapTotalMb: toMb(mem.heapTotal),
+        cacheHitRatePct: cacheStats.hitRatePct,
+        cacheEntries: cacheStats.totalEntries,
+        cacheMb: cacheStats.totalTrackedMb,
+        configGen: cacheStats.configGen,
+        activityGen: cacheStats.activityGen,
+      },
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
