@@ -37,9 +37,6 @@ export function validateDiscordWebhookUrl(raw) {
   if (parsed.username || parsed.password || parsed.port) {
     return { ok: false, error: "Discord webhook URL must not include credentials or a custom port." };
   }
-  if (parsed.search || parsed.hash) {
-    return { ok: false, error: "Discord webhook URL must not include query parameters or fragments." };
-  }
   if (!ALLOWED_DISCORD_HOSTS.has(parsed.hostname.toLowerCase())) {
     return { ok: false, error: "Only official discord.com webhook URLs are allowed." };
   }

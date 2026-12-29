@@ -8,7 +8,7 @@
     "start": "NODE_ENV=production node server.mjs",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-ide-protocol/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts"
+    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-ide-protocol/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -25,6 +25,7 @@
     "@pxl/analytics": "file:../../packages/pxl-analytics",
     "@pxl/ide-protocol": "file:../../packages/pxl-ide-protocol",
     "@pxl/policy": "file:../../packages/pxl-policy",
+    "@pxl/server": "file:../../packages/pxl-server",
     "@pxl/ui": "file:../../packages/pxl-ui",
     "@replit/codemirror-vim": "^6.4.0",
     "codemirror": "^6.0.2",

@@ -4,6 +4,7 @@ FROM node:24-bookworm-slim AS deps
 WORKDIR /repo/apps/reviews
 COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
 COPY packages/pxl-policy/package.json /repo/packages/pxl-policy/package.json
+COPY packages/pxl-server/package.json /repo/packages/pxl-server/package.json
 COPY apps/reviews/package.json apps/reviews/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -12,6 +13,7 @@ WORKDIR /repo/apps/reviews
 COPY --from=deps /repo/apps/reviews/node_modules ./node_modules
 COPY packages/pxl-ui /repo/packages/pxl-ui
 COPY packages/pxl-policy /repo/packages/pxl-policy
+COPY packages/pxl-server /repo/packages/pxl-server
 COPY apps/reviews ./
 ARG NEXT_PUBLIC_APP_URL=https://reviews.psutacm.com
 ARG NEXT_PUBLIC_CF_BEACON_TOKEN=

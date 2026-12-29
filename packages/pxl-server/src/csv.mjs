@@ -181,6 +181,22 @@ export function sanitizeCsvFilename(rawFilename) {
 }
 
 /**
+ * Format a single TSV cell (Google Sheets pasteable): flattens tabs and CR/LF line breaks
+ * to spaces and neutralizes spreadsheet formula triggers without adding RFC 4180 quotes.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function escapeTsvCell(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "boolean") return value ? "true" : "false";
+  const raw = value instanceof Date ? (Number.isNaN(value.getTime()) ? "" : value.toISOString()) : String(value);
+  const singleLine = raw.replace(/\r\n|\r|\n|\t/g, " ");
+  return needsFormulaNeutralization(singleLine) ? `'${singleLine}` : singleLine;
+}
+
+/**
  * Build an HTTP `Response` for a CSV file download with sanitized `Content-Disposition`,
  * UTF-8 charset, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`.
  * Accepts either `rows` (serialized via `serializeCsv`) or a pre-serialized CSV string.
@@ -195,6 +211,30 @@ export function csvResponse(filename, rowsOrCsv, opts = {}) {
   const headers = new Headers(opts?.headers);
   headers.set("content-type", "text/csv; charset=utf-8");
   headers.set("content-disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987ValueChars(utf8)}`);
+  headers.set("cache-control", "private, no-store");
+  headers.set("x-content-type-options", "nosniff");
+  return new Response(body, {
+    status: opts?.status ?? 200,
+    headers,
+  });
+}
+
+/**
+ * Build an HTTP `Response` for a TSV file download with sanitized RFC 5987 `Content-Disposition`,
+ * UTF-8 charset, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`.
+ * @param {string} filename
+ * @param {string} body
+ * @param {{ status?: number; headers?: HeadersInit }} [opts]
+ * @returns {Response}
+ */
+export function tsvResponse(filename, body, opts = {}) {
+  const base = String(filename ?? "").replace(/\.tsv$/i, "");
+  const { ascii, utf8 } = sanitizeCsvFilename(base);
+  const tsvAscii = ascii.replace(/\.csv$/i, ".tsv");
+  const tsvUtf8 = utf8.replace(/\.csv$/i, ".tsv");
+  const headers = new Headers(opts?.headers);
+  headers.set("content-type", "text/tab-separated-values; charset=utf-8");
+  headers.set("content-disposition", `attachment; filename="${tsvAscii}"; filename*=UTF-8''${encodeRfc5987ValueChars(tsvUtf8)}`);
   headers.set("cache-control", "private, no-store");
   headers.set("x-content-type-options", "nosniff");
   return new Response(body, {

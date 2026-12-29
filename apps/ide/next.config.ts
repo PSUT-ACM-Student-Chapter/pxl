@@ -67,7 +67,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: REPO_ROOT,
-  transpilePackages: ["@pxl/ui", "@pxl/policy", "@pxl/ide-protocol", "@pxl/analytics"],
+  transpilePackages: ["@pxl/ui", "@pxl/policy", "@pxl/ide-protocol", "@pxl/analytics", "@pxl/server"],
   turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   // PostHog ingestion endpoints use trailing slashes (/ingest/e/, /ingest/decide/).

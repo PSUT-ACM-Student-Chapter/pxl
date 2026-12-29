@@ -1,3 +1,4 @@
+import { escapeCsvCell, escapeTsvCell, type CsvCell } from "@pxl/server/csv";
 import { z } from "zod";
 
 // Pure data model, validation, branching/flow engine, starter templates and
@@ -1266,15 +1267,16 @@ export function summarizeQuestion(q: FormQuestion, responseAnswers: FormAnswers[
   return { kind: "text", total: values.length, values };
 }
 
-/** Escape one CSV/TSV cell with formula-injection protection. */
+/** Escape one CSV/TSV cell with formula-injection protection via `@pxl/server/csv`. */
 export function escapeSpreadsheetCell(v: unknown, delimiter: "," | "\t" = ","): string {
-  let s = v == null ? "" : v instanceof Date ? v.toISOString() : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  const normalized: CsvCell =
+    v == null || typeof v === "string" || typeof v === "number" || typeof v === "boolean" || typeof v === "bigint" || v instanceof Date
+      ? (v as CsvCell)
+      : String(v);
   if (delimiter === "\t") {
-    // Google Sheets paste: strip raw tabs/newlines inside a cell so columns stay aligned.
-    return s.replace(/\t/g, " ").replace(/\r?\n/g, " ");
+    return escapeTsvCell(normalized);
   }
-  return `"${s.replace(/"/g, '""')}"`;
+  return escapeCsvCell(normalized, { alwaysQuote: true });
 }
 
 export type ExportableResponseRow = {

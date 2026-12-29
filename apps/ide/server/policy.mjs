@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { isSafeInternalHostname, readBoundedText } from "@pxl/server/http";
+import { hmacSha256Base64Url, normalizeHmacSecret, safeEqual } from "@pxl/server/session";
 
 // Resilient, zero-dependency server-side policy cache for PXL IDE (`server.mjs`).
 // Fetches the public ETag-ed IDE feature snapshot from Arena (`GET /api/policy/snapshot?app=ide`),
@@ -13,56 +14,6 @@ const MAX_RESPONSE_BYTES = MAX_SNAPSHOT_TOKEN_BYTES + 64 * 1024;
 const SHA256_BASE64URL_LEN = 43;
 const SNAPSHOT_DOMAIN = "pxl-policy-snapshot:v1";
 const VALID_MODES = new Set(["enabled", "targeted", "read_only", "disabled"]);
-
-function safeCompare(a, b) {
-  if (typeof a !== "string" || typeof b !== "string") return false;
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ab.length !== bb.length) return false;
-  return timingSafeEqual(ab, bb);
-}
-
-function normalizeSecret(raw) {
-  const s = (raw ?? "").trim();
-  return s.length >= 16 ? s : null;
-}
-
-/** Match @pxl/policy's SSRF-safe internal HTTP host check: loopback or single-label Docker service name only. */
-function isSafeInternalHostname(hostname) {
-  const host = hostname.toLowerCase();
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return false;
-  if (!host.includes(".") && /^[a-z0-9][a-z0-9-]{0,62}$/.test(host)) return true;
-  return false;
-}
-
-async function readBoundedText(res, maxBytes) {
-  if (!res.body || typeof res.body.getReader !== "function") {
-    const text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error("Response too large");
-    return text;
-  }
-  const reader = res.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          void reader.cancel().catch(() => {});
-          throw new Error("Response too large");
-        }
-        chunks.push(value);
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
-}
 
 /**
  * @param {{ env?: Record<string, string | undefined>; nodeEnv?: string; explicitUrl?: string; runUrl?: string }} [opts]
@@ -126,15 +77,15 @@ function sanitizeFeatures(rawFeatures) {
  * @param {{ secret?: string | null; minVersion?: number }} [opts]
  */
 export function verifySignedIdeSnapshotToken(token, { secret = undefined, minVersion = 0 } = {}) {
-  const key = normalizeSecret(secret);
+  const key = normalizeHmacSecret(secret);
   if (!key || typeof token !== "string" || token.length > MAX_SNAPSHOT_TOKEN_BYTES) return null;
   const dot = token.indexOf(".");
   if (dot <= 0 || dot >= token.length - 1 || token.indexOf(".", dot + 1) !== -1) return null;
   const b64 = token.slice(0, dot);
   const sig = token.slice(dot + 1);
   if (sig.length !== SHA256_BASE64URL_LEN) return null;
-  const expected = createHmac("sha256", key).update(`${SNAPSHOT_DOMAIN}:${b64}`).digest("base64url");
-  if (!safeCompare(sig, expected)) return null;
+  const expected = hmacSha256Base64Url(key, `${SNAPSHOT_DOMAIN}:${b64}`);
+  if (!safeEqual(sig, expected)) return null;
 
   try {
     const parsed = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
@@ -194,7 +145,7 @@ export function evaluateServerIdeFeature(snapshot, key, nowMs = Date.now()) {
  */
 export function createIdeServerPolicyCache(opts = {}) {
   const snapshotUrl = opts.snapshotUrl ?? (() => resolveArenaIdeSnapshotUrl());
-  const secret = opts.secret ?? (() => normalizeSecret(process.env.PXL_SSO_SECRET));
+  const secret = opts.secret ?? (() => normalizeHmacSecret(process.env.PXL_SSO_SECRET));
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const now = opts.now ?? (() => Date.now());
   const freshTtlMs = opts.freshTtlMs ?? FRESH_TTL_MS;
@@ -226,15 +177,20 @@ export function createIdeServerPolicyCache(opts = {}) {
         });
 
         if (res.status === 304 && currentSnapshot) {
+          await res.body?.cancel?.().catch(() => {});
           lastVerifiedAt = nowMs;
           failureCount = 0;
           nextRetryAt = 0;
           return true;
         }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          await res.body?.cancel?.().catch(() => {});
+          throw new Error(`HTTP ${res.status}`);
+        }
 
-        const rawText = await readBoundedText(res, MAX_RESPONSE_BYTES);
-        const body = JSON.parse(rawText);
+        const read = await readBoundedText(res, MAX_RESPONSE_BYTES);
+        if (!read.ok) throw new Error(read.error);
+        const body = JSON.parse(read.text);
         const configuredSecret = secret();
         let nextSnap = null;
         let nextVer = currentVersion;

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { csvResponse } from "@pxl/server/csv";
 import { currentUser } from "@/lib/auth";
 import { checkFeature } from "@/lib/policy";
 import { buildTeamsCsvByMember, buildTeamsCsvByTeam } from "@/lib/team-rules";
@@ -28,12 +29,5 @@ export async function GET(request: Request) {
   const stamp = new Date().toISOString().slice(0, 10);
   const filename = `pxl-arena-teams-${format}-${status}-${stamp}.csv`;
 
-  return new NextResponse(csv, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${filename}"`,
-      "Cache-Control": "no-store",
-    },
-  });
+  return csvResponse(filename, csv);
 }

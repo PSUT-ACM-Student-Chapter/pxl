@@ -8,6 +8,7 @@ COPY packages/pxl-ide-protocol/package.json /repo/packages/pxl-ide-protocol/pack
 COPY packages/pxl-rating/package.json /repo/packages/pxl-rating/package.json
 COPY packages/pxl-experiments/package.json /repo/packages/pxl-experiments/package.json
 COPY packages/pxl-analytics/package.json /repo/packages/pxl-analytics/package.json
+COPY packages/pxl-server/package.json /repo/packages/pxl-server/package.json
 COPY apps/arena/package.json apps/arena/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -20,6 +21,7 @@ COPY packages/pxl-ide-protocol /repo/packages/pxl-ide-protocol
 COPY packages/pxl-rating /repo/packages/pxl-rating
 COPY packages/pxl-experiments /repo/packages/pxl-experiments
 COPY packages/pxl-analytics /repo/packages/pxl-analytics
+COPY packages/pxl-server /repo/packages/pxl-server
 COPY apps/arena ./
 ARG NEXT_PUBLIC_APP_URL=https://arena.psutacm.com
 ARG NEXT_PUBLIC_REVIEWS_URL=https://reviews.psutacm.com

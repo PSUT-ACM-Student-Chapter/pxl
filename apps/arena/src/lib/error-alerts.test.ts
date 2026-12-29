@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createErrorAlertReporter } from "./error-alerts";
 
-const WEBHOOK = "https://discord.example/api/webhooks/123/abc";
+const WEBHOOK = "https://discord.com/api/webhooks/1234567890123456789/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const CTX = { routerKind: "App Router", routePath: "/api/duels", routeType: "route" };
 
 function mockFetch(status = 204) {

@@ -6,7 +6,7 @@ import { contestsState, sweepFinishedRounds } from "@/lib/live";
 import { pollStaleMinidivs } from "@/lib/minidiv";
 import { notifyDailyDrops } from "@/lib/notify";
 import { runReminderAutomations } from "@/lib/reminders";
-import { safeEqual } from "@/lib/crypto";
+import { verifyCronBearerToken } from "@pxl/server/http";
 import { newRatedRounds } from "@/lib/rated-rounds";
 import { backfillCoachSubmissions, syncAll } from "@/lib/sync";
 import { purgeExpiredArenaTrash } from "@/lib/arena-trash-server";
@@ -25,9 +25,9 @@ export const maxDuration = 120;
 // Called by Coolify Scheduled Tasks every 30 minutes (light) and daily at 01:00 UTC
 // (with ?daily=1). Sends `Authorization: Bearer $CRON_SECRET`.
 export async function GET(request: Request) {
-  const secret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization") ?? "";
-  if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+  if (!verifyCronBearerToken(request.headers.get("authorization"), process.env.CRON_SECRET, 16)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
 
   // Dedicated Judge Portal & LAN profiles skip community syncs completely.
   const profile = getArenaRuntimeProfile();

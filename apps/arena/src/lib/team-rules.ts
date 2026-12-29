@@ -1,6 +1,7 @@
 // Pure rules, validation, slug/code helpers, and CSV builders for Arena Teams.
 // No DB or server-only imports so unit tests run directly with `npm test`.
 
+import { escapeCsvCell } from "@pxl/server/csv";
 import { extractStudentIdFromEmail } from "./form-schema";
 
 export const TEAM_MIN_SIZE = 2;
@@ -135,15 +136,9 @@ export function parseIdeRoomTitle(raw: string | null | undefined): { ok: true; t
   return { ok: true, title };
 }
 
-/** Escape a CSV cell safely, neutralizing spreadsheet formula prefixes (=, +, -, @, tab, CR). */
+/** Escape a CSV cell safely, neutralizing spreadsheet formula prefixes (=, +, -, @, |, tab, CR, leading whitespace/newlines). */
 export function csvCell(raw: string | number | null | undefined): string {
-  if (raw === null || raw === undefined) return "";
-  let s = String(raw);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  if (/[",\r\n]/.test(s)) {
-    return `"${s.replace(/"/g, '""')}"`;
-  }
-  return s;
+  return escapeCsvCell(raw);
 }
 
 export type TeamExportMember = {

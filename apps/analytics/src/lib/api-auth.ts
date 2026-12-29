@@ -1,69 +1,44 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import type { AnalyticsCapability } from "@pxl/policy";
+import {
+  readJsonObject as readJsonObjectShared,
+  verifySameOriginRequest as verifySameOriginShared,
+} from "@pxl/server/http";
 import { currentAnalyticsUser, type AnalyticsSessionUser } from "./auth";
 import { analyticsAppUrl } from "./sso";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
-/** Safely parse a JSON request body and verify it is a non-null plain object. */
+/** Safely parse a JSON request body with byte cap and prototype-pollution protection. */
 export async function readJsonObject(
   request: Request,
 ): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; response: NextResponse }> {
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {
-        ok: false,
-        response: NextResponse.json({ error: "Expected a JSON object body." }, { status: 400, headers: NO_STORE }),
-      };
-    }
-    return { ok: true, data: parsed as Record<string, unknown> };
-  } catch {
+  const res = await readJsonObjectShared(request);
+  if (!res.ok) {
     return {
       ok: false,
-      response: NextResponse.json({ error: "Invalid JSON payload." }, { status: 400, headers: NO_STORE }),
+      response: NextResponse.json({ error: res.error }, { status: res.status, headers: NO_STORE }),
     };
   }
+  return { ok: true, data: res.data };
 }
 
 /** Verify same-origin CSRF protection for state-changing JSON API routes. */
 export function verifySameOriginRequest(request: Request): NextResponse | null {
-  const secFetchSite = request.headers.get("sec-fetch-site");
-  if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
-    return NextResponse.json({ error: "Cross-site request rejected." }, { status: 403, headers: NO_STORE });
-  }
-
   const expectedOrigin = analyticsAppUrl();
   const isProd = process.env.NODE_ENV === "production";
-  const reqOrigin = new URL(request.url).origin;
-  const isAllowedOrigin = (candidate: string) =>
-    candidate === expectedOrigin || (!isProd && candidate === reqOrigin);
-
-  const origin = request.headers.get("origin");
-  const referer = request.headers.get("referer");
-
-  let verified = secFetchSite === "same-origin";
-
-  if (origin) {
-    if (!isAllowedOrigin(origin)) {
-      return NextResponse.json({ error: "Cross-origin request rejected." }, { status: 403, headers: NO_STORE });
-    }
-    verified = true;
-  } else if (referer) {
+  const allowed = [expectedOrigin];
+  if (!isProd) {
     try {
-      const refOrigin = new URL(referer).origin;
-      if (!isAllowedOrigin(refOrigin)) {
-        return NextResponse.json({ error: "Cross-origin request rejected." }, { status: 403, headers: NO_STORE });
-      }
-      verified = true;
+      allowed.push(new URL(request.url).origin);
     } catch {
-      return NextResponse.json({ error: "Invalid referer header." }, { status: 403, headers: NO_STORE });
+      // Ignore malformed request URL in tests.
     }
   }
-
-  if (!verified) {
-    return NextResponse.json({ error: "Missing same-origin verification." }, { status: 403, headers: NO_STORE });
+  const check = verifySameOriginShared(request, allowed);
+  if (!check.ok) {
+    return NextResponse.json({ error: check.reason }, { status: 403, headers: NO_STORE });
   }
   return null;
 }

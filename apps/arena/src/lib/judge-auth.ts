@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { safeRelativeRedirectPath } from "@pxl/server/http";
 import { hmac, safeEqual } from "./crypto";
 
 // ---------------------------------------------------------------------------
@@ -123,21 +124,13 @@ export function diagnoseForwardAuthFailure(
 
 /** Sanitize a relative redirect target on the DOMjudge host (blocks open redirects & callback loops). */
 export function sanitizeJudgeNext(raw: string | null | undefined, fallback = "/jury"): string {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_NEXT_LEN) return fallback;
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) return fallback;
-  if (/[\x00-\x1f\x7f]/.test(trimmed)) return fallback;
-  try {
-    const normalized = new URL(trimmed, "https://judge.local");
-    if (normalized.origin !== "https://judge.local") return fallback;
-    if (normalized.pathname === JUDGE_CALLBACK_PATH || normalized.pathname.startsWith(`${JUDGE_CALLBACK_PATH}/`)) {
-      return fallback;
-    }
-    return `${normalized.pathname}${normalized.search}${normalized.hash}`;
-  } catch {
+  if (!raw || raw.trim().length > MAX_NEXT_LEN) return fallback;
+  const safe = safeRelativeRedirectPath(raw, fallback);
+  const pathOnly = safe.split(/[?#]/, 1)[0] ?? "";
+  if (pathOnly === JUDGE_CALLBACK_PATH || pathOnly.startsWith(`${JUDGE_CALLBACK_PATH}/`)) {
     return fallback;
   }
+  return safe;
 }
 
 /** Mint a 60-second HMAC-signed handoff token for Arena -> DOMjudge ForwardAuth callback. */
