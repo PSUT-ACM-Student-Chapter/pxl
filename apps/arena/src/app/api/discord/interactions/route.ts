@@ -1,10 +1,11 @@
 import { after } from "next/server";
 import { hmac } from "@/lib/crypto";
-import { api, withArenaButton } from "@/lib/discord";
+import { api, DiscordError, withArenaButton } from "@/lib/discord";
 import { type Interaction, PRIVATE_COMMANDS, quickReply, type Reply, slowReply, verifyInteraction } from "@/lib/discord-bot";
+import { DUEL_HOST_MODAL_PREFIX } from "@/lib/discord-duel-ui";
 import { OPS_PREFIX, type OpsButtonResult, type OpsModalResult, opsModalFor, pressOpsButton, submitOpsModal } from "@/lib/discord-ops";
 import { safeOpsError } from "@/lib/discord-ops-ui";
-import { type ButtonResult, pressButton } from "@/lib/discord-play";
+import { type ButtonResult, type DuelHostModalResult, duelHostModalFor, pressButton, submitDuelHostModal } from "@/lib/discord-play";
 import { trackServer } from "@/lib/posthog-server";
 
 // POST /api/discord/interactions — Discord's "Interactions Endpoint URL" for
@@ -31,10 +32,26 @@ const hook = (i: Interaction, path = "/messages/@original") => `/webhooks/${i.ap
 const noPings = { allowed_mentions: { parse: [] } };
 const oops = "Something went wrong. Try again in a minute.";
 
-const followUp = (i: Interaction, body: Reply, label: string) =>
-  api(hook(i, ""), { method: "POST", body: withArenaButton({ ...noPings, ...body }) }).catch((e) =>
-    console.error(`[discord] ${label} failed`, (e as Error).message),
-  );
+const followUp = async (i: Interaction, body: Reply, label: string) => {
+  const payload = withArenaButton({ ...noPings, ...body });
+  try {
+    await api(hook(i, ""), { method: "POST", body: payload });
+  } catch (e) {
+    // On direct interaction responses, an immediate follow-up in `after()` can briefly race
+    // Discord's edge registering the interaction token (HTTP 404 / 10015). Retry once.
+    if (e instanceof DiscordError && e.status === 404) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        await api(hook(i, ""), { method: "POST", body: payload });
+        return;
+      } catch (e2) {
+        console.error(`[discord] ${label} retry failed`, (e2 as Error).message);
+        return;
+      }
+    }
+    console.error(`[discord] ${label} failed`, (e as Error).message);
+  }
+};
 
 /** Wait for `work` up to `ms`; null if it's still running (it keeps running). */
 async function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
@@ -63,6 +80,7 @@ async function editOriginal(i: Interaction, reply: Reply) {
 }
 
 const log = (what: string, i: Interaction) => console.log(`[discord] ${what} ${i.data?.name ?? i.data?.custom_id ?? `type ${i.type}`}`);
+const optVal = (i: Interaction, name: string) => i.data?.options?.find((o) => o.name === name)?.value;
 
 export async function POST(request: Request) {
   const body = await request.text();
@@ -90,6 +108,62 @@ export async function POST(request: Request) {
   } catch (e) {
     console.error("[discord] quick reply failed", (e as Error).message);
     return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: oops }) });
+  }
+
+  // Private blind duel host modal opener (/duel-host) must reply immediately with type 9.
+  if (interaction.type === 2 && interaction.data?.name === "duel-host" && presser) {
+    try {
+      const rawP1 = optVal(interaction, "player1");
+      const rawP2 = optVal(interaction, "player2");
+      const rawMin = optVal(interaction, "minutes");
+      const rawRated = optVal(interaction, "rated");
+      const res = await duelHostModalFor(presser.id, {
+        p1DiscordId: typeof rawP1 === "string" ? rawP1 : undefined,
+        p2DiscordId: typeof rawP2 === "string" ? rawP2 : undefined,
+        minutes: typeof rawMin === "number" ? rawMin : undefined,
+        rated: rawRated === true,
+      });
+      if ("modal" in res) {
+        log("duel-host modal", interaction);
+        return Response.json({ type: MODAL, data: res.modal });
+      }
+      return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: res.error, ...noPings }) });
+    } catch (e) {
+      console.error("[discord] duel-host modal open failed", (e as Error).message);
+      return Response.json({ type: MESSAGE, data: withArenaButton({ flags: PRIVATE, content: oops, ...noPings }) });
+    }
+  }
+
+  const replyModalSubmit = async (
+    work: Promise<{ ephemeral: Reply; announce?: Reply }>,
+    label: string,
+  ) => {
+    const done = await within(work, DIRECT_MS);
+    if (done) {
+      log(`${label} direct`, interaction);
+      if (done.announce) after(() => followUp(interaction, done.announce!, `${label} announce`));
+      return Response.json({ type: MESSAGE, data: withArenaButton({ ...noPings, ...done.ephemeral, flags: PRIVATE }) });
+    }
+    log(`${label} deferred`, interaction);
+    after(async () => {
+      const result = await work;
+      await editOriginal(interaction, result.ephemeral);
+      if (result.announce) await followUp(interaction, result.announce, `${label} announce`);
+      log(`${label} finished`, interaction);
+    });
+    return Response.json({ type: THINKING, data: { flags: PRIVATE } });
+  };
+
+  // Private blind duel host modal submission (type 5): reply ephemerally to host + announce spoiler-free in channel.
+  if (interaction.type === 5 && presser && interaction.data?.custom_id?.startsWith(DUEL_HOST_MODAL_PREFIX)) {
+    const customId = interaction.data.custom_id;
+    const work: Promise<DuelHostModalResult> = submitDuelHostModal(customId, interaction.data.components, presser.id).catch(
+      (e: unknown) => {
+        console.error("[discord] duel-host modal failed", customId, e instanceof Error ? e.message : e);
+        return { ephemeral: { content: oops } };
+      },
+    );
+    return replyModalSubmit(work, "duel-host modal");
   }
 
   // Modal openers (/issue, ops:issue:modal, ops:banner:modal) must reply immediately with type 9.
@@ -122,20 +196,7 @@ export async function POST(request: Request) {
         return { ephemeral: { content: safeOpsError(e, oops) } };
       },
     );
-    const done = await within(work, DIRECT_MS);
-    if (done) {
-      log("modal direct", interaction);
-      if (done.announce) after(() => followUp(interaction, done.announce!, "announce"));
-      return Response.json({ type: MESSAGE, data: withArenaButton({ ...noPings, ...done.ephemeral, flags: PRIVATE }) });
-    }
-    log("modal deferred", interaction);
-    after(async () => {
-      const result = await work;
-      await editOriginal(interaction, result.ephemeral);
-      if (result.announce) await followUp(interaction, result.announce, "announce");
-      log("modal finished", interaction);
-    });
-    return Response.json({ type: THINKING, data: { flags: PRIVATE } });
+    return replyModalSubmit(work, "ops modal");
   }
 
   // An ops control panel button press (type 3, custom_id starts with "ops:").
@@ -177,7 +238,10 @@ export async function POST(request: Request) {
     const done = await within(work, DIRECT_MS);
     if (done) {
       log("button direct", interaction);
-      if (done.edit) return Response.json({ type: UPDATE_NOW, data: withArenaButton({ ...noPings, ...done.edit }) });
+      if (done.edit) {
+        if (done.whisper) after(() => followUp(interaction, { content: done.whisper, flags: PRIVATE }, "whisper"));
+        return Response.json({ type: UPDATE_NOW, data: withArenaButton({ ...noPings, ...done.edit }) });
+      }
       return Response.json({ type: MESSAGE, data: withArenaButton({ content: done.whisper ?? oops, flags: PRIVATE, ...noPings }) });
     }
     log("button deferred", interaction);

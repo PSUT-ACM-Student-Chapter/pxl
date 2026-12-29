@@ -6,6 +6,7 @@ import { board, type BoardId, profile, seasonGains } from "./boards";
 import { hmac, safeEqual } from "./crypto";
 import { dailyView } from "./daily";
 import { api, COLOR, type Embed, getDiscordConfig, linkButton, md, pinMessage, postOrEdit, saveDiscordConfig, setupChannels, SITE, stamp } from "./discord";
+import { DUEL_SLASH_COMMANDS } from "./discord-duel-ui";
 import { duelCommand, GIMME_TOPICS, gimmeCommand, questCommand } from "./discord-play";
 import { opsCommand } from "./discord-ops";
 import type { ModalSubmitRow } from "./discord-ops-ui";
@@ -124,16 +125,7 @@ export const COMMANDS = [
   },
   { name: "gitgud", description: "Your gitgud: roll a problem, then mark it solved, reroll or abandon", options: [ratingOption("rating", "Roll a new gitgud at this rating (e.g. 1400)"), ratingOption("to", "Up to this rating, for a range (hides the exact rating)"), topicOption, divOption, letterOption] },
   { name: "gimme", description: "A problem you've never solved, to practice or make your gitgud", options: [ratingOption("rating", "Rating (default: your level)"), ratingOption("to", "Up to this rating, for a range"), topicOption, divOption, letterOption] },
-  {
-    name: "duel",
-    description: "Challenge someone to a 1v1 on a random problem neither of you has tried",
-    options: [
-      { type: USER, name: "opponent", description: "Who to challenge", required: true },
-      ratingOption("rating", "Problem rating (e.g. 1400)", true),
-      { type: INTEGER, name: "minutes", description: "How long", required: true, choices: [30, 45, 60, 90].map((m) => ({ name: `${m} min`, value: m })) },
-      { type: BOOLEAN, name: "rated", description: "Changes duel ratings (default yes)", required: false },
-    ],
-  },
+  ...DUEL_SLASH_COMMANDS,
   {
     name: "todo",
     description: "Your private to-do list (only you see the replies)",
@@ -287,7 +279,13 @@ export async function slowReply(i: Interaction): Promise<Reply> {
   if (name === "ops") return opsCommand(self.id, opt(i, "post") === "true", i.channel_id, i.guild_id);
   if (name === "gitgud") return questCommand(self.id, num(i, "rating"), opt(i, "topic"), num(i, "to"), opt(i, "div"), opt(i, "letter"));
   if (name === "gimme") return gimmeCommand(self.id, num(i, "rating"), num(i, "to"), opt(i, "topic"), opt(i, "div"), opt(i, "letter"));
-  if (name === "duel") return duelCommand(self.id, opt(i, "opponent")!, num(i, "rating")!, num(i, "minutes")!, opt(i, "rated") !== "false");
+  if (name === "duel") {
+    return duelCommand(self.id, opt(i, "opponent")!, num(i, "minutes")!, {
+      rating: num(i, "rating"),
+      problem: opt(i, "problem"),
+      rated: opt(i, "rated") !== "false",
+    });
+  }
 
   if (name === "todo") return todoCommand(self.id, subcommand(i));
 
@@ -678,7 +676,8 @@ Type these in <#${arena}>. They follow the website's menus: **play**, **compete*
 **\`/gitgud\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` Your gitgud: a problem to solve for GP (\`to\` rolls from a rating range, \`div\` + \`letter\` rolls BY LETTER, e.g. a Div. 2 D). Roll one, then **✔ I solved it** to cash in, **🔁 Reroll** or **✖ Abandon**. BY LETTER on a split problem (D1/D2): **🔀** switches versions, and after a solve **⬆ Harder version** goes on to D2.
 **\`/gimme\`** \`rating\` \`to\` \`topic\` \`div\` \`letter\` A problem you've never solved. One click makes it your gitgud.
 **\`/daily\`** Today's 4 Daily Gud problems and who took first blood.
-**\`/duel\`** \`@opponent\` \`rating\` \`minutes\` A 1v1 on a problem neither of you has tried. They get **Accept / Decline** buttons.
+**\`/duel\`** \`@opponent\` \`minutes\` \`rating\` or \`problem\` A 1v1 on a random rating or a specific Codeforces/Gym problem neither of you has tried. They get **Accept / Decline** buttons.
+**\`/duel-host\`** \`@player1\` \`@player2\` \`minutes\` Host a blind 1v1 duel for two players — you enter the hidden problem privately in a form so nobody sees it until both accept and the 20s countdown ends.
 
 ## 🏁 Compete
 **\`/contests\`** Upcoming Codeforces rounds, AtCoder contests and Mini Divs, in your own time zone.
