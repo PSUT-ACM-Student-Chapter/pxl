@@ -7,10 +7,14 @@ import {
   type IcpcBalloonBurstEvent,
 } from "@/lib/icpc-balloon-events";
 
+import {
+  jitteredSseLifetimeMs,
+  SSE_KEEPALIVE_FRAME,
+} from "@/lib/icpc-contestant-events";
+
 export const dynamic = "force-dynamic";
 
 const KEEPALIVE_MS = 25_000;
-const MAX_STREAM_MS = 30 * 60_000; // Bound stream lifetime; EventSource auto-reconnects & re-authenticates
 const encoder = new TextEncoder();
 
 /**
@@ -73,13 +77,17 @@ export async function GET(
       let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
       let lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const sendRaw = (chunk: string) => {
+      const sendBytes = (bytes: Uint8Array) => {
         if (closed) return;
         try {
-          controller.enqueue(encoder.encode(chunk));
+          controller.enqueue(bytes);
         } catch {
           teardown();
         }
+      };
+
+      const sendRaw = (chunk: string) => {
+        sendBytes(encoder.encode(chunk));
       };
 
       const teardown = () => {
@@ -113,13 +121,13 @@ export async function GET(
         onEvict,
       });
 
-      lifetimeTimer = setTimeout(teardown, MAX_STREAM_MS);
+      lifetimeTimer = setTimeout(teardown, jitteredSseLifetimeMs());
       if (typeof lifetimeTimer === "object" && "unref" in lifetimeTimer && typeof lifetimeTimer.unref === "function") {
         lifetimeTimer.unref();
       }
       keepaliveTimer = setInterval(() => {
         if (closed) return;
-        sendRaw(": keepalive\n\n");
+        sendBytes(SSE_KEEPALIVE_FRAME);
       }, KEEPALIVE_MS);
       if (typeof keepaliveTimer === "object" && "unref" in keepaliveTimer && typeof keepaliveTimer.unref === "function") {
         keepaliveTimer.unref();

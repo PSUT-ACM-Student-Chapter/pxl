@@ -3855,3 +3855,88 @@ export async function toggleContestProtectionModeAction(
     return { ok: false, error: err instanceof Error ? err.message : "Could not update Contest Protection Mode." };
   }
 }
+
+export async function updateIcpcScalingSettingsAction(
+  slug: string,
+  input: Partial<Record<string, unknown>>,
+): Promise<ActionResult & { settings?: import("@/lib/icpc-scaling-settings-core").IcpcScalingSettings }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return {
+      ok: false,
+      error: "Runtime scaling limits affect the entire VPS and require global icpc.manage permission.",
+    };
+  }
+
+  try {
+    const { saveIcpcScalingSettings } = await import("@/lib/icpc-scaling-settings");
+    const settings = await saveIcpcScalingSettings(input);
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: `Updated runtime scaling limits (SSE ${settings.sseContestantCap}, NAT IP ${settings.natLoginIpCap}, TTL ${settings.scoreboardCacheTtlMs}ms).`,
+      details: settings,
+    }).catch(() => {});
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      settings,
+      message: "Runtime scaling limits saved — takes effect immediately with zero restart.",
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not update scaling limits." };
+  }
+}
+
+export async function applyIcpcScalingPresetAction(
+  slug: string,
+  presetId: "standard" | "large",
+): Promise<ActionResult & { settings?: import("@/lib/icpc-scaling-settings-core").IcpcScalingSettings }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return {
+      ok: false,
+      error: "Runtime scaling presets affect the entire VPS and require global icpc.manage permission.",
+    };
+  }
+  if (presetId !== "standard" && presetId !== "large") {
+    return { ok: false, error: "Invalid scaling preset." };
+  }
+
+  try {
+    const { applyIcpcScalingPreset } = await import("@/lib/icpc-scaling-settings");
+    const settings = await applyIcpcScalingPreset(presetId);
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: user.name ?? user.email ?? "Admin",
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary:
+        presetId === "large"
+          ? "Applied Large Contest Preset (200–300 Teams)."
+          : "Applied Standard Scaling Preset (≤100 Teams).",
+      details: { presetId, ...settings },
+    }).catch(() => {});
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    return {
+      ok: true,
+      settings,
+      message:
+        presetId === "large"
+          ? "Applied Large Contest Preset (200–300 Teams) — 2,048 SSE cap, 400 NAT login cap, 10s scoreboard cache."
+          : "Applied Standard Scaling Preset (≤100 Teams).",
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Could not apply scaling preset." };
+  }
+}

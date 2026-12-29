@@ -16,6 +16,7 @@ import {
   subscribeSharedSse,
   withCrossTabLock,
   type OfflineQueuedSubmission,
+  type SharedSseController,
 } from "@/lib/icpc-offline-client";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestantAccess } from "@/lib/icpc-roles";
 import {
@@ -453,6 +454,7 @@ export function ContestHubClient({
   }, [tab]);
   const pollSeqRef = useRef(0);
   const kickStatePollRef = useRef<((delayMs?: number, force?: boolean) => void) | null>(null);
+  const sseControlRef = useRef<SharedSseController | null>(null);
   const hasPendingRef = useRef(false);
   const contestEndedRef = useRef(contestStatus === "ended" || contestStatus === "archived");
   const confettiCleanupRef = useRef<(() => void) | null>(null);
@@ -1376,6 +1378,7 @@ export function ContestHubClient({
                 language: item.language.toUpperCase(),
                 text: `Reconnected! Submitted queued Problem ${item.problemLetter} (${item.language.toUpperCase()}) — judging…`,
               });
+              sseControlRef.current?.reconnectNow();
               kickStatePollRef.current?.(800, true);
             } else if (res.status >= 400 && res.status < 500) {
               const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey);
@@ -1421,25 +1424,59 @@ export function ContestHubClient({
 
   useEffect(() => {
     if (!canSubmit) return;
-    return subscribeSharedSse<{
+    const unsub = subscribeSharedSse<{
       type?: string;
       submissionId?: string;
       problemLetter?: string;
+      stage?: string | null;
+      progressBucket?: 0 | 25 | 50 | 75 | 100;
       verdict?: string;
     }>({
       channelName: `pxl:icpc:sse:${slug}`,
       url: `/api/icpc/${encodeURIComponent(slug)}/stream`,
-      eventNames: ["submission_verdict", "clarification", "contest_update"],
-      onEvent: (eventName) => {
-        if (
-          eventName === "submission_verdict" ||
-          eventName === "clarification" ||
-          eventName === "contest_update"
-        ) {
+      eventNames: ["submission_progress", "submission_verdict", "clarification", "contest_update"],
+      shouldPauseWhenHidden: () => !hasPendingRef.current,
+      onControl: (ctrl) => {
+        sseControlRef.current = ctrl;
+      },
+      onEvent: (eventName, payload) => {
+        if (eventName === "submission_verdict") {
+          // Keep team-scoped verdict refreshes instant.
           kickStatePollRef.current?.(150, true);
+        } else if (
+          eventName === "clarification" ||
+          eventName === "contest_update" ||
+          eventName === "resync"
+        ) {
+          // Spread broadcast refreshes across 200-3700ms so 300 teams never stampede /state simultaneously.
+          kickStatePollRef.current?.(200 + Math.floor(Math.random() * 3_500), true);
+        } else if (eventName === "submission_progress" && payload?.submissionId) {
+          const stage = payload.stage ?? "judging";
+          const bucket = payload.progressBucket;
+          const statusLabel =
+            stage === "compiling"
+              ? "compiling…"
+              : stage === "verifying"
+                ? "verifying…"
+                : typeof bucket === "number"
+                  ? `judging ${bucket}%…`
+                  : "judging…";
+          setSubBanner((prev) => {
+            if (!prev || prev.tone !== "pending" || prev.submissionId !== payload.submissionId) {
+              return prev;
+            }
+            const prefix = prev.problemLetter
+              ? `Submitted Problem ${prev.problemLetter}${prev.language ? ` (${prev.language})` : ""}`
+              : "Submission";
+            return { ...prev, text: `${prefix} — ${statusLabel}` };
+          });
         }
       },
     });
+    return () => {
+      sseControlRef.current = null;
+      unsub();
+    };
   }, [slug, canSubmit]);
 
   function handleRestoreQueued(item: OfflineQueuedSubmission) {
@@ -1547,6 +1584,7 @@ export function ContestHubClient({
           language: submittedLang.toUpperCase(),
           text: `Submitted Problem ${probLetter} (${submittedLang.toUpperCase()}) — judging…`,
         });
+        sseControlRef.current?.reconnectNow();
         kickStatePollRef.current?.(1_500, true);
       } else {
         setSubBanner({ ok: false, tone: "error", text: data.error ?? "Submission failed." });
@@ -1686,10 +1724,10 @@ export function ContestHubClient({
                 startsAtMs={clockBounds.startsAtMs}
                 endsAtMs={clockBounds.endsAtMs}
                 offsetMsRef={clockOffsetRef}
-                onStarted={() => kickStatePollRef.current?.(Math.round(Math.random() * 1_500))}
+                onStarted={() => kickStatePollRef.current?.(Math.round(Math.random() * 4_000))}
                 onEnded={() => {
                   setLiveStatus("ended");
-                  kickStatePollRef.current?.(Math.round(Math.random() * 1_500));
+                  kickStatePollRef.current?.(Math.round(Math.random() * 4_000));
                 }}
               />
             ) : (
@@ -2265,7 +2303,7 @@ export function ContestHubClient({
               offsetMsRef={clockOffsetRef}
               onEnded={() => {
                 setLiveStatus("ended");
-                kickStatePollRef.current?.(Math.round(Math.random() * 1_500));
+                kickStatePollRef.current?.(Math.round(Math.random() * 4_000));
                 if (effectiveTab === "submit" && !liveUpsolving.active) {
                   setTab(canSeeSolveCounts ? "scoreboard" : "problems");
                 }

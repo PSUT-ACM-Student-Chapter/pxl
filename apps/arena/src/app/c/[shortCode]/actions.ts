@@ -13,62 +13,14 @@ import {
   verifyPasscode,
 } from "@/lib/icpc";
 import { getTrustedClientIp } from "@/lib/icpc-judge-invite-core";
+import { getIcpcScalingSettings } from "@/lib/icpc-scaling-settings";
+import { getSharedTeamLoginRateLimiter } from "@/lib/icpc-team-login-limit";
 
 export type LabLoginState = { error?: string };
 
-// Sliding-window rate limiters (separate bounded Maps so random-username spraying cannot evict IP buckets):
-// - 60 attempts/5m per (contest, ip)
-// - 15 attempts/5m per (contest, ip, username)
-const LOGIN_WINDOW_MS = 5 * 60_000;
-const MAX_USER_ATTEMPTS = 15;
-const MAX_IP_ATTEMPTS = 60;
-const MAX_IP_KEYS = 2000;
-const MAX_USER_KEYS = 4000;
-
-function getGlobalAttemptsMap(key: string): Map<string, number[]> {
-  const g = globalThis as Record<string, unknown>;
-  let map = g[key] as Map<string, number[]> | undefined;
-  if (!map) {
-    map = new Map<string, number[]>();
-    g[key] = map;
-  }
-  return map;
-}
-
-const ipAttempts = getGlobalAttemptsMap("__pxlIcpcTeamLoginIpAttempts__");
-const userAttempts = getGlobalAttemptsMap("__pxlIcpcTeamLoginUserAttempts__");
 // Constant dummy scrypt hash so unknown usernames take the same verification time.
 const DUMMY_HASH =
   "00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000";
-
-function checkAndRecordAttempt(
-  store: Map<string, number[]>,
-  key: string,
-  maxAttempts: number,
-  maxTrackedKeys: number,
-): boolean {
-  const now = Date.now();
-  const cutoff = now - LOGIN_WINDOW_MS;
-  const recent = (store.get(key) ?? []).filter((t) => t > cutoff);
-  if (recent.length >= maxAttempts) {
-    store.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  store.delete(key);
-  store.set(key, recent);
-  if (store.size > maxTrackedKeys) {
-    for (const [k, ts] of store) {
-      if (ts.every((t) => t <= cutoff)) store.delete(k);
-    }
-    while (store.size > maxTrackedKeys) {
-      const oldest = store.keys().next().value;
-      if (oldest === undefined) break;
-      store.delete(oldest);
-    }
-  }
-  return true;
-}
 
 async function clientIpKey(): Promise<string> {
   return getTrustedClientIp(await headers());
@@ -88,36 +40,48 @@ export async function teamPasscodeLoginAction(
     return { error: "Enter both your team username and passcode." };
   }
 
-  const ip = await clientIpKey();
-  const ipKey = `ip:${contest.id}:${ip}`;
-  // Enforce IP limit FIRST before recording any per-username bucket.
-  if (!checkAndRecordAttempt(ipAttempts, ipKey, MAX_IP_ATTEMPTS, MAX_IP_KEYS)) {
-    return { error: "Too many login attempts from this computer. Please wait a few minutes and try again." };
-  }
-  const userKey = `u:${contest.id}:${ip}:${username}`;
-  if (!checkAndRecordAttempt(userAttempts, userKey, MAX_USER_ATTEMPTS, MAX_USER_KEYS)) {
-    return { error: "Too many login attempts for this team. Please wait a few minutes and try again." };
+  const [ip, scaling] = await Promise.all([clientIpKey(), getIcpcScalingSettings()]);
+  const limiter = getSharedTeamLoginRateLimiter();
+
+  // Atomically reserve per-username verification slot (blocking parallel brute-force/scrypt DoS)
+  // while keeping the campus-NAT IP bucket strictly failure-only so 300 teams never block each other.
+  const acquired = limiter.tryAcquire({
+    contestId: contest.id,
+    ip,
+    username,
+    maxIpAttempts: scaling.natLoginIpCap,
+    maxUserAttempts: scaling.teamLoginUserCap,
+  });
+  if (!acquired.allowed) {
+    if (acquired.reason === "ip") {
+      return { error: "Too many failed login attempts from this network. Please wait a few minutes and try again." };
+    }
+    return { error: "Too many failed login attempts for this team. Please wait a few minutes and try again." };
   }
 
-  const [team] = await db
-    .select()
-    .from(icpcTeams)
-    .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeams.loginUsername, username)))
-    .limit(1);
+  let verifiedTeamId: string | null = null;
+  try {
+    const [team] = await db
+      .select()
+      .from(icpcTeams)
+      .where(and(eq(icpcTeams.contestId, contest.id), eq(icpcTeams.loginUsername, username)))
+      .limit(1);
 
-  const ok = await verifyPasscode(passcode, team ? team.passcodeHash : DUMMY_HASH);
-  if (!team || !ok) {
-    return { error: "Invalid username or passcode. Check your desk sheet and try again." };
+    const ok = await verifyPasscode(passcode, team ? team.passcodeHash : DUMMY_HASH);
+    if (!team || !ok) {
+      // Only track per-username failure buckets for real teams so random-username spraying cannot evict lockouts.
+      limiter.recordFailure({ contestId: contest.id, ip, username, recordUser: Boolean(team) });
+      return { error: "Invalid username or passcode. Check your desk sheet and try again." };
+    }
+
+    // Successful logins clear the per-team failure counter and never consume campus-NAT IP budget.
+    limiter.recordSuccess({ contestId: contest.id, username });
+    verifiedTeamId = team.id;
+  } finally {
+    acquired.release();
   }
 
-  // Successful logins do not count toward the campus-NAT IP brute-force budget.
-  userAttempts.delete(userKey);
-  const ipHits = ipAttempts.get(ipKey);
-  if (ipHits && ipHits.length > 0) {
-    ipHits.pop();
-    if (ipHits.length === 0) ipAttempts.delete(ipKey);
-  }
-  await setIcpcTeamSessionCookie(contest.id, team.id);
+  await setIcpcTeamSessionCookie(contest.id, verifiedTeamId);
   redirect(`/icpc/${contest.slug}`);
 }
 

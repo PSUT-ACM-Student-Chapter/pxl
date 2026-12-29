@@ -43,6 +43,7 @@ import {
   normalizeParticipantMode,
   normalizeRegistrationMode,
 } from "@/lib/icpc-registration";
+import { getIcpcScalingSettings, DEFAULT_ICPC_SCALING_SETTINGS } from "@/lib/icpc-scaling-settings";
 import { SourceRatingPublishBox } from "@/components/SourceRatingPublishBox";
 import { AdminContestStudio } from "./AdminContestStudio";
 import { loadDomjudgeHealth } from "./domjudge-health";
@@ -98,6 +99,7 @@ export default async function IcpcAdminStudioPage({
     contestProtectionMode,
     codeArchiveStats,
     linkedForm,
+    scalingSettings,
   ] =
     await Promise.all([
       getContestStudioData(contest.id, { includeForms: policy.can("forms.manage") }),
@@ -180,6 +182,7 @@ export default async function IcpcAdminStudioPage({
         normalizeParticipantMode(contest.participantMode),
         { includeUnimportedCount: policy.can("forms.manage") },
       ).catch(() => null),
+      getIcpcScalingSettings().catch(() => DEFAULT_ICPC_SCALING_SETTINGS),
     ]);
   const roleCountMap = new Map(roleCountsRows.map((r) => [r.roleSlug, Number(r.n)]));
   const staffUserIds = Array.from(new Set(data.staff.map((s) => s.userId)));
@@ -372,6 +375,7 @@ export default async function IcpcAdminStudioPage({
       pushPublicKey={vapidPublicKey()}
       initialProdDeployPaused={Boolean(prodDeployPause?.paused)}
       canPauseProdDeploys={Boolean(user.isAdmin && !isTestUser(user))}
+      initialScalingSettings={scalingSettings}
     />
       {contest.participantMode === "solo" && contest.arenaRated && arenaRatingConfig ? (
         <SourceRatingPublishBox

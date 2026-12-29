@@ -94,6 +94,11 @@ import {
 import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
 import { TopologyCanvasPanel } from "./TopologyCanvasPanel";
+import { ScalingLimitsPanel } from "./ScalingLimitsPanel";
+import {
+  DEFAULT_ICPC_SCALING_SETTINGS,
+  type IcpcScalingSettings,
+} from "@/lib/icpc-scaling-settings-core";
 
 const BALLOON_COLOR_PRESETS: ReadonlyArray<readonly [string, string]> = [
   ["#EF4444", "Red"],
@@ -313,6 +318,7 @@ export function AdminContestStudio({
   initialContestLockdown = false,
   initialProdDeployPaused = false,
   canPauseProdDeploys = false,
+  initialScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
 }: {
   initialTab?: StudioTab;
   initialAnchor?: string | null;
@@ -373,6 +379,7 @@ export function AdminContestStudio({
   initialContestLockdown?: boolean;
   initialProdDeployPaused?: boolean;
   canPauseProdDeploys?: boolean;
+  initialScalingSettings?: IcpcScalingSettings;
 }) {
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
@@ -3305,6 +3312,13 @@ export function AdminContestStudio({
                 Could not load Cluster Topology &amp; LAN Sync telemetry. Refresh the page to retry.
               </div>
             )}
+
+            <ScalingLimitsPanel
+              slug={contest.slug}
+              initialSettings={initialScalingSettings}
+              canManageGlobal={canGlobalManage}
+              onNotify={notify}
+            />
 
             {/* Row 2: Live Announcements + Private Hall Projector */}
             <div className="grid gap-6 xl:grid-cols-2">

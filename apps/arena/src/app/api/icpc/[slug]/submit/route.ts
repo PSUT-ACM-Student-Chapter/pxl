@@ -8,6 +8,7 @@ import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission
 import { getCachedContestReviewsBySub, getEffectiveContestState } from "@/lib/icpc-control-plane";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { softInvalidateJudgeConsoleCache } from "@/lib/icpc-judge";
+import { markContestantTeamPending } from "@/lib/icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "@/lib/icpc-judge-events";
 import { scheduleJudgeSubmissionPreRun } from "@/lib/icpc-judge-sandbox";
 import {
@@ -281,6 +282,7 @@ export async function POST(
 
       if (!nativeSub.deduplicated) {
         softInvalidateJudgeConsoleCache(contest.id);
+        markContestantTeamPending(contest.id, actor.teamId, true, undefined, nativeSub.id);
         if (isManualJudgingMode(problemJudgingMode)) {
           void notifyIcpcJudgesNewSubmissionReview({
             contestId: contest.id,

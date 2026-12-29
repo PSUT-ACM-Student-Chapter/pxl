@@ -1,23 +1,23 @@
 import { getIcpcContestBySlug } from "@/lib/icpc";
 import {
+  CAPACITY_EVICT_RETRY_MS,
+  DUPLICATE_EVICT_RETRY_MS,
+  encodeContestantResyncFrame,
+  getContestantEventReplay,
+  getLatestContestantEventId,
+  jitteredSseLifetimeMs,
   subscribeIcpcContestantEvents,
+  type ContestantEvictReason,
   type IcpcContestantEvent,
-  type IcpcContestantEventType,
 } from "@/lib/icpc-contestant-events";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
 import { verifyProjectorKey } from "@/lib/icpc-projector";
+import { getIcpcScalingSettings } from "@/lib/icpc-scaling-settings";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export const dynamic = "force-dynamic";
 
-const KEEPALIVE_MS = 25_000;
-const MAX_STREAM_MS = 30 * 60_000;
 const encoder = new TextEncoder();
-const PUBLIC_RELAY_EVENT_TYPES = new Set<IcpcContestantEventType>([
-  "scoreboard_delta",
-  "contest_update",
-  "clarification",
-]);
 
 export function OPTIONS(request: Request) {
   return ideOptionsResponse(request, "GET, OPTIONS");
@@ -25,9 +25,10 @@ export function OPTIONS(request: Request) {
 
 /**
  * GET /api/icpc/[slug]/stream
- * Scoped Server-Sent Events stream pushing real-time submission progress
- * ("Compiling" -> "Running 14/50" -> "AC") and contest updates directly to the
- * authenticated contestant/IDE session with zero polling lag.
+ * Scoped Server-Sent Events stream pushing real-time coarse submission progress
+ * ("Compiling" -> "Running 25%" -> "AC") and contest updates directly to the
+ * authenticated contestant/IDE session with O(1) fanout, 1 shared keepalive timer,
+ * pre-encoded broadcast frames, and `Last-Event-ID` ring-buffer replay.
  *
  * Also accepts the `x-projector-key` header in strict public-only mode (emitting ONLY
  * `scoreboard_delta`, `contest_update`, and broadcast `clarification` events with zero
@@ -39,7 +40,10 @@ export async function GET(
 ) {
   const cors = ideCorsHeaders(request.headers.get("origin"));
   const { slug } = await context.params;
-  const contest = await getIcpcContestBySlug(slug);
+  const [contest, scaling] = await Promise.all([
+    getIcpcContestBySlug(slug),
+    getIcpcScalingSettings(),
+  ]);
   if (!contest) {
     return Response.json(
       { ok: false, error: "Contest not found." },
@@ -76,28 +80,35 @@ export async function GET(
     actorId = teamId ? `team:${teamId}` : userId ? `user:${userId}` : "staff";
   }
 
+  const url = new URL(request.url);
+  const lastEventId =
+    request.headers.get("last-event-id") ?? url.searchParams.get("lastEventId");
+  const maxPerContest = scaling.sseContestantCap;
+
   let cleanup: (() => void) | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
       let unsub: (() => void) | null = null;
-      let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
       let lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const sendRaw = (chunk: string) => {
+      const sendBytes = (bytes: Uint8Array) => {
         if (closed) return;
         try {
-          controller.enqueue(encoder.encode(chunk));
+          controller.enqueue(bytes);
         } catch {
           teardown();
         }
       };
 
+      const sendRaw = (chunk: string) => {
+        sendBytes(encoder.encode(chunk));
+      };
+
       const teardown = () => {
         if (closed) return;
         closed = true;
-        if (keepaliveTimer) clearInterval(keepaliveTimer);
         if (lifetimeTimer) clearTimeout(lifetimeTimer);
         unsub?.();
         request.signal.removeEventListener("abort", teardown);
@@ -108,27 +119,23 @@ export async function GET(
         }
       };
 
-      const onEvent = (evt: IcpcContestantEvent) => {
-        if (isPublicRelay) {
-          if (!PUBLIC_RELAY_EVENT_TYPES.has(evt.type) || evt.teamId || evt.userId) {
-            return;
-          }
-          // Explicitly project only public fields so future private fields on IcpcContestantEvent can never leak.
-          const publicPayload: Record<string, unknown> = {
-            type: evt.type,
-            contestId: evt.contestId,
-            at: evt.at,
-          };
-          if (evt.scoreboardPatch) publicPayload.scoreboardPatch = evt.scoreboardPatch;
-          if (evt.problemId) publicPayload.problemId = evt.problemId;
-          sendRaw(`event: ${evt.type}\ndata: ${JSON.stringify(publicPayload)}\n\n`);
-          return;
+      const onEvent = (_evt: IcpcContestantEvent, preEncodedFrame?: Uint8Array) => {
+        if (preEncodedFrame) {
+          sendBytes(preEncodedFrame);
         }
-        sendRaw(`event: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`);
       };
 
-      const onEvict = () => {
-        sendRaw(`event: evicted\ndata: ${JSON.stringify({ reason: "limit" })}\n\n`);
+      const onEvict = (reason: ContestantEvictReason) => {
+        if (reason !== "error") {
+          const retryAfterMs =
+            reason === "duplicate" ? DUPLICATE_EVICT_RETRY_MS : CAPACITY_EVICT_RETRY_MS;
+          sendRaw(
+            `event: evicted\ndata: ${JSON.stringify({
+              reason,
+              retryAfterMs,
+            })}\n\n`,
+          );
+        }
         teardown();
       };
 
@@ -137,25 +144,47 @@ export async function GET(
         teamId,
         userId,
         isRelay: isPublicRelay,
+        maxPerContest,
+        sendKeepalive: sendBytes,
         onEvict,
       });
 
-      lifetimeTimer = setTimeout(teardown, MAX_STREAM_MS);
-      keepaliveTimer = setInterval(() => {
-        sendRaw(": keepalive\n\n");
-      }, KEEPALIVE_MS);
+      lifetimeTimer = setTimeout(teardown, jitteredSseLifetimeMs());
+      if (
+        typeof lifetimeTimer === "object" &&
+        "unref" in lifetimeTimer &&
+        typeof lifetimeTimer.unref === "function"
+      ) {
+        lifetimeTimer.unref();
+      }
 
       cleanup = teardown;
       request.signal.addEventListener("abort", teardown, { once: true });
 
+      const latestEventId = getLatestContestantEventId(contest.id);
       sendRaw("retry: 3000\n");
       sendRaw(
         `event: ready\ndata: ${JSON.stringify({
           ok: true,
           contestId: contest.id,
+          latestEventId,
           serverNowMs: Date.now(),
         })}\n\n`,
       );
+
+      // Replay missed broadcast events immediately from the 50-event ring buffer if Last-Event-ID was supplied.
+      if (lastEventId) {
+        const replay = getContestantEventReplay(contest.id, lastEventId, {
+          isRelay: isPublicRelay,
+        });
+        if (replay.status === "resync") {
+          sendBytes(encodeContestantResyncFrame(contest.id));
+        } else {
+          for (const frame of replay.frames) {
+            sendBytes(frame);
+          }
+        }
+      }
     },
     cancel() {
       cleanup?.();

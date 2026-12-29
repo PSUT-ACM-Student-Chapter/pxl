@@ -1143,17 +1143,17 @@ export function IcpcCockpit({
     if (status === "scheduled" && Number.isFinite(sMs)) {
       if (nowMs < sMs) {
         lastStartKickMsRef.current = 0;
-      } else if (nowMs - lastStartKickMsRef.current >= 1_500) {
+      } else if (nowMs - lastStartKickMsRef.current >= 4_500) {
         lastStartKickMsRef.current = nowMs;
-        kickPollRef.current?.(Math.round(Math.random() * 1_500));
+        kickPollRef.current?.(Math.round(Math.random() * 4_000));
       }
     }
     if ((status === "running" || status === "scheduled") && Number.isFinite(eMs)) {
       if (nowMs < eMs) {
         lastEndKickMsRef.current = 0;
-      } else if (nowMs - lastEndKickMsRef.current >= 1_500) {
+      } else if (nowMs - lastEndKickMsRef.current >= 4_500) {
         lastEndKickMsRef.current = nowMs;
-        kickPollRef.current?.(Math.round(Math.random() * 1_500));
+        kickPollRef.current?.(Math.round(Math.random() * 4_000));
       }
     }
   }, [state, nowMs]);

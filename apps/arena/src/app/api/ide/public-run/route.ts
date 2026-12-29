@@ -226,7 +226,7 @@ export async function POST(request: Request) {
     }
   }
 
-  const [priorityActive, [{ mine, total }]] = await Promise.all([
+  const [priorityActive, [{ mine, total }], scaling] = await Promise.all([
     isIcpcContestPriorityActive().catch(() => false),
     db
       .select({
@@ -235,15 +235,18 @@ export async function POST(request: Request) {
       })
       .from(publicRuns)
       .where(gte(publicRuns.at, new Date(Date.now() - 3600_000))),
+    import("@/lib/icpc-scaling-settings")
+      .then((m) => m.getIcpcScalingSettings())
+      .catch(() => null),
   ]);
 
   const netCap = authenticatedContestant
-    ? CONTEST_TEAM_RUNS_PER_HOUR
+    ? (scaling?.ideTeamRunsPerHour ?? CONTEST_TEAM_RUNS_PER_HOUR)
     : priorityActive
       ? CONTEST_PRIORITY_NETWORK_CAP
       : LIMITS.publicRunsPerHour;
   const globalCap = authenticatedContestant
-    ? CONTEST_GLOBAL_RUNS_PER_HOUR
+    ? (scaling?.ideGlobalRunsPerHour ?? CONTEST_GLOBAL_RUNS_PER_HOUR)
     : priorityActive
       ? CONTEST_PRIORITY_GLOBAL_CAP
       : GLOBAL_PUBLIC_RUNS_PER_HOUR;
