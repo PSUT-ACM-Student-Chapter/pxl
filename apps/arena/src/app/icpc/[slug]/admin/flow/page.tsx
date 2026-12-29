@@ -4,10 +4,12 @@ import { asc, count, eq, inArray } from "drizzle-orm";
 import { db, icpcBalloons, icpcProblems, icpcProblemSolutions, icpcTeams } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
+import { getDomjudgeClient } from "@/lib/icpc-client";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { shouldPollDomjudgeForBackend } from "@/lib/icpc-studio-sections";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { dateTimeFmt } from "@/components/format";
-import { loadDomjudgeHealth } from "../domjudge-health";
+import { createIdleDomjudgeHealth, loadDomjudgeHealth } from "../domjudge-health";
 import { ContestFlowPageClient } from "./ContestFlowPageClient";
 
 export const metadata: Metadata = { title: "Contest Flow & Runbook · PXL Arena" };
@@ -24,6 +26,7 @@ export default async function IcpcAdminFlowPage({
   if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) notFound();
 
   const effective = await getEffectiveContestState(contest);
+  const pollDomjudgeNow = shouldPollDomjudgeForBackend(contest.judgeBackend);
 
   const [problemRows, teamRows, balloonGroups, domjudge, prodDeployPause] = await Promise.all([
     db
@@ -54,7 +57,9 @@ export default async function IcpcAdminFlowPage({
       .from(icpcBalloons)
       .where(eq(icpcBalloons.contestId, contest.id))
       .groupBy(icpcBalloons.status),
-    loadDomjudgeHealth(contest.domjudgeContestId, effective.status, false),
+    pollDomjudgeNow
+      ? loadDomjudgeHealth(contest.domjudgeContestId, effective.status, false)
+      : Promise.resolve(createIdleDomjudgeHealth(Boolean(getDomjudgeClient()), contest.domjudgeContestId)),
     effective.status === "scheduled" || effective.status === "running"
       ? getProdDeployPauseState().catch(() => null)
       : Promise.resolve(null),
@@ -117,6 +122,7 @@ export default async function IcpcAdminFlowPage({
         freezeMinutesBeforeEnd: contest.freezeMinutesBeforeEnd,
         projectorKey: contest.projectorKey ?? null,
         domjudgeContestId: contest.domjudgeContestId?.trim() || null,
+        judgeBackend: contest.judgeBackend,
         startsAtIso: contest.startsAt.toISOString(),
         endsAtIso: contest.endsAt.toISOString(),
         startsAtLabel: dateTimeFmt.format(contest.startsAt),

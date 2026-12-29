@@ -158,6 +158,7 @@ export type StudioFlowInput = {
     freezeMinutesBeforeEnd: number;
     projectorKey: string | null;
     domjudgeContestId: string | null;
+    judgeBackend?: "native" | "domjudge" | "shadow";
     startsAtIso: string;
     endsAtIso: string;
   };
@@ -190,6 +191,7 @@ export type StudioFlowInput = {
   domjudge: {
     configured: boolean;
     ok: boolean;
+    skipped?: boolean;
     activeJudgehosts: number;
     totalJudgehosts: number;
     pendingSubmissions: number;
@@ -317,61 +319,77 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
       ? REQUIRED_ARENA_LANGUAGES.filter((id) => !enabledLangIds.has(id))
       : [];
 
+  const isPureNative = contest.judgeBackend === "native";
+  const djSkipped = isPureNative || Boolean(domjudge.skipped);
+
   let djHealthStatus: FlowStepStatus = "done";
-  let djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
-  if (!domjudge.configured) {
-    djHealthStatus = "blocker";
-    djHealthDetail = "DOMjudge API credentials are not configured on this server (Coolify env vars).";
-  } else if (!domjudge.ok) {
-    djHealthStatus = "blocker";
-    djHealthDetail = "DOMjudge API is unreachable right now. Check pxl-domjudge in Coolify.";
-  } else if (domjudge.telemetryError) {
-    djHealthStatus = "warning";
-    djHealthDetail = "DOMjudge responded, but queue/judgehost telemetry timed out. Run a fresh health check.";
-  } else if (domjudge.activeJudgehosts === 0) {
-    djHealthStatus = "blocker";
-    djHealthDetail =
-      domjudge.totalJudgehosts === 0
-        ? "0 judgehosts registered — submissions will stay PENDING until a judgehost connects."
-        : `0/${domjudge.totalJudgehosts} judgehosts online — enable or start a judgehost before launch.`;
-  } else if (missingLangs.length > 0) {
-    djHealthStatus = "warning";
-    djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts online, but missing Arena submit language(s): ${missingLangs.join(", ")}.`;
+  let djHealthDetail = djSkipped
+    ? "Native PXL judge engine active — optional DOMjudge backup is on standby."
+    : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
+  if (!djSkipped) {
+    if (!domjudge.configured) {
+      djHealthStatus = "blocker";
+      djHealthDetail = "DOMjudge API credentials are not configured on this server (Coolify env vars).";
+    } else if (!domjudge.ok) {
+      djHealthStatus = "blocker";
+      djHealthDetail = "DOMjudge API is unreachable right now. Check pxl-domjudge in Coolify.";
+    } else if (domjudge.telemetryError) {
+      djHealthStatus = "warning";
+      djHealthDetail = "DOMjudge responded, but queue/judgehost telemetry timed out. Run a fresh health check.";
+    } else if (domjudge.activeJudgehosts === 0) {
+      djHealthStatus = "blocker";
+      djHealthDetail =
+        domjudge.totalJudgehosts === 0
+          ? "0 judgehosts registered — submissions will stay PENDING until a judgehost connects."
+          : `0/${domjudge.totalJudgehosts} judgehosts online — enable or start a judgehost before launch.`;
+    } else if (missingLangs.length > 0) {
+      djHealthStatus = "warning";
+      djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts online, but missing Arena submit language(s): ${missingLangs.join(", ")}.`;
+    }
   }
 
   const stepDjHealth: FlowStep = {
     id: "domjudge-health",
     phase: "setup",
     order: 1,
-    title: "Verify DOMjudge & active judgehosts",
-    why: "Submissions stay stuck on PENDING if DOMjudge is unreachable or has 0 active judgehosts.",
+    title: djSkipped ? "Verify judge engine & workers" : "Verify DOMjudge & active judgehosts",
+    why: djSkipped
+      ? "Native PXL workers grade submissions directly without needing DOMjudge."
+      : "Submissions stay stuck on PENDING if DOMjudge is unreachable or has 0 active judgehosts.",
     status: djHealthStatus,
     detail: djHealthDetail,
     launchBlocker: djHealthStatus === "blocker",
-    primaryAction:
-      djHealthStatus === "done"
+    primaryAction: djSkipped
+      ? { kind: "tab", tab: "infra", anchorId: "studio-native-engine", label: "INSPECT ENGINE →" }
+      : djHealthStatus === "done"
         ? { kind: "health", label: "RE-CHECK HEALTH" }
         : !domjudge.configured
           ? { kind: "health", label: "CHECK HEALTH" }
           : { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
     secondaryAction:
-      djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
+      !djSkipped && djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
   };
 
   let djLinkStatus: FlowStepStatus = "done";
-  let djLinkDetail = `Linked & verified in DOMjudge (${contest.domjudgeContestId}).`;
-  if (!contest.domjudgeContestId) {
-    djLinkStatus = "blocker";
-    djLinkDetail = "No DOMjudge Contest ID linked yet. Click + CREATE IN DOMJUDGE or link an existing one.";
-  } else if (domjudge.ok && domjudge.contestLinkStatus === "not_found") {
-    djLinkStatus = "blocker";
-    djLinkDetail = `DOMjudge contest "${contest.domjudgeContestId}" was not found. Clear & recreate or fix the ID.`;
-  } else if (domjudge.ok && domjudge.contestLinkStatus === "error") {
-    djLinkStatus = "warning";
-    djLinkDetail = `Could not verify DOMjudge contest "${contest.domjudgeContestId}" right now.`;
-  } else if (!domjudge.ok) {
-    djLinkStatus = "warning";
-    djLinkDetail = `Contest ID "${contest.domjudgeContestId}" is saved, but DOMjudge is offline so it could not be verified.`;
+  let djLinkDetail = djSkipped
+    ? contest.domjudgeContestId
+      ? `Native PXL primary · optional backup DOMjudge ID "${contest.domjudgeContestId}" saved.`
+      : "Not required on pure Native PXL contests."
+    : `Linked & verified in DOMjudge (${contest.domjudgeContestId}).`;
+  if (!djSkipped) {
+    if (!contest.domjudgeContestId) {
+      djLinkStatus = "blocker";
+      djLinkDetail = "No DOMjudge Contest ID linked yet. Click + CREATE IN DOMJUDGE or link an existing one.";
+    } else if (domjudge.ok && domjudge.contestLinkStatus === "not_found") {
+      djLinkStatus = "blocker";
+      djLinkDetail = `DOMjudge contest "${contest.domjudgeContestId}" was not found. Clear & recreate or fix the ID.`;
+    } else if (domjudge.ok && domjudge.contestLinkStatus === "error") {
+      djLinkStatus = "warning";
+      djLinkDetail = `Could not verify DOMjudge contest "${contest.domjudgeContestId}" right now.`;
+    } else if (!domjudge.ok) {
+      djLinkStatus = "warning";
+      djLinkDetail = `Contest ID "${contest.domjudgeContestId}" is saved, but DOMjudge is offline so it could not be verified.`;
+    }
   }
 
   const stepDjLink: FlowStep = {

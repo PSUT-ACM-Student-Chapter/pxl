@@ -148,6 +148,7 @@ export type DomjudgeStatus = {
     frozen: string | null;
     thawed: string | null;
   } | null;
+  skipped?: boolean;
 };
 
 export type AuditLogEntry = {

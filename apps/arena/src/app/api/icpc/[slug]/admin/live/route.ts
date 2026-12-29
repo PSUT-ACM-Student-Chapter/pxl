@@ -1,8 +1,9 @@
-import { and, count, eq, gt, inArray } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNull } from "drizzle-orm";
 import {
   db,
   icpcBalloons,
   icpcClarificationClaims,
+  icpcClarifications,
   icpcJudgeAuditLog,
   icpcPrintJobs,
   icpcTeams,
@@ -17,6 +18,7 @@ import { countPendingSubmissions, evaluateDomjudgeOpsAlerts } from "@/lib/icpc-o
 import { listPendingJudgeRequests } from "@/lib/icpc-judge-invite";
 import { getGlobalTtlCache, getIcpcCacheGen, getIcpcCacheTelemetry } from "@/lib/icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "@/lib/icpc-staff-notify";
+import { shouldPollDomjudgeForBackend } from "@/lib/icpc-studio-sections";
 
 const ADMIN_LIVE_TTL_MS = 2_500;
 const adminLiveCache = getGlobalTtlCache<Record<string, unknown>>("icpc:admin-live", 100);
@@ -45,53 +47,68 @@ export async function GET(
     const nowMs = Date.now();
     const effective = await getEffectiveContestState(contest, nowMs);
     const isEffectivelyRunning = effective.status === "running";
+    const useDomjudge = shouldPollDomjudgeForBackend(contest.judgeBackend);
 
-    if (isEffectivelyRunning) {
+    if (isEffectivelyRunning && useDomjudge) {
       await syncBalloonsFromDomjudge(contest.id).catch(() => {});
     }
 
     const onlineCutoffMs = nowMs - 3 * 60_000;
     const lockoutCutoff = new Date(nowMs - 30 * 60_000);
 
-    const [balloonGroups, claimsRows, teamRows, printRows, lockoutRows, pendingJudgeRequests] = await Promise.all([
-      db
-        .select({ status: icpcBalloons.status, n: count() })
-        .from(icpcBalloons)
-        .where(eq(icpcBalloons.contestId, contest.id))
-        .groupBy(icpcBalloons.status),
-      db
-        .select({ clarificationId: icpcClarificationClaims.clarificationId })
-        .from(icpcClarificationClaims)
-        .where(eq(icpcClarificationClaims.contestId, contest.id)),
-      db
-        .select({
-          id: icpcTeams.id,
-          lastSeenAt: icpcTeams.lastSeenAt,
-          domjudgeTeamId: icpcTeams.domjudgeTeamId,
-        })
-        .from(icpcTeams)
-        .where(eq(icpcTeams.contestId, contest.id)),
-      db
-        .select({ n: count() })
-        .from(icpcPrintJobs)
-        .where(
-          and(
-            eq(icpcPrintJobs.contestId, contest.id),
-            inArray(icpcPrintJobs.status, ["queued", "printing"]),
+    const [balloonGroups, claimsRows, teamRows, printRows, lockoutRows, pendingJudgeRequests, nativeUnansweredRows] =
+      await Promise.all([
+        db
+          .select({ status: icpcBalloons.status, n: count() })
+          .from(icpcBalloons)
+          .where(eq(icpcBalloons.contestId, contest.id))
+          .groupBy(icpcBalloons.status),
+        db
+          .select({ clarificationId: icpcClarificationClaims.clarificationId })
+          .from(icpcClarificationClaims)
+          .where(eq(icpcClarificationClaims.contestId, contest.id)),
+        db
+          .select({
+            id: icpcTeams.id,
+            lastSeenAt: icpcTeams.lastSeenAt,
+            domjudgeTeamId: icpcTeams.domjudgeTeamId,
+          })
+          .from(icpcTeams)
+          .where(eq(icpcTeams.contestId, contest.id)),
+        db
+          .select({ n: count() })
+          .from(icpcPrintJobs)
+          .where(
+            and(
+              eq(icpcPrintJobs.contestId, contest.id),
+              inArray(icpcPrintJobs.status, ["queued", "printing"]),
+            ),
           ),
-        ),
-      db
-        .select({ n: count() })
-        .from(icpcJudgeAuditLog)
-        .where(
-          and(
-            eq(icpcJudgeAuditLog.contestId, contest.id),
-            eq(icpcJudgeAuditLog.action, "contest_lockout_attempt"),
-            gt(icpcJudgeAuditLog.createdAt, lockoutCutoff),
+        db
+          .select({ n: count() })
+          .from(icpcJudgeAuditLog)
+          .where(
+            and(
+              eq(icpcJudgeAuditLog.contestId, contest.id),
+              eq(icpcJudgeAuditLog.action, "contest_lockout_attempt"),
+              gt(icpcJudgeAuditLog.createdAt, lockoutCutoff),
+            ),
           ),
-        ),
-      listPendingJudgeRequests(contest.id),
-    ]);
+        listPendingJudgeRequests(contest.id),
+        !useDomjudge
+          ? db
+              .select({ id: icpcClarifications.id })
+              .from(icpcClarifications)
+              .where(
+                and(
+                  eq(icpcClarifications.contestId, contest.id),
+                  eq(icpcClarifications.authorRole, "team"),
+                  eq(icpcClarifications.answered, false),
+                  isNull(icpcClarifications.archivedAt),
+                ),
+              )
+          : Promise.resolve([]),
+      ]);
 
     const countByStatus = new Map(balloonGroups.map((g) => [g.status, Number(g.n)]));
     const claimedClarIds = new Set(claimsRows.map((c) => c.clarificationId));
@@ -122,7 +139,13 @@ export async function GET(
     const dj = getDomjudgeClient();
     const djContestId = contest.domjudgeContestId?.trim() || null;
 
-    if (dj && djContestId) {
+    if (!useDomjudge) {
+      clarsOk = true;
+      unansweredClars = nativeUnansweredRows.length;
+      for (const row of nativeUnansweredRows) {
+        if (!claimedClarIds.has(row.id)) unclaimedClars++;
+      }
+    } else if (dj && djContestId) {
       const [hostsRes, clarsRes, subsRes, judgRes] = await Promise.allSettled([
         dj.getJudgehostsCached(3_000, 2_500),
         dj.listClarificationsCached(djContestId, 3_000),
@@ -166,20 +189,22 @@ export async function GET(
       }
     }
 
-    const evalRes = evaluateDomjudgeOpsAlerts({
-      configured: Boolean(dj),
-      ok: domjudgeOk,
-      hostsOk,
-      activeJudgehosts,
-      totalJudgehosts,
-      pendingSubmissions,
-      oldestPendingSec,
-      contestStatus: effective.status,
-      telemetryError,
-      domjudgeContestLinked: Boolean(djContestId),
-    });
+    const evalRes = useDomjudge
+      ? evaluateDomjudgeOpsAlerts({
+          configured: Boolean(dj),
+          ok: domjudgeOk,
+          hostsOk,
+          activeJudgehosts,
+          totalJudgehosts,
+          pendingSubmissions,
+          oldestPendingSec,
+          contestStatus: effective.status,
+          telemetryError,
+          domjudgeContestLinked: Boolean(djContestId),
+        })
+      : { pressure: "ok" as const, alerts: [] };
 
-    if (evalRes.alerts.some((a) => a.severity === "critical")) {
+    if (useDomjudge && evalRes.alerts.some((a) => a.severity === "critical")) {
       void notifyIcpcStaffDomjudgeAlert({
         contestId: contest.id,
         slug: contest.slug,
@@ -214,6 +239,7 @@ export async function GET(
         configured: Boolean(dj),
         ok: domjudgeOk,
         hostsOk,
+        skipped: !useDomjudge,
         activeJudgehosts,
         totalJudgehosts,
         pendingSubmissions,

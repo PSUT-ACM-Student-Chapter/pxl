@@ -18,6 +18,7 @@ export function LiveOpsTelemetrySection({
     slug: string;
     status: "draft" | "scheduled" | "running" | "ended" | "archived";
     domjudgeContestId?: string | null;
+    judgeBackend?: "native" | "domjudge" | "shadow";
   };
   teams: AttendanceTeamInput[];
   initialBalloonSummary: { unclaimed: number; claimed: number; delivered: number };
@@ -61,7 +62,11 @@ export function LiveOpsTelemetrySection({
   const pendingSubs = liveTelemetry?.domjudge.pendingSubmissions ?? initialDomjudge.pendingSubmissions;
   const teamsOnline = liveTelemetry?.teamsOnlineCount ?? null;
   const isLiveOrScheduled = contest.status === "running" || contest.status === "scheduled";
-  const hostsCritical = isLiveOrScheduled && Boolean(contest.domjudgeContestId) && activeHosts === 0;
+  const hostsCritical =
+    contest.judgeBackend !== "native" &&
+    isLiveOrScheduled &&
+    Boolean(contest.domjudgeContestId) &&
+    activeHosts === 0;
 
   return (
     <div className="space-y-5">

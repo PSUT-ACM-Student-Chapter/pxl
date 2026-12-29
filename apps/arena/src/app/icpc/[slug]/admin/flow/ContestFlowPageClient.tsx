@@ -151,6 +151,7 @@ export function ContestFlowPageClient({
     freezeMinutesBeforeEnd: number;
     projectorKey: string | null;
     domjudgeContestId: string | null;
+    judgeBackend?: "native" | "domjudge" | "shadow";
     startsAtIso: string;
     endsAtIso: string;
     startsAtLabel: string;

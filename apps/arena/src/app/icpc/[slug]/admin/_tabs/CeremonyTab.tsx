@@ -32,6 +32,10 @@ export type CeremonyTabProps = {
     totalWorkspaceFiles: number;
     archivedSubmissions: number;
   };
+  ceremonyLoading?: boolean;
+  ceremonyLoaded?: boolean;
+  ceremonyError?: string | null;
+  onRetryCeremony?: () => void;
   pending: boolean;
   onRunAction: (fn: () => Promise<StudioActionResult>) => void;
   onNotify: (res: StudioActionResult) => void;
@@ -49,6 +53,10 @@ export function CeremonyTab({
   upsolvingPolicy,
   codeArchivePolicy,
   codeArchiveStats,
+  ceremonyLoading = false,
+  ceremonyLoaded = true,
+  ceremonyError = null,
+  onRetryCeremony,
   pending,
   onRunAction,
   onNotify,
@@ -626,14 +634,42 @@ export function CeremonyTab({
                 Control whether teams can view, download (.zip), and import their own IDE workspace files &amp; submissions after the contest ends, and optionally publish Accepted (AC) solutions for learning.
               </p>
             </div>
-            <div className="flex flex-wrap gap-2 font-mono text-xs shrink-0">
-              <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
-                <strong>{codeArchiveStats.teamsWithFiles}</strong> teams ·{" "}
-                <strong>{codeArchiveStats.totalWorkspaceFiles}</strong> IDE files
-              </span>
-              <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
-                <strong>{codeArchiveStats.archivedSubmissions}</strong> archived submissions
-              </span>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs shrink-0">
+              {ceremonyError ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center gap-2 border border-signal/50 bg-signal/10 px-3 py-1 text-rose-800 dark:text-rose-200"
+                >
+                  <span>{ceremonyError}</span>
+                  {onRetryCeremony && (
+                    <button
+                      type="button"
+                      onClick={onRetryCeremony}
+                      className="underline font-bold"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ) : ceremonyLoading || !ceremonyLoaded ? (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="border border-control/75 bg-surface px-3 py-1 text-ink/70"
+                >
+                  Loading archive stats…
+                </span>
+              ) : (
+                <>
+                  <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
+                    <strong>{codeArchiveStats.teamsWithFiles}</strong> teams ·{" "}
+                    <strong>{codeArchiveStats.totalWorkspaceFiles}</strong> IDE files
+                  </span>
+                  <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
+                    <strong>{codeArchiveStats.archivedSubmissions}</strong> archived submissions
+                  </span>
+                </>
+              )}
             </div>
           </div>
           <form

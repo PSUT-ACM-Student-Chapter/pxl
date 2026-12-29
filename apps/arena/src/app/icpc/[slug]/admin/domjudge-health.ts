@@ -27,7 +27,38 @@ export type DomjudgeHealthSnapshot = {
     frozen: string | null;
     thawed: string | null;
   } | null;
+  /** True when DOMjudge HTTP checks were intentionally skipped (e.g. pure Native contest SSR). */
+  skipped?: boolean;
 };
+
+/**
+ * Zero-HTTP placeholder snapshot returned for pure Native contests until an admin
+ * explicitly expands the Backup Engine (DOMjudge) disclosure.
+ */
+export function createIdleDomjudgeHealth(
+  configured: boolean,
+  domjudgeContestId?: string | null,
+): DomjudgeHealthSnapshot {
+  const djContestId = domjudgeContestId?.trim() || null;
+  return {
+    configured,
+    ok: false,
+    version: undefined,
+    activeJudgehosts: 0,
+    totalJudgehosts: 0,
+    pendingSubmissions: 0,
+    oldestPendingSec: 0,
+    queueTracked: false,
+    telemetryError: false,
+    pressure: "ok",
+    contestLinkStatus: djContestId ? "ok" : "unlinked",
+    judgehosts: [],
+    contests: [],
+    languages: [],
+    state: null,
+    skipped: true,
+  };
+}
 
 /**
  * Shared server-side DOMjudge health & contest-link snapshot used by both
