@@ -14,14 +14,14 @@ type Recent = Awaited<ReturnType<typeof recentForMarking>>;
 
 const RATING: Record<RatingStatus, { label: string; cls: string }> = {
   calibrating: { label: `CALIBRATING (${MIN_SAMPLE}+)`, cls: "bg-surface text-ink/70" },
-  ready: { label: "READY TO ADVANCE", cls: "bg-phosphor" },
-  consolidate: { label: "CONSOLIDATE", cls: "bg-amber" },
+  ready: { label: "READY TO ADVANCE", cls: "bg-phosphor text-console" },
+  consolidate: { label: "CONSOLIDATE", cls: "bg-amber text-console" },
   review: { label: "STEP DOWN / REVIEW", cls: "bg-signal text-white" },
 };
 const TAG: Record<TagStatus, { label: string; cls: string }> = {
   "more-data": { label: "MORE DATA", cls: "bg-surface text-ink/70" },
-  strong: { label: "STRONG", cls: "bg-phosphor" },
-  practice: { label: "PRACTICE", cls: "bg-amber" },
+  strong: { label: "STRONG", cls: "bg-phosphor text-console" },
+  practice: { label: "PRACTICE", cls: "bg-amber text-console" },
   critical: { label: "CRITICAL", cls: "bg-signal text-white" },
 };
 const badge = "inline-block border-2 border-line px-1.5 py-0.5 font-pixel text-[8px] leading-relaxed align-middle";
@@ -46,7 +46,34 @@ export function ProgressTable({ p, isMe }: { p: P; isMe: boolean }) {
           {isMe && <Link href={`/gitgud?rating=${p.readyFor}`} className="btn px-2 py-1 text-xs">GITGUD A {p.readyFor} ▶</Link>}
         </p>
       )}
-      <div className="overflow-x-auto">
+      {/* Mobile cards (< sm) */}
+      <ul className="space-y-2 sm:hidden">
+        {folded.length > 0 && (
+          <li className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-2 border-line-soft bg-surface p-2.5">
+            <div>
+              <div className="font-term text-lg font-semibold text-title">
+                {folded[0].rating === folded.at(-1)!.rating ? folded[0].rating : `${folded[0].rating}–${folded.at(-1)!.rating}`}
+              </div>
+              <div className="text-xs text-ink/75">all ≥80% solo</div>
+            </div>
+            <span className={`${badge} bg-phosphor text-console`}>MASTERED</span>
+          </li>
+        )}
+        {rows.map((r) => (
+          <li key={r.rating} className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-2 border-line-soft bg-surface p-2.5">
+            <div>
+              <div className="font-term text-lg font-semibold text-title tabular-nums">{r.rating}</div>
+              <div className="font-mono text-xs text-ink/75 tabular-nums">
+                {r.solo}/{r.total} solo · {pct(r.solo, r.total)}
+              </div>
+            </div>
+            <span className={`${badge} ${RATING[r.status].cls}`}>{RATING[r.status].label}</span>
+          </li>
+        ))}
+      </ul>
+
+      {/* Desktop table (sm+) */}
+      <div className="hidden overflow-x-auto sm:block">
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left font-pixel text-[8px] text-ink/70">
@@ -61,7 +88,7 @@ export function ProgressTable({ p, isMe }: { p: P; isMe: boolean }) {
               <tr>
                 <td className="p-2 font-term text-lg">{folded[0].rating === folded.at(-1)!.rating ? folded[0].rating : `${folded[0].rating}–${folded.at(-1)!.rating}`}</td>
                 <td colSpan={2} className="p-2 text-center font-term text-lg">all ≥80%</td>
-                <td className="p-2"><span className={`${badge} bg-phosphor`}>MASTERED</span></td>
+                <td className="p-2"><span className={`${badge} bg-phosphor text-console`}>MASTERED</span></td>
               </tr>
             )}
             {rows.map((r) => (
@@ -115,7 +142,7 @@ export function MarkSolves({ recent, action }: { recent: Recent; action: (form: 
               <span className="font-term text-base text-ink/75">{s.wrong > 0 ? `${s.wrong} wrong · ` : ""}solo?</span>
             )}
             {s.hinted ? (
-              <span className={`${badge} bg-amber`} title="You opened a hint from your coach before solving it.">🆘 HELP · COACH&apos;S HINT</span>
+              <span className={`${badge} bg-amber text-console`} title="You opened a hint from your coach before solving it.">🆘 HELP · COACH&apos;S HINT</span>
             ) : (
               <form action={action} className="flex gap-1">
                 <input type="hidden" name="problem" value={s.key} />
@@ -123,7 +150,7 @@ export function MarkSolves({ recent, action }: { recent: Recent; action: (form: 
                   name="value"
                   value={s.help === false ? "clear" : "solo"}
                   aria-pressed={s.help !== true}
-                  className={`${badge} ${s.help === true ? "bg-surface text-ink/70 hover:bg-phosphor/40" : "bg-phosphor"}`}
+                  className={`${badge} ${s.help === true ? "bg-surface text-ink/70 hover:bg-phosphor/40" : "bg-phosphor text-console"}`}
                 >
                   ✓ SOLO
                 </button>
@@ -131,7 +158,7 @@ export function MarkSolves({ recent, action }: { recent: Recent; action: (form: 
                   name="value"
                   value={s.help === true ? "clear" : "help"}
                   aria-pressed={s.help === true}
-                  className={`${badge} ${s.help === true ? "bg-amber" : "bg-surface text-ink/70 hover:bg-amber/40"}`}
+                  className={`${badge} ${s.help === true ? "bg-amber text-console" : "bg-surface text-ink/70 hover:bg-amber/40"}`}
                 >
                   🆘 HELP
                 </button>

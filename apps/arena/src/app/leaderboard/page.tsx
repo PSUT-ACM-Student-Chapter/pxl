@@ -283,7 +283,68 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
               </Empty>
             ) : (
               <>
-                <div className="overflow-x-auto rounded-[2px] border border-line-soft bg-surface">
+                {/* Mobile stacked cards (< md) */}
+                <ol className="space-y-2.5 md:hidden">
+                  {paged.items.map((r) => {
+                    const isMe = user?.id === r.userId;
+                    return (
+                      <li
+                        key={r.userId}
+                        className={`rounded-[2px] border-2 p-3 shadow-[2px_2px_0_0_var(--color-shadow)] ${
+                          isMe ? "border-acm bg-acm/10" : "border-line-soft bg-surface"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="grid h-8 min-w-8 shrink-0 place-items-center rounded-[2px] border-2 border-line bg-panel px-1 font-mono text-xs font-bold tabular-nums text-title">
+                              {r.rank <= 3 ? (
+                                <>
+                                  <span aria-hidden="true">{r.rank === 1 ? "🥇" : r.rank === 2 ? "🥈" : "🥉"}</span>
+                                  <span className="sr-only">Rank {r.rank}</span>
+                                </>
+                              ) : (
+                                `#${r.rank}`
+                              )}
+                            </span>
+                            <Avatar seed={r.handle ?? r.name} size={32} />
+                            <div className="min-w-0">
+                              {r.handle ? (
+                                <Link href={`/u/${encodeURIComponent(r.handle)}`} className="block truncate text-sm font-semibold text-title hover:underline">
+                                  {r.name}
+                                </Link>
+                              ) : (
+                                <span className="block truncate text-sm font-semibold text-title">{r.name}</span>
+                              )}
+                              <div className="truncate font-mono text-[11px] text-ink/65">
+                                {r.handle ?? "No CF handle"}
+                                {r.batch ? ` · Batch ${r.batch}` : ""}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="font-mono text-base font-bold tabular-nums text-title">{r.rating}</div>
+                            <div className="text-[11px]">
+                              {r.lastDelta != null ? (
+                                <ArenaDeltaText delta={r.lastDelta} oldRating={r.lastOldRating} />
+                              ) : (
+                                <span className="font-mono text-ink/45">—</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2 text-xs">
+                          <ArenaTierBadge rating={r.rating} rankLadder={config.rankLadder} provisional={r.provisional} />
+                          <span className="font-mono text-[11px] tabular-nums text-ink/75">
+                            Peak {r.maxRating} · {r.ratedCount} event{r.ratedCount === 1 ? "" : "s"}
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+
+                {/* Desktop table (md+) */}
+                <div className="hidden overflow-x-auto rounded-[2px] border border-line-soft bg-surface md:block">
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-line-soft bg-beige/30 font-mono text-xs uppercase text-ink/70">

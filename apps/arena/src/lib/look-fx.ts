@@ -748,8 +748,17 @@ export function startLookFx(opts: LookFxOptions = {}) {
     if (sound && synth) synth.sfx("spooky");
   };
 
+  const setOn = (next: boolean) => {
+    if (next === on) return;
+    on = next;
+    if (!on) synth?.stop();
+    else startMusic();
+    render();
+  };
+
   return {
     ghost,
+    setOn,
     stop() {
       synth?.stop();
       void synth?.ctx.close();

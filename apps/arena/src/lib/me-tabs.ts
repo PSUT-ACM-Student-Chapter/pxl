@@ -1,23 +1,37 @@
-export type MeTabId = "accounts" | "profile" | "notifications";
+export type MeTabId = "profile" | "notifications" | "appearance";
 
-/** Resolve `/me?tab=...` query parameter into a canonical Settings tab ID. */
+/** Resolve `/me?tab=...` query parameter (including legacy aliases) into one of the 3 canonical Settings tabs. */
 export function resolveMeTab(raw: string | string[] | undefined): MeTabId {
   const val = (Array.isArray(raw) ? raw[0] : raw)?.trim().toLowerCase();
-  if (val === "profile" || val === "settings" || val === "preferences") return "profile";
-  if (val === "notifications") return "notifications";
-  return "accounts";
+  if (val === "notifications" || val === "discord" || val === "alerts") return "notifications";
+  if (
+    val === "appearance" ||
+    val === "privacy" ||
+    val === "preferences" ||
+    val === "settings" ||
+    val === "theme" ||
+    val === "apikey"
+  ) {
+    return "appearance";
+  }
+  // Default (including legacy ?tab=accounts / ?tab=account / ?tab=profile) lands on Profile & Handle.
+  return "profile";
 }
 
-/** Resolve `/me#<hash>` deep links (such as `#batch`, `#discord`, `#handle`, `#apikey`, `#notifications`). */
+/** Resolve `/me#<hash>` deep links (such as `#handle`, `#batch`, `#discord`, `#notifications`, `#privacy`, `#apikey`). */
 export function tabFromHash(hash: string): { tab: MeTabId; anchor: string } | null {
   const h = hash.replace(/^#/, "").trim().toLowerCase();
   if (!h) return null;
-  if (h === "notifications") return { tab: "notifications", anchor: "notifications" };
-  if (h === "profile" || h === "settings" || h === "batch" || h === "privacy" || h === "preferences" || h === "cats" || h === "tips") {
-    return { tab: "profile", anchor: h === "privacy" || h === "preferences" || h === "profile" ? "settings" : h };
+  if (h === "handle" || h === "batch" || h === "profile" || h === "account" || h === "accounts") {
+    return { tab: "profile", anchor: h === "batch" ? "batch" : "handle" };
   }
-  if (h === "discord" || h === "handle" || h === "apikey" || h === "accounts" || h === "account") {
-    return { tab: "accounts", anchor: h === "account" || h === "accounts" ? "handle" : h };
+  if (h === "notifications" || h === "discord") {
+    return { tab: "notifications", anchor: h };
+  }
+  if (h === "appearance" || h === "theme" || h === "cats" || h === "tips" || h === "privacy" || h === "settings" || h === "preferences" || h === "apikey") {
+    if (h === "theme" || h === "preferences") return { tab: "appearance", anchor: "appearance" };
+    if (h === "settings") return { tab: "appearance", anchor: "privacy" };
+    return { tab: "appearance", anchor: h };
   }
   return null;
 }

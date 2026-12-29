@@ -46,7 +46,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
   }
   const allowedSet = new Set(allowedAdminSections(policy));
   if (allowedSet.size === 0) redirect("/");
-  const openFeedback = allowedSet.has("overview") || allowedSet.has("feedback") ? await newFeedbackCount() : 0;
+  const openFeedback = allowedSet.has("feedback") ? await newFeedbackCount() : 0;
   const allowed = (id: string, tabId?: string | null) => {
     if (!allowedSet.has(id)) return false;
     if (!tabId) return true;
@@ -195,7 +195,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
           ) : tab === "links" ? (
             <Links isSuper={policy.isSuper} />
           ) : (
-            <Overview allowed={allowed} openFeedback={openFeedback} isSuper={policy.isSuper} />
+            <Overview me={me} policy={policy} allowed={allowed} openFeedback={openFeedback} isSuper={policy.isSuper} />
           )}
         </section>
       </WithSideMenu>
