@@ -189,6 +189,7 @@ export function AdminContestStudio({
   canPauseProdDeploys = false,
   initialScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
   initialContestDayMode = DEFAULT_CONTEST_DAY_MODE,
+  isNonProd = false,
 }: {
   initialTab?: StudioTab;
   initialInfraSub?: InfraSubTab;
@@ -244,6 +245,7 @@ export function AdminContestStudio({
   canPauseProdDeploys?: boolean;
   initialScalingSettings?: IcpcScalingSettings;
   initialContestDayMode?: ContestDayModeConfig;
+  isNonProd?: boolean;
 }) {
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
@@ -2345,6 +2347,7 @@ export function AdminContestStudio({
           workerTotalCount={infraHealth.totalWorkers}
           infraAlertTone={infraHealth.tone}
           contestDayModeActive={contestDayMode.enabled}
+          isNonProd={isNonProd}
         />
 
         <div className="min-w-0 flex-1 space-y-6">

@@ -144,24 +144,32 @@ gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.4 -dPDFSETTINGS=/ebook \
 
 ---
 
-## 5. Staging 300-Team Stress Test (`pxl-worker loadtest`)
+## 5. Staging 300-Team Stress Test (Load-Test Studio, `icpc-lab`, or `pxl-worker loadtest`)
 
-Always run a 300-team dry run against **staging** (`arena-dev.psutacm.com` or Slim LAN — **never production**) 3–7 days before the contest:
+Always run a 300-team dry run against **staging** (`dev-arena.psutacm.com`, local Docker, or Slim LAN — **never production**) 3–7 days before the contest:
+
+- **Easiest (No Repo Clone Required):** Open **`/icpc/<staging-contest-slug>/admin/load-test`** in Staging Contest Studio to:
+  1. Provision synthetic `loadtest-team001..300` teams in 1 click (and delete them cleanly afterward).
+  2. Export a ready-to-drop `.lab-manifest.json` for a standalone prebuilt **`icpc-lab`** binary from GitHub Releases (local / Slim LAN / non-`psutacm.com` staging), **or** copy the pre-filled **`pxl-worker loadtest`** CLI command wired to `--report-url`.
+  3. Watch real traffic flow on the unified **Live Topology & Load Canvas** with live **Playbook Scorecard** grading and 1-click Arena mode toggles.
+
 ```bash
+PXL_LOADTEST_PASSWORD="<staging-team-password>" \
+PXL_LOADTEST_RUN_TOKEN="<2h-bridge-token>" \
 pxl-worker loadtest \
-  --url "https://arena-dev.psutacm.com" \
+  --url "https://dev-arena.psutacm.com" \
   --slug "<staging-contest-slug>" \
   --teams 300 \
   --duration 120s \
   --poll-interval 10s \
   --submits-per-min 180 \
   --ide-runs-per-min 100 \
-  --username-prefix "team" \
-  --password "<staging-team-password>" \
+  --username-prefix "loadtest-team" \
+  --report-url "https://dev-arena.psutacm.com/api/icpc/<staging-contest-slug>/loadtest/telemetry" \
   --fetch-pdf \
   --hidden-tab-fraction 0.25
 ```
-**Target benchmarks:** `0` HTTP 5xx errors, ETag `304` hit ratio **> 90%**, p95 `/state` & `/scoreboard` **< 150ms**, `0` SSE drops, VPS CPU **< 65%**.
+**Target benchmarks:** `0` HTTP 5xx errors, ETag `304` hit ratio **≥ 90%**, p95 `/state` & `/scoreboard` **< 150ms**, `0` SSE drops, VPS CPU **< 65%**.
 
 ---
 
