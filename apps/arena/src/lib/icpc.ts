@@ -1149,7 +1149,15 @@ export async function getContestStudioData(contestId: string, opts?: { includeFo
   const [solutions, members] = await Promise.all([
     problemIds.length > 0
       ? db
-          .select()
+          .select({
+            id: icpcProblemSolutions.id,
+            problemId: icpcProblemSolutions.problemId,
+            name: icpcProblemSolutions.name,
+            language: icpcProblemSolutions.language,
+            expectedVerdict: icpcProblemSolutions.expectedVerdict,
+            lastVerdict: icpcProblemSolutions.lastVerdict,
+            lastMaxRuntimeMs: icpcProblemSolutions.lastMaxRuntimeMs,
+          })
           .from(icpcProblemSolutions)
           .where(inArray(icpcProblemSolutions.problemId, problemIds))
           .orderBy(asc(icpcProblemSolutions.name))

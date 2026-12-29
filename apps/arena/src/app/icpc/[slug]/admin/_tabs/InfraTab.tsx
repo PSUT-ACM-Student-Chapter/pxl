@@ -88,6 +88,13 @@ export type InfraTabProps = {
   domjudge: DomjudgeStatus;
   domjudgeOpsOpen: boolean;
   onToggleDomjudgeOps: () => void;
+  infraLoaded?: boolean;
+  infraLoading?: boolean;
+  infraError?: string | null;
+  onRetryInfra?: () => void;
+  domjudgeLoading?: boolean;
+  domjudgeError?: string | null;
+  onRetryDomjudge?: () => void;
   liveTelemetry: AdminLiveTelemetry | null;
   pending: boolean;
   confirmDangerAction: string | null;
@@ -125,6 +132,13 @@ export function InfraTab({
   domjudge,
   domjudgeOpsOpen,
   onToggleDomjudgeOps,
+  infraLoaded = true,
+  infraLoading = false,
+  infraError = null,
+  onRetryInfra,
+  domjudgeLoading = false,
+  domjudgeError = null,
+  onRetryDomjudge,
   liveTelemetry,
   pending,
   confirmDangerAction,
@@ -136,9 +150,17 @@ export function InfraTab({
   const backend = nativeEngine?.judgeBackend ?? contest.judgeBackend;
   const isPureNative = backend === "native";
 
-  const liveDjOk = liveTelemetry ? liveTelemetry.domjudge.ok : domjudge.ok;
-  const liveActiveHosts = liveTelemetry?.domjudge.activeJudgehosts ?? domjudge.activeJudgehosts;
-  const liveTotalHosts = liveTelemetry?.domjudge.totalJudgehosts ?? domjudge.totalJudgehosts;
+  const liveDjOk = domjudge.skipped
+    ? false
+    : !isPureNative && liveTelemetry
+      ? liveTelemetry.domjudge.ok
+      : domjudge.ok;
+  const liveActiveHosts = !isPureNative && liveTelemetry
+    ? liveTelemetry.domjudge.activeJudgehosts
+    : domjudge.activeJudgehosts;
+  const liveTotalHosts = !isPureNative && liveTelemetry
+    ? liveTelemetry.domjudge.totalJudgehosts
+    : domjudge.totalJudgehosts;
   const onlineWorkers = workerFleet?.onlineCount ?? 0;
   const totalWorkers = workerFleet?.workers.length ?? 0;
 
@@ -198,6 +220,29 @@ export function InfraTab({
           </Badge>
         </div>
       </div>
+
+      {(infraLoading || (!infraLoaded && !infraError)) && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="rounded-[2px] border border-line-soft bg-panel/70 px-3 py-2 font-mono text-xs text-ink/70"
+        >
+          Loading cluster topology, testcase previews, and scaling limits…
+        </p>
+      )}
+      {infraError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+        >
+          <span>{infraError}</span>
+          {onRetryInfra && (
+            <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Sub-tab 1: Engine & Workers */}
       {subTab === "engine" && (
@@ -266,7 +311,9 @@ export function InfraTab({
           </div>
 
           <div id="studio-cluster-topology" className="scroll-mt-24">
-            {clusterTopology ? (
+            {infraLoading || (!infraLoaded && !infraError) ? (
+              <PanelLoading label="Cluster Topology" />
+            ) : clusterTopology ? (
               <ClusterTopologyPanel
                 slug={contest.slug}
                 origin={baseUrl}
@@ -280,9 +327,14 @@ export function InfraTab({
             ) : (
               <div
                 role="alert"
-                className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
+                className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
               >
-                Could not load Cluster Topology &amp; LAN Sync telemetry. Refresh the page to retry.
+                <span>Could not load Cluster Topology &amp; LAN Sync telemetry.</span>
+                {onRetryInfra && (
+                  <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
+                    Retry
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -346,12 +398,28 @@ export function InfraTab({
             </div>
 
             <div id="studio-scaling-limits" className="scroll-mt-24">
-              <ScalingLimitsPanel
-                slug={contest.slug}
-                initialSettings={initialScalingSettings}
-                canManageGlobal={canGlobalManage}
-                onNotify={onNotify}
-              />
+              {infraLoading || (!infraLoaded && !infraError) ? (
+                <PanelLoading label="Scaling & Limits" />
+              ) : !infraLoaded ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>Could not load Scaling &amp; Limits settings.</span>
+                  {onRetryInfra && (
+                    <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
+                      Retry
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <ScalingLimitsPanel
+                  slug={contest.slug}
+                  initialSettings={initialScalingSettings}
+                  canManageGlobal={canGlobalManage}
+                  onNotify={onNotify}
+                />
+              )}
             </div>
 
             {/* Optional Backup Engine (DOMjudge) — collapsed disclosure on pure Native contests */}
@@ -367,11 +435,17 @@ export function InfraTab({
                     </h2>
                     {isPureNative && <Badge tone="neutral">Optional Backup</Badge>}
                     <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs text-ink/75">
-                      {liveDjOk
-                        ? `${liveActiveHosts}/${liveTotalHosts} hosts · ${domjudge.languages.length} langs`
-                        : "UNREACHABLE"}
+                      {domjudgeLoading
+                        ? "CHECKING…"
+                        : domjudgeError
+                          ? "CHECK FAILED"
+                          : domjudge.skipped
+                            ? "STANDBY (ON-DEMAND)"
+                            : liveDjOk
+                              ? `${liveActiveHosts}/${liveTotalHosts} hosts · ${domjudge.languages.length} langs`
+                              : "UNREACHABLE"}
                     </span>
-                    {domjudge.version && (
+                    {!domjudge.skipped && domjudge.version && (
                       <span className="font-mono text-xs text-ink/75">v{domjudge.version}</span>
                     )}
                   </div>
@@ -396,6 +470,24 @@ export function InfraTab({
 
                 {domjudgeOpsOpen && (
                   <div id="studio-domjudge-ops-body" className="space-y-4 border-t border-line/20 pt-4">
+                    {domjudgeError ? (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                      >
+                        <span>{domjudgeError}</span>
+                        {onRetryDomjudge && (
+                          <Button type="button" variant="ghost" size="sm" onClick={onRetryDomjudge}>
+                            Retry
+                          </Button>
+                        )}
+                      </div>
+                    ) : domjudgeLoading || domjudge.skipped ? (
+                      <p role="status" aria-live="polite" className="font-mono text-xs text-ink/70">
+                        Checking DOMjudge health on demand…
+                      </p>
+                    ) : (
+                      <>
                     {(!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && liveDjOk && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3.5 py-2.5 font-term text-sm text-ink">
                         <span>
@@ -602,6 +694,8 @@ export function InfraTab({
                           </div>
                         </div>
                       </div>
+                    )}
+                      </>
                     )}
                   </div>
                 )}

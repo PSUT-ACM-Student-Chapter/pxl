@@ -251,7 +251,9 @@ export async function selfRegisterSoloIcpcAction(
   );
   invalidateIcpcCache();
   invalidateIncrementalScoreboard(contest.id);
-  revalidatePath("/", "layout");
+  if (contest.promoteInBanner) {
+    revalidatePath("/", "layout");
+  }
   revalidatePath(`/icpc/${contest.slug}`);
   revalidatePath("/icpc");
   revalidatePath("/contests");
@@ -343,7 +345,9 @@ export async function withdrawSoloIcpcAction(
 
   invalidateIcpcCache();
   invalidateIncrementalScoreboard(contest.id);
-  revalidatePath("/", "layout");
+  if (contest.promoteInBanner) {
+    revalidatePath("/", "layout");
+  }
   revalidatePath(`/icpc/${contest.slug}`);
   revalidatePath("/icpc");
   revalidatePath("/contests");
