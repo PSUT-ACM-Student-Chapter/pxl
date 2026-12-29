@@ -243,6 +243,9 @@ docker run -d --restart unless-stopped --privileged --cgroupns=private \
   join --arenas "https://arena.psutacm.com" --pool "official" --slots 4
 ```
 
+**Dedicated `ide`-pool workers (200–300 teams):**
+Keep custom sample-test runs (`ide.psutacm.com` / `POST /api/ide/public-run`) completely isolated from `P0` contest judging by running dedicated **`--pool "ide"`** workers (recommended **8–12 total slots** across 2–3 lab machines or a dedicated worker box, separate from `official` and `reference` pools). On a single-node Arena VPS, set `PXL_SINGLE_NODE=1` so IDE waiters resolve purely from the in-process callback with **0 fallback Postgres polls** (multi-node deployments delay fallback polls to 4.5s automatically). Apply the **Large Contest Preset (200–300 Teams)** in Admin Studio → **Runtime Scaling & Limits** to raise contest IDE limits (`20,000` global runs/hr, `90` runs/team/hr, `512` concurrent waiters) with zero restart.
+
 **Campus Slim LAN Arena (`infra/lan/`):**
 ```bash
 ./infra/lan/start-lan.sh \

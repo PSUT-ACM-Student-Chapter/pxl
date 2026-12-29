@@ -1,15 +1,17 @@
 import { randomInt } from "node:crypto";
-import { and, count, eq, gt, gte, lt, lte, or, sql } from "drizzle-orm";
+import { and, eq, gt, lt, lte, or } from "drizzle-orm";
 import { after } from "next/server";
 import { db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc";
 import { getGlobalTtlCache, getIcpcConfigGen } from "@/lib/icpc-runtime-cache";
+import { getIcpcScalingSettings, getIcpcScalingSettingsSync } from "@/lib/icpc-scaling-settings";
 import { LIMITS, type RunResult } from "@/lib/ide";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
 import { getIdeContestFairnessGuard } from "@/lib/ide-contest-fairness";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 import { evaluateIdePolicyForLabTeam, evaluateIdePolicyForUser, idePolicyMessage } from "@/lib/ide-policy";
+import { getSharedIdePublicRunRateLimiter } from "@/lib/ide-public-run-rate";
 import { runBody, timedRun } from "@/lib/ide-runner";
 import { dayKey } from "@/lib/scoring";
 
@@ -226,60 +228,21 @@ export async function POST(request: Request) {
     }
   }
 
-  const [priorityActive, [{ mine, total }], scaling] = await Promise.all([
+  const [priorityActive, scaling] = await Promise.all([
     isIcpcContestPriorityActive().catch(() => false),
-    db
-      .select({
-        mine: sql<number>`count(*) filter (where ${publicRuns.visitor} = ${visitor})`.mapWith(Number),
-        total: count(),
-      })
-      .from(publicRuns)
-      .where(gte(publicRuns.at, new Date(Date.now() - 3600_000))),
-    import("@/lib/icpc-scaling-settings")
-      .then((m) => m.getIcpcScalingSettings())
-      .catch(() => null),
+    getIcpcScalingSettings().catch(() => getIcpcScalingSettingsSync()),
   ]);
 
   const netCap = authenticatedContestant
-    ? (scaling?.ideTeamRunsPerHour ?? CONTEST_TEAM_RUNS_PER_HOUR)
+    ? (scaling.ideTeamRunsPerHour || CONTEST_TEAM_RUNS_PER_HOUR)
     : priorityActive
       ? CONTEST_PRIORITY_NETWORK_CAP
       : LIMITS.publicRunsPerHour;
   const globalCap = authenticatedContestant
-    ? (scaling?.ideGlobalRunsPerHour ?? CONTEST_GLOBAL_RUNS_PER_HOUR)
+    ? (scaling.ideGlobalRunsPerHour || CONTEST_GLOBAL_RUNS_PER_HOUR)
     : priorityActive
       ? CONTEST_PRIORITY_GLOBAL_CAP
       : GLOBAL_PUBLIC_RUNS_PER_HOUR;
-  if (!hasUnlimitedRuns && mine >= netCap) {
-    const retryAfterSec = 60;
-    return reply(
-      {
-        ok: false,
-        error: authenticatedContestant
-          ? "Your team hit the hourly IDE run limit — wait a moment before running again."
-          : priorityActive
-            ? "An ICPC contest is live right now — public runner capacity is temporarily reduced. Try again in a bit."
-            : "Too many runs from this network in the last hour. Try again in a bit.",
-        retryAfterSec,
-      },
-      429,
-      { "Retry-After": String(retryAfterSec) },
-    );
-  }
-  if (total >= globalCap) {
-    const retryAfterSec = 60;
-    return reply(
-      {
-        ok: false,
-        error: priorityActive
-          ? "An ICPC contest is live right now — public runner is prioritizing contest traffic. Try again soon."
-          : "The public runner is at capacity right now. Try again in a bit.",
-        retryAfterSec,
-      },
-      429,
-      { "Retry-After": String(retryAfterSec) },
-    );
-  }
 
   let fairnessToken: symbol | null = null;
   if (fairness) {
@@ -297,8 +260,47 @@ export async function POST(request: Request) {
   const { language, code, inputs } = parsed.data;
   let runResult: Awaited<ReturnType<typeof timedRun>>["result"] | undefined;
   try {
-    // Recorded before it runs, so a burst of parallel requests counts toward the limit straight away.
-    const [run] = await db.insert(publicRuns).values({ visitor, language, ok: false, ms: 0 }).returning({ id: publicRuns.id });
+    // Enforce per-visitor and global hourly budgets purely in RAM (0 synchronous Postgres COUNT(*) queries).
+    // Contest and public global budgets are tracked separately so contest traffic never locks out public IDE afterward.
+    const rate = getSharedIdePublicRunRateLimiter(
+      authenticatedContestant ? "contest" : "public",
+    ).tryConsume({
+      visitor,
+      visitorCap: netCap,
+      globalCap,
+      unlimitedVisitor: hasUnlimitedRuns,
+      unlimitedGlobal: hasUnlimitedRuns,
+    });
+    if (!rate.allowed) {
+      const retryAfterSec = 60;
+      if (rate.reason === "visitor") {
+        return reply(
+          {
+            ok: false,
+            error: authenticatedContestant
+              ? "Your team hit the hourly IDE run limit — wait a moment before running again."
+              : priorityActive
+                ? "An ICPC contest is live right now — public runner capacity is temporarily reduced. Try again in a bit."
+                : "Too many runs from this network in the last hour. Try again in a bit.",
+            retryAfterSec,
+          },
+          429,
+          { "Retry-After": String(retryAfterSec) },
+        );
+      }
+      return reply(
+        {
+          ok: false,
+          error: priorityActive
+            ? "An ICPC contest is live right now — public runner is prioritizing contest traffic. Try again soon."
+            : "The public runner is at capacity right now. Try again in a bit.",
+          retryAfterSec,
+        },
+        429,
+        { "Retry-After": String(retryAfterSec) },
+      );
+    }
+
     const { result, ok, ms } = await timedRun(language, code, inputs, {
       maxInputConcurrency: priorityActive || authenticatedContestant ? 1 : undefined,
       tier: authenticatedContestant ? "contest_ide" : "public_ide",
@@ -307,15 +309,17 @@ export async function POST(request: Request) {
       teamId: activeTeamId,
     });
     runResult = result;
-    // Defer telemetry update + occasional 30-day pruning so the IDE gets its output immediately.
-    const finish = async () => {
-      await db.update(publicRuns).set({ ok, ms }).where(eq(publicRuns.id, run.id)).catch(() => {});
-      if (randomInt(50) === 0) await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+    // Persist telemetry + occasional 30-day pruning asynchronously inside after() so the hot path does 0 public_runs DB I/O.
+    const persistTelemetry = async () => {
+      await db.insert(publicRuns).values({ visitor, language, ok, ms }).catch(() => {});
+      if (randomInt(50) === 0) {
+        await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
+      }
     };
     try {
-      after(finish);
+      after(persistTelemetry);
     } catch {
-      void finish();
+      void persistTelemetry();
     }
     return reply(result);
   } finally {

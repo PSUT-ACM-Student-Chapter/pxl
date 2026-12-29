@@ -33,7 +33,7 @@ import {
 } from "./icpc-coordinator-client";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
-import { getIcpcScalingSettingsSync } from "./icpc-scaling-settings";
+import { getIcpcScalingSettings, getIcpcScalingSettingsSync } from "./icpc-scaling-settings";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
 import { LeaseExpirationMinHeap } from "./icpc-lease-heap";
 import {
@@ -75,6 +75,7 @@ import {
   type WorkerPool,
   type WorkerStatus,
 } from "./icpc-worker-policy";
+import { resolveIdeDbFallbackSchedule } from "./ide-public-run-rate";
 import { notifyWorkersOfNewJob, waitForJobNotification } from "./icpc-worker-wakeups";
 import type { Language, RunOutput, RunResult } from "./ide";
 import { sameOutput } from "./ide";
@@ -87,7 +88,6 @@ const MAX_WARM_PROBLEMS = 64;
 const MAX_CLAIM_CANDIDATES = 32;
 const MAX_RUNS_JSON_ITEMS = 256;
 const REFERENCE_STRANDED_GRACE_MS = 60_000;
-const IDE_DB_POLL_INTERVAL_MS = 1_500;
 
 export type WorkerIsolationMode =
   | "linux_isolate"
@@ -2991,7 +2991,8 @@ export async function runIdeCodeOnNativeWorkers(params: {
     };
   }
 
-  const maxWaiters = getIcpcScalingSettingsSync().maxIdeWaiters || MAX_IDE_WAITERS;
+  const scaling = await getIcpcScalingSettings().catch(() => getIcpcScalingSettingsSync());
+  const maxWaiters = scaling.maxIdeWaiters || MAX_IDE_WAITERS;
   if (ideWaiters.size >= maxWaiters) {
     return { ok: false, error: "Too many concurrent IDE runs right now. Please try again shortly." };
   }
@@ -3001,42 +3002,71 @@ export async function runIdeCodeOnNativeWorkers(params: {
   const timeoutMs = Math.max(5_000, Math.min(45_000, params.timeoutMs ?? 25_000));
 
   let cancelWait = () => {};
-  // Wait on instant in-process callback AND periodic Postgres fallback poll (supports multi-node replicas).
+  const fallbackSchedule = resolveIdeDbFallbackSchedule();
+  // Wait on instant in-process callback; delay multi-node Postgres fallback poll to 4.5s
+  // (or skip completely when PXL_SINGLE_NODE=1) so normal <4.5s runs make 0 fallback DB queries.
   const waitPromise = new Promise<IdeJobCompletionPayload | null>((resolve) => {
     let settled = false;
+    let dbPollTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (res: IdeJobCompletionPayload | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadlineTimer);
-      clearInterval(dbPollTimer);
+      if (dbPollTimer) {
+        clearTimeout(dbPollTimer);
+        dbPollTimer = null;
+      }
       ideWaiters.delete(jobId);
       resolve(res);
     };
     cancelWait = () => finish(null);
 
     const deadlineTimer = setTimeout(() => finish(null), timeoutMs);
-    const dbPollTimer = setInterval(() => {
-      void db
-        .select({ status: judgeJobs.status, payloadJson: judgeJobs.payloadJson, lastError: judgeJobs.lastError })
-        .from(judgeJobs)
-        .where(eq(judgeJobs.id, jobId))
-        .limit(1)
-        .then(([row]) => {
-          if (!row) return;
-          if (row.status === "completed") {
-            const result = (row.payloadJson as { result?: IdeJobCompletionPayload } | null)?.result;
-            if (result) finish(result);
-          } else if (row.status === "failed" || row.status === "canceled") {
-            finish({
-              compileOutput: "",
-              compileError: false,
-              runs: [],
-              error: row.lastError ?? "IDE execution failed.",
-            });
-          }
-        })
-        .catch(() => {});
-    }, IDE_DB_POLL_INTERVAL_MS);
+    if (typeof deadlineTimer === "object" && "unref" in deadlineTimer && typeof deadlineTimer.unref === "function") {
+      deadlineTimer.unref();
+    }
+
+    const scheduleFallbackPoll = (delayMs: number) => {
+      if (settled || !fallbackSchedule.enabled) return;
+      dbPollTimer = setTimeout(() => {
+        dbPollTimer = null;
+        if (settled) return;
+        void db
+          .select({ status: judgeJobs.status, payloadJson: judgeJobs.payloadJson, lastError: judgeJobs.lastError })
+          .from(judgeJobs)
+          .where(eq(judgeJobs.id, jobId))
+          .limit(1)
+          .then(([row]) => {
+            if (settled) return;
+            if (row?.status === "completed") {
+              const result = (row.payloadJson as { result?: IdeJobCompletionPayload } | null)?.result;
+              if (result) {
+                finish(result);
+                return;
+              }
+            } else if (row?.status === "failed" || row?.status === "canceled") {
+              finish({
+                compileOutput: "",
+                compileError: false,
+                runs: [],
+                error: row.lastError ?? "IDE execution failed.",
+              });
+              return;
+            }
+            scheduleFallbackPoll(fallbackSchedule.intervalMs);
+          })
+          .catch(() => {
+            scheduleFallbackPoll(fallbackSchedule.intervalMs);
+          });
+      }, delayMs);
+      if (typeof dbPollTimer === "object" && "unref" in dbPollTimer && typeof dbPollTimer.unref === "function") {
+        dbPollTimer.unref();
+      }
+    };
+
+    if (fallbackSchedule.enabled) {
+      scheduleFallbackPoll(fallbackSchedule.initialDelayMs);
+    }
 
     ideWaiters.set(jobId, (payload) => finish(payload));
   });

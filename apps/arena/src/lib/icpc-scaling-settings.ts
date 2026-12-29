@@ -38,10 +38,12 @@ function bumpWriteSeq(): number {
 function envBaselineSettings(): IcpcScalingSettings {
   const envTeamRuns = Number(process.env.IDE_CONTEST_TEAM_RUNS_PER_HOUR);
   const envGlobalRuns = Number(process.env.IDE_CONTEST_GLOBAL_RUNS_PER_HOUR);
+  const envMaxWaiters = Number(process.env.MAX_IDE_WAITERS);
   return normalizeIcpcScalingSettings(
     {
       ideTeamRunsPerHour: Number.isFinite(envTeamRuns) && envTeamRuns > 0 ? envTeamRuns : undefined,
       ideGlobalRunsPerHour: Number.isFinite(envGlobalRuns) && envGlobalRuns > 0 ? envGlobalRuns : undefined,
+      maxIdeWaiters: Number.isFinite(envMaxWaiters) && envMaxWaiters > 0 ? envMaxWaiters : undefined,
     },
     DEFAULT_ICPC_SCALING_SETTINGS,
   );
