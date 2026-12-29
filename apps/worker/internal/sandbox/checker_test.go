@@ -62,11 +62,35 @@ int main(int argc, char* argv[]) {
 	if compiled.Protocol != "testlib" || compiled.CacheHit {
 		t.Fatalf("expected protocol=testlib cacheHit=false, got protocol=%q cacheHit=%v", compiled.Protocol, compiled.CacheHit)
 	}
+	pinPath := filepath.Join(compiled.Dir, cas.CompileCachePinnedMarker)
+	if info, statErr := os.Lstat(pinPath); statErr != nil || !info.Mode().IsRegular() {
+		t.Fatalf("expected compiled custom checker to write %s marker: err=%v", cas.CompileCachePinnedMarker, statErr)
+	}
 
-	// Second compile with identical files MUST hit compile cache.
+	// Removing .pxl-pinned and reading from cache must self-heal the pin marker.
+	_ = os.Remove(pinPath)
+	// Second compile with identical files MUST hit compile cache and re-create .pxl-pinned.
 	compiled2, err := eng.CompileCustomChecker(ctx, spec)
 	if err != nil || !compiled2.CacheHit {
 		t.Fatalf("expected compile cache hit on second call: hit=%v err=%v", compiled2 != nil && compiled2.CacheHit, err)
+	}
+	if _, statErr := os.Lstat(pinPath); statErr != nil {
+		t.Fatalf("expected readCachedChecker to self-heal %s marker: err=%v", cas.CompileCachePinnedMarker, statErr)
+	}
+
+	// Untrusted archive containing a forged .pxl-pinned file that fails to compile must NOT leave .pxl-pinned in cacheDir.
+	brokenSpec := CustomCheckerSpec{
+		Files: []CheckerFile{
+			{Path: "checker/checker.cpp", Bytes: []byte("int main( { broken syntax")},
+			{Path: "checker/" + cas.CompileCachePinnedMarker, Bytes: []byte("forged")},
+		},
+	}
+	brokenCompiled, err := eng.CompileCustomChecker(ctx, brokenSpec)
+	if err != nil || !brokenCompiled.CompileError {
+		t.Fatalf("expected CE for broken checker, got compiled=%+v err=%v", brokenCompiled, err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(brokenCompiled.Dir, cas.CompileCachePinnedMarker)); !os.IsNotExist(statErr) {
+		t.Fatalf("expected forged %s marker to be stripped on failed checker compile", cas.CompileCachePinnedMarker)
 	}
 
 	tmp := t.TempDir()

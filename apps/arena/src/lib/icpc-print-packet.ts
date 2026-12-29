@@ -49,6 +49,7 @@ export type PrintPacketPdfOptions = {
   includeFullStatements: boolean;
   duplexBlankBack: boolean;
   watermark: boolean;
+  omitLoginQr?: boolean;
 };
 
 /**
@@ -427,7 +428,8 @@ export async function buildPrintPacketPdf(options: PrintPacketPdfOptions): Promi
   }
 
   const contentW = A4_W - MARGIN * 2;
-  const loginQrMatrix = options.teams.length > 0 ? encodeQrMatrix(options.loginUrl) : null;
+  const loginQrMatrix =
+    options.teams.length > 0 && !options.omitLoginQr ? encodeQrMatrix(options.loginUrl) : null;
 
   const statementPagesPerTeam = options.includeFullStatements
     ? embeddedProblems.reduce((sum, item) => sum + (item.pages && item.pages.length > 0 ? item.pages.length : 1), 0)
@@ -719,27 +721,30 @@ export async function buildPrintPacketPdf(options: PrintPacketPdfOptions): Promi
       borderWidth: 0.8,
       borderColor: rgb(0.6, 0.6, 0.6),
     });
-    const loginQrX = A4_W - MARGIN - 134;
-    creds.drawRectangle({
-      x: loginQrX,
-      y: cy + 6,
-      width: 128,
-      height: 64,
-      color: rgb(1, 1, 1),
-      borderWidth: 0.8,
-      borderColor: rgb(0, 0, 0),
-    });
-    if (loginQrMatrix) {
-      drawQrMatrixOnPage(creds, loginQrMatrix, loginQrX + 4, cy + 10, 56);
+    const omitLoginQr = Boolean(options.omitLoginQr);
+    if (!omitLoginQr) {
+      const loginQrX = A4_W - MARGIN - 134;
+      creds.drawRectangle({
+        x: loginQrX,
+        y: cy + 6,
+        width: 128,
+        height: 64,
+        color: rgb(1, 1, 1),
+        borderWidth: 0.8,
+        borderColor: rgb(0, 0, 0),
+      });
+      if (loginQrMatrix) {
+        drawQrMatrixOnPage(creds, loginQrMatrix, loginQrX + 4, cy + 10, 56);
+      }
+      creds.drawText("SCAN FOR", { x: loginQrX + 66, y: cy + 42, size: 7.5, font: monoBold, color: rgb(0, 0, 0) });
+      creds.drawText("LAB LOGIN", { x: loginQrX + 66, y: cy + 32, size: 7.5, font: monoBold, color: rgb(0, 0, 0) });
     }
-    creds.drawText("SCAN FOR", { x: loginQrX + 66, y: cy + 42, size: 7.5, font: monoBold, color: rgb(0, 0, 0) });
-    creds.drawText("LAB LOGIN", { x: loginQrX + 66, y: cy + 32, size: 7.5, font: monoBold, color: rgb(0, 0, 0) });
 
     const signInLines = wrapText(
       sans,
-      `How to sign in: Open ${options.loginUrl} on your lab PC (or scan the QR) and enter your Username & Passcode above - or sign in with any teammate's Arena account.`,
+      `How to sign in: Open ${options.loginUrl} on your lab PC${omitLoginQr ? "" : " (or scan the QR)"} and enter your Username & Passcode above - or sign in with any teammate's Arena account.`,
       9.5,
-      contentW - 154,
+      omitLoginQr ? contentW - 20 : contentW - 154,
       4,
     );
     signInLines.forEach((l, i) => {

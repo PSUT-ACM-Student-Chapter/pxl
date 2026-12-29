@@ -14,22 +14,10 @@ import {
   type ParsedProblemPackageFile,
 } from "@/lib/icpc-package";
 
-export const VALID_PROBLEM_LETTER_RE = /^[A-Z][A-Z0-9]?$/;
+import { DEFAULT_BALLOON_PALETTE } from "@/lib/icpc-balloon-palette";
+export { DEFAULT_BALLOON_PALETTE };
 
-export const DEFAULT_BALLOON_PALETTE: Array<[string, string]> = [
-  ["#EF4444", "Red"],
-  ["#3B82F6", "Blue"],
-  ["#10B981", "Green"],
-  ["#F59E0B", "Amber"],
-  ["#8B5CF6", "Purple"],
-  ["#EC4899", "Pink"],
-  ["#06B6D4", "Cyan"],
-  ["#F97316", "Orange"],
-  ["#84CC16", "Lime"],
-  ["#6366F1", "Indigo"],
-  ["#14B8A6", "Teal"],
-  ["#E11D48", "Rose"],
-];
+export const VALID_PROBLEM_LETTER_RE = /^[A-Z][A-Z0-9]?$/;
 
 /**
  * Fail-closed same-origin check for cookie-authenticated POST Route Handlers.

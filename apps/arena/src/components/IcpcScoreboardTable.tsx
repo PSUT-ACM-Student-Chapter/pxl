@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useMemo, useState } from "react";
 import {
   formatTeamCategorySuffix,
   isUnofficialCategory,
@@ -33,6 +34,8 @@ export type UnifiedScoreboardRow = {
   penalty: number;
   problems: UnifiedScoreboardCell[];
 };
+
+const HUB_DEFAULT_PAGE_SIZE = 30;
 
 export const FROZEN_SNOWFLAKES = [
   { left: "4%", delay: "0s", duration: "6.5s", size: "13px", glyph: "❄" },
@@ -122,6 +125,210 @@ export function unifiedCellTone(cell: UnifiedScoreboardCell | undefined, stage: 
   return stage ? "text-slate-600" : "";
 }
 
+type ScoreboardRowItemProps = {
+  row: UnifiedScoreboardRow;
+  problems: readonly UnifiedScoreboardProblem[];
+  stage: boolean;
+  compactStage: boolean;
+  isMyTeam: boolean;
+  pinned?: boolean;
+};
+
+function areScoreboardRowPropsEqual(
+  prev: ScoreboardRowItemProps,
+  next: ScoreboardRowItemProps,
+): boolean {
+  if (
+    prev.stage !== next.stage ||
+    prev.compactStage !== next.compactStage ||
+    prev.isMyTeam !== next.isMyTeam ||
+    (prev.pinned ?? false) !== (next.pinned ?? false)
+  ) {
+    return false;
+  }
+  const a = prev.row;
+  const b = next.row;
+  if (
+    a.teamId !== b.teamId ||
+    a.rank !== b.rank ||
+    a.teamName !== b.teamName ||
+    a.affiliation !== b.affiliation ||
+    a.category !== b.category ||
+    a.solved !== b.solved ||
+    a.penalty !== b.penalty ||
+    a.problems.length !== b.problems.length ||
+    prev.problems.length !== next.problems.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prev.problems.length; i++) {
+    if (
+      prev.problems[i].id !== next.problems[i].id ||
+      prev.problems[i].letter !== next.problems[i].letter
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.problems.length; i++) {
+    const ca = a.problems[i];
+    const cb = b.problems[i];
+    if (
+      ca.letter !== cb.letter ||
+      ca.solved !== cb.solved ||
+      ca.attempts !== cb.attempts ||
+      ca.time !== cb.time ||
+      ca.pending !== cb.pending ||
+      Boolean(ca.firstToSolve) !== Boolean(cb.firstToSolve)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const ScoreboardRowItem = memo(function ScoreboardRowItem({
+  row: r,
+  problems,
+  stage,
+  compactStage,
+  isMyTeam,
+  pinned = false,
+}: ScoreboardRowItemProps) {
+  const cellByLetter = new Map(r.problems.map((c) => [c.letter, c]));
+  const isUnofficial = isUnofficialCategory(r.category);
+  const categorySuffix = formatTeamCategorySuffix(r.category);
+
+  return (
+    <tr
+      className={
+        stage
+          ? "transition-colors hover:bg-slate-800/50"
+          : pinned
+            ? "border-b-2 border-acm/60 bg-acm/18 font-bold"
+            : `border-b border-line/20 ${isMyTeam ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`
+      }
+    >
+      <td
+        className={`text-center tabular-nums ${
+          compactStage
+            ? `px-1.5 py-2 text-sm font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
+            : stage
+              ? `px-3 py-3 text-base font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
+              : `py-2 pr-2 ${isUnofficial || r.rank <= 0 ? "text-ink/55" : ""}`
+        }`}
+        title={isUnofficial ? "Out of competition (unranked)" : undefined}
+      >
+        {isUnofficial || r.rank <= 0 ? (
+          <span aria-label="Out of competition (unranked)">*</span>
+        ) : (
+          r.rank
+        )}
+      </td>
+      <td className={compactStage ? "max-w-[220px] px-2 py-2" : stage ? "px-3 py-3" : "py-2 pr-3"}>
+        <div
+          className="flex min-w-0 items-baseline gap-1.5"
+          title={categorySuffix ? `${r.teamName} ${categorySuffix}` : r.teamName}
+        >
+          <span
+            className={
+              compactStage
+                ? "min-w-0 truncate font-sans text-sm font-semibold text-white"
+                : stage
+                  ? "font-sans text-base font-semibold text-white"
+                  : ""
+            }
+          >
+            {r.teamName}
+          </span>
+          {pinned && (
+            <span className="shrink-0 border border-acm/60 bg-acm/20 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-title">
+              YOU
+            </span>
+          )}
+          {categorySuffix && (
+            <span
+              className={`shrink-0 font-mono text-[11px] font-normal ${
+                stage ? "text-cyan-300/90" : "text-ink/60"
+              }`}
+            >
+              {categorySuffix}
+            </span>
+          )}
+        </div>
+        {stage && r.affiliation && (
+          <p className={`font-sans text-xs text-slate-400 ${compactStage ? "truncate" : ""}`}>
+            {r.affiliation}
+          </p>
+        )}
+      </td>
+      <td
+        className={`text-center font-bold tabular-nums ${
+          compactStage
+            ? "px-1.5 py-2 text-base text-emerald-300"
+            : stage
+              ? "px-3 py-3 text-lg text-emerald-300"
+              : "py-2 pr-2"
+        }`}
+      >
+        {r.solved}
+      </td>
+      <td
+        className={`text-center tabular-nums ${
+          compactStage
+            ? "px-1.5 py-2 text-xs text-slate-300"
+            : stage
+              ? "px-3 py-3 text-sm text-slate-300"
+              : "py-2 pr-3"
+        }`}
+      >
+        {r.penalty}
+      </td>
+      {problems.map((hdr) => {
+        const cell = cellByLetter.get(hdr.letter);
+        const tone = unifiedCellTone(cell, stage);
+        let top = stage ? "·" : "";
+        let sub = "";
+        if (cell?.solved) {
+          top = `${cell.firstToSolve ? "★" : ""}+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
+          sub = cell.time !== null ? `${cell.time}m` : "";
+        } else if ((cell?.pending ?? 0) > 0) {
+          top = `?${cell!.pending > 1 ? cell!.pending : ""}`;
+          sub = cell!.attempts > 0 ? `(${cell!.attempts})` : "";
+        } else if ((cell?.attempts ?? 0) > 0) {
+          top = `-${cell!.attempts}`;
+        }
+        return (
+          <td
+            key={hdr.id}
+            className={`${
+              compactStage
+                ? "px-0.5 py-1.5"
+                : stage
+                  ? "px-1.5 py-2"
+                  : "border-l border-line/15 px-1 py-1"
+            } text-center tabular-nums`}
+          >
+            <div
+              className={`${
+                compactStage ? "rounded px-1 py-1" : stage ? "rounded px-1.5 py-1.5" : "px-1.5 py-1"
+              } ${tone}`}
+            >
+              <div className={`${compactStage ? "text-xs" : stage ? "text-sm" : "text-xs"} font-bold leading-tight`}>
+                {top || "\u00A0"}
+              </div>
+              {sub && (
+                <div className={`${compactStage ? "text-[10px]" : stage ? "text-[11px]" : "text-[10px]"} leading-tight opacity-85`}>
+                  {sub}
+                </div>
+              )}
+            </div>
+          </td>
+        );
+      })}
+    </tr>
+  );
+}, areScoreboardRowPropsEqual);
+
 export function IcpcScoreboardTable({
   problems,
   rows,
@@ -133,6 +340,7 @@ export function IcpcScoreboardTable({
   onScopeChange,
   showScopeToggle = false,
   myTeamId = null,
+  pageSize,
 }: {
   problems: readonly UnifiedScoreboardProblem[];
   rows: readonly UnifiedScoreboardRow[];
@@ -144,9 +352,62 @@ export function IcpcScoreboardTable({
   onScopeChange?: (scope: IcpcStandingsScope) => void;
   showScopeToggle?: boolean;
   myTeamId?: string | null;
+  /** Override hub pagination size (defaults to 30 in hub mode, 0/off in projector mode). */
+  pageSize?: number;
 }) {
   const stage = variant === "projector";
   const compactStage = stage && problems.length >= 10;
+  const effectivePageSize = pageSize ?? (stage ? 0 : HUB_DEFAULT_PAGE_SIZE);
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [showAll, setShowAll] = useState(false);
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const filteredRows = useMemo(() => {
+    if (stage || !trimmedQuery) return rows;
+    return rows.filter(
+      (r) =>
+        r.teamName.toLowerCase().includes(trimmedQuery) ||
+        (r.affiliation?.toLowerCase().includes(trimmedQuery) ?? false),
+    );
+  }, [rows, stage, trimmedQuery]);
+
+  const myTeamIndex = useMemo(() => {
+    if (stage) return -1;
+    return rows.findIndex((r) => Boolean(r.isMe || (myTeamId && r.teamId === myTeamId)));
+  }, [rows, myTeamId, stage]);
+  const myTeamRow = myTeamIndex >= 0 ? rows[myTeamIndex] : null;
+
+  const isPaginated = !stage && effectivePageSize > 0 && !showAll && filteredRows.length > effectivePageSize;
+  const totalPages = isPaginated ? Math.max(1, Math.ceil(filteredRows.length / effectivePageSize)) : 1;
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = isPaginated ? (safePage - 1) * effectivePageSize : 0;
+  const endIdx = isPaginated ? Math.min(filteredRows.length, startIdx + effectivePageSize) : filteredRows.length;
+  const visibleRows = useMemo(
+    () => (isPaginated ? filteredRows.slice(startIdx, endIdx) : filteredRows),
+    [filteredRows, isPaginated, startIdx, endIdx],
+  );
+
+  const showPinnedMyTeam =
+    !stage &&
+    Boolean(myTeamRow) &&
+    !trimmedQuery &&
+    isPaginated &&
+    !visibleRows.some((r) => r.teamId === myTeamRow!.teamId);
+
+  const myTeamPage =
+    myTeamIndex >= 0 && effectivePageSize > 0 ? Math.floor(myTeamIndex / effectivePageSize) + 1 : 1;
+
+  const handleScopeSelect = (next: IcpcStandingsScope) => {
+    setPage(1);
+    onScopeChange?.(next);
+  };
+
+  const myTeamRankLabel =
+    myTeamRow && !isUnofficialCategory(myTeamRow.category) && myTeamRow.rank > 0
+      ? `#${myTeamRow.rank}`
+      : "*";
 
   return (
     <div
@@ -192,7 +453,7 @@ export function IcpcScoreboardTable({
             >
               <button
                 type="button"
-                onClick={() => onScopeChange("official")}
+                onClick={() => handleScopeSelect("official")}
                 aria-pressed={scope === "official"}
                 className={`px-2 py-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px] ${
                   stage ? "rounded-l" : ""
@@ -210,7 +471,7 @@ export function IcpcScoreboardTable({
               </button>
               <button
                 type="button"
-                onClick={() => onScopeChange("all")}
+                onClick={() => handleScopeSelect("all")}
                 aria-pressed={scope === "all"}
                 className={`border-l px-2 py-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px] ${
                   stage ? "rounded-r border-slate-600" : "border-line/40"
@@ -237,6 +498,75 @@ export function IcpcScoreboardTable({
         <ScoreboardColorLegend stage={stage} />
       </div>
 
+      {/* Compact search & Top-30 pagination toolbar for Hub view */}
+      {!stage && (rows.length > 10 || Boolean(trimmedQuery)) && (
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-y border-line/20 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              aria-label="Search teams on scoreboard"
+              placeholder={`Search ${rows.length} teams…`}
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              className="w-48 sm:w-56 border border-control bg-surface px-2.5 py-1 font-mono text-xs text-ink placeholder:text-ink/50 focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px]"
+            />
+            {myTeamRow && !trimmedQuery && isPaginated && myTeamPage !== safePage && (
+              <button
+                type="button"
+                onClick={() => setPage(myTeamPage)}
+                className="border border-acm/60 bg-acm/12 px-2 py-1 font-mono text-[11px] font-bold text-title hover:bg-acm/20 focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px]"
+              >
+                My Team ({myTeamRankLabel})
+              </button>
+            )}
+          </div>
+
+          {effectivePageSize > 0 && filteredRows.length > effectivePageSize && (
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+              {!showAll && (
+                <>
+                  <span className="text-ink/70 tabular-nums">
+                    {startIdx + 1}–{endIdx} of {filteredRows.length}
+                  </span>
+                  <div className="inline-flex border border-line/50 bg-surface">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage(Math.max(1, safePage - 1))}
+                      className="px-2 py-1 font-bold text-ink hover:bg-panel disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px]"
+                    >
+                      ← Prev
+                    </button>
+                    <span className="border-x border-line/35 px-2 py-1 text-ink/75 tabular-nums">
+                      {safePage}/{totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+                      className="px-2 py-1 font-bold text-ink hover:bg-panel disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px]"
+                    >
+                      Next →
+                    </button>
+                  </div>
+                </>
+              )}
+              <button
+                type="button"
+                aria-pressed={showAll}
+                onClick={() => setShowAll((v) => !v)}
+                className="border border-line/40 bg-surface px-2 py-1 text-[11px] font-bold text-ink/80 hover:bg-panel hover:text-title focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px]"
+              >
+                {showAll ? `Top ${effectivePageSize}/page` : `Show All (${filteredRows.length})`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {rows.length === 0 ? (
         <p
           className={`relative z-10 ${
@@ -245,6 +575,20 @@ export function IcpcScoreboardTable({
         >
           {emptyText}
         </p>
+      ) : visibleRows.length === 0 ? (
+        <div className="relative z-10 flex flex-col items-center gap-2 py-6 text-center font-mono text-xs text-ink/70">
+          <p>No teams match &ldquo;{searchQuery.trim()}&rdquo;.</p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              setPage(1);
+            }}
+            className="border border-line/50 bg-surface px-2.5 py-1 text-[11px] font-bold text-title hover:bg-panel focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-[-2px]"
+          >
+            Clear search
+          </button>
+        </div>
       ) : (
         <div className={`relative z-10 ${stage ? "max-xl:overflow-x-auto xl:overflow-x-clip" : "overflow-x-auto"}`}>
           <table
@@ -325,135 +669,27 @@ export function IcpcScoreboardTable({
               </tr>
             </thead>
             <tbody className={stage ? "divide-y divide-slate-800/90" : ""}>
-              {rows.map((r) => {
-                const cellByLetter = new Map(r.problems.map((c) => [c.letter, c]));
-                const isUnofficial = isUnofficialCategory(r.category);
-                const categorySuffix = formatTeamCategorySuffix(r.category);
-                const isMyTeam = Boolean(r.isMe || (myTeamId && r.teamId === myTeamId));
-                return (
-                  <tr
-                    key={r.teamId}
-                    className={
-                      stage
-                        ? "transition-colors hover:bg-slate-800/50"
-                        : `border-b border-line/20 ${isMyTeam ? "bg-acm/15 font-bold" : "hover:bg-surface/60"}`
-                    }
-                  >
-                    <td
-                      className={`text-center tabular-nums ${
-                        compactStage
-                          ? `px-1.5 py-2 text-sm font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
-                          : stage
-                            ? `px-3 py-3 text-base font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
-                            : `py-2 pr-2 ${isUnofficial || r.rank <= 0 ? "text-ink/55" : ""}`
-                      }`}
-                      title={isUnofficial ? "Out of competition (unranked)" : undefined}
-                    >
-                      {isUnofficial || r.rank <= 0 ? (
-                        <span aria-label="Out of competition (unranked)">*</span>
-                      ) : (
-                        r.rank
-                      )}
-                    </td>
-                    <td className={compactStage ? "max-w-[220px] px-2 py-2" : stage ? "px-3 py-3" : "py-2 pr-3"}>
-                      <div
-                        className="flex min-w-0 items-baseline gap-1.5"
-                        title={categorySuffix ? `${r.teamName} ${categorySuffix}` : r.teamName}
-                      >
-                        <span
-                          className={
-                            compactStage
-                              ? "min-w-0 truncate font-sans text-sm font-semibold text-white"
-                              : stage
-                                ? "font-sans text-base font-semibold text-white"
-                                : ""
-                          }
-                        >
-                          {r.teamName}
-                        </span>
-                        {categorySuffix && (
-                          <span
-                            className={`shrink-0 font-mono text-[11px] font-normal ${
-                              stage ? "text-cyan-300/90" : "text-ink/60"
-                            }`}
-                          >
-                            {categorySuffix}
-                          </span>
-                        )}
-                      </div>
-                      {stage && r.affiliation && (
-                        <p className={`font-sans text-xs text-slate-400 ${compactStage ? "truncate" : ""}`}>
-                          {r.affiliation}
-                        </p>
-                      )}
-                    </td>
-                    <td
-                      className={`text-center font-bold tabular-nums ${
-                        compactStage
-                          ? "px-1.5 py-2 text-base text-emerald-300"
-                          : stage
-                            ? "px-3 py-3 text-lg text-emerald-300"
-                            : "py-2 pr-2"
-                      }`}
-                    >
-                      {r.solved}
-                    </td>
-                    <td
-                      className={`text-center tabular-nums ${
-                        compactStage
-                          ? "px-1.5 py-2 text-xs text-slate-300"
-                          : stage
-                            ? "px-3 py-3 text-sm text-slate-300"
-                            : "py-2 pr-3"
-                      }`}
-                    >
-                      {r.penalty}
-                    </td>
-                    {problems.map((hdr) => {
-                      const cell = cellByLetter.get(hdr.letter);
-                      const tone = unifiedCellTone(cell, stage);
-                      let top = stage ? "·" : "";
-                      let sub = "";
-                      if (cell?.solved) {
-                        top = `${cell.firstToSolve ? "★" : ""}+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
-                        sub = cell.time !== null ? `${cell.time}m` : "";
-                      } else if ((cell?.pending ?? 0) > 0) {
-                        top = `?${cell!.pending > 1 ? cell!.pending : ""}`;
-                        sub = cell!.attempts > 0 ? `(${cell!.attempts})` : "";
-                      } else if ((cell?.attempts ?? 0) > 0) {
-                        top = `-${cell!.attempts}`;
-                      }
-                      return (
-                        <td
-                          key={hdr.id}
-                          className={`${
-                            compactStage
-                              ? "px-0.5 py-1.5"
-                              : stage
-                                ? "px-1.5 py-2"
-                                : "border-l border-line/15 px-1 py-1"
-                          } text-center tabular-nums`}
-                        >
-                          <div
-                            className={`${
-                              compactStage ? "rounded px-1 py-1" : stage ? "rounded px-1.5 py-1.5" : "px-1.5 py-1"
-                            } ${tone}`}
-                          >
-                            <div className={`${compactStage ? "text-xs" : stage ? "text-sm" : "text-xs"} font-bold leading-tight`}>
-                              {top || "\u00A0"}
-                            </div>
-                            {sub && (
-                              <div className={`${compactStage ? "text-[10px]" : stage ? "text-[11px]" : "text-[10px]"} leading-tight opacity-85`}>
-                                {sub}
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
+              {showPinnedMyTeam && myTeamRow && (
+                <ScoreboardRowItem
+                  key={`pinned-${myTeamRow.teamId}`}
+                  row={myTeamRow}
+                  problems={problems}
+                  stage={false}
+                  compactStage={false}
+                  isMyTeam
+                  pinned
+                />
+              )}
+              {visibleRows.map((r) => (
+                <ScoreboardRowItem
+                  key={r.teamId}
+                  row={r}
+                  problems={problems}
+                  stage={stage}
+                  compactStage={compactStage}
+                  isMyTeam={Boolean(r.isMe || (myTeamId && r.teamId === myTeamId))}
+                />
+              ))}
             </tbody>
           </table>
         </div>

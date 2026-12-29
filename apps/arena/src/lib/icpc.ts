@@ -608,8 +608,8 @@ export async function logIcpcLockoutAttempt(
 const STMT_AVAIL_TTL_MS = 60 * 60_000;
 const statementAvailCache = getGlobalTtlCache<boolean>("icpc:stmt-avail", 2_000);
 const statementPdfCache = getGlobalByteLruCache<Uint8Array | null>("icpc:stmt-pdf", {
-  maxBytes: 48 * 1024 * 1024,
-  maxEntries: 96,
+  maxBytes: 96 * 1024 * 1024,
+  maxEntries: 128,
   maxItemBytes: 16 * 1024 * 1024,
 });
 const statementJsonCache = getGlobalByteLruCache<IcpcProblemStatement | null>("icpc:stmt-json", {

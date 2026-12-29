@@ -246,6 +246,10 @@ docker run -d --restart unless-stopped --privileged --cgroupns=private \
 **Dedicated `ide`-pool workers (200–300 teams):**
 Keep custom sample-test runs (`ide.psutacm.com` / `POST /api/ide/public-run`) completely isolated from `P0` contest judging by running dedicated **`--pool "ide"`** workers (recommended **8–12 total slots** across 2–3 lab machines or a dedicated worker box, separate from `official` and `reference` pools). On a single-node Arena VPS, set `PXL_SINGLE_NODE=1` so IDE waiters resolve purely from the in-process callback with **0 fallback Postgres polls** (multi-node deployments delay fallback polls to 4.5s automatically). Apply the **Large Contest Preset (200–300 Teams)** in Admin Studio → **Runtime Scaling & Limits** to raise contest IDE limits (`20,000` global runs/hr, `90` runs/team/hr, `512` concurrent waiters) with zero restart.
 
+**4-vCPU / 16 GB RAM VPS Rule & Worker CAS Retention (13+ Problems × 5 Hours):**
+- **Zero judging on the primary VPS:** Pause/stop `pxl-domjudge` and `pxl-piston` in Coolify and run **0** `pxl-worker` containers on the 4-vCPU VPS so Next.js (`NODE_OPTIONS=--max-old-space-size=2048`, `DATABASE_POOL_MAX=40`, `PXL_SINGLE_NODE=1`) + PostgreSQL 16 (`shared_buffers=2GB`, `effective_cache_size=6GB`, `work_mem=16MB`, `max_connections=200`) + Traefik own all 4 cores. Offload 100% of `official`/`reference`/`ide` workers onto campus lab PCs (behind 1 campus `cas-proxy` host) and/or a temporary cloud worker VM.
+- **Active-contest CAS pinning & 5-min student binary pruning:** Workers automatically pin every active contest's manifest and testcase blob digests on each prewarm pass so `PruneLRU` never evicts live problem testcases mid-contest, pin compiled custom checkers (`.pxl-pinned`) for the entire 5-hour contest, and prune unpinned student submission binaries after **5 minutes** (~90% compile-cache disk savings). Size worker `--cas-max-gb` to at least **4 GB** (default) — or **8 GB** for 15+ heavy-testcase problems.
+
 **Campus Slim LAN Arena (`infra/lan/`):**
 ```bash
 ./infra/lan/start-lan.sh \
