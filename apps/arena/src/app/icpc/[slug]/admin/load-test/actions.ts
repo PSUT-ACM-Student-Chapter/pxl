@@ -1,6 +1,6 @@
 "use server";
 
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { and, count, eq, ilike, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db, icpcSubmissions, icpcTeams, judgeJobs } from "@/db";
@@ -23,10 +23,9 @@ import { guardFeatureWrite } from "@/lib/policy";
 const PASSCODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 function generateStagingPasscode(): string {
-  const bytes = randomBytes(8);
   let out = "";
   for (let i = 0; i < 8; i++) {
-    out += PASSCODE_ALPHABET[bytes[i] % PASSCODE_ALPHABET.length];
+    out += PASSCODE_ALPHABET[randomInt(0, PASSCODE_ALPHABET.length)];
     if (i === 3) out += "-";
   }
   return out;
