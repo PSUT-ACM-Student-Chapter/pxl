@@ -4,6 +4,7 @@ import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 import {
   clusterNodes,
   db,
+  icpcContests,
   icpcProblemRevisions,
   icpcProblemSolutions,
   judgeWorkers,
@@ -14,8 +15,9 @@ import {
   readProblemStatement,
   readProblemStatementPdf,
   statProblemStatementPdfBytes,
-  type IcpcContestRow,
 } from "./icpc";
+
+type IcpcContestRow = typeof icpcContests.$inferSelect;
 import {
   computeCachedContestScoreboard,
   getEffectiveContestState,

@@ -1,14 +1,13 @@
 import "server-only";
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  getIcpcStorageRoot,
-  readProblemStatementPdf,
-  type IcpcContestRow,
-  type IcpcProblemRow,
-} from "./icpc";
+import type { icpcContests, icpcProblems } from "@/db";
+import { icpcStorageRoot, readProblemStatementPdf } from "./icpc";
 import { buildPrintPacketPdf } from "./icpc-print-packet";
 import { computeProblemsetBookletVersion } from "./icpc-statement-token";
+
+type IcpcContestRow = typeof icpcContests.$inferSelect;
+type IcpcProblemRow = typeof icpcProblems.$inferSelect;
 
 export { computeProblemsetBookletVersion };
 
@@ -75,11 +74,11 @@ function storeInBookletCache(contestId: string, entry: CachedBooklet): void {
 }
 
 function bookletDiskPath(contestId: string, versionSig: string): string {
-  return path.join(getIcpcStorageRoot(), contestId, `booklet-v${versionSig}.pdf`);
+  return path.join(icpcStorageRoot(), contestId, `booklet-v${versionSig}.pdf`);
 }
 
 async function cleanupOldBookletsOnDisk(contestId: string, keepFilename: string): Promise<void> {
-  const dir = path.join(getIcpcStorageRoot(), contestId);
+  const dir = path.join(icpcStorageRoot(), contestId);
   try {
     const entries = await readdir(dir);
     await Promise.all(

@@ -7,24 +7,18 @@ export const dynamic = "force-dynamic";
 
 const baseHandlers = createPostHogProxyHandlers();
 
-type ProxyContext = Parameters<typeof baseHandlers.GET>[1];
-
-async function handleProxy(
-  method: "GET" | "POST",
-  request: Request,
-  context: ProxyContext,
-): Promise<Response> {
+async function handleProxy(method: "GET" | "POST", request: Request): Promise<Response> {
   const dayMode = await getContestDayMode().catch(() => null);
   if (dayMode?.enabled && dayMode.pausePostHog) {
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }
-  return baseHandlers[method](request, context);
+  return baseHandlers[method](request);
 }
 
-export function GET(request: Request, context: ProxyContext): Promise<Response> {
-  return handleProxy("GET", request, context);
+export function GET(request: Request): Promise<Response> {
+  return handleProxy("GET", request);
 }
 
-export function POST(request: Request, context: ProxyContext): Promise<Response> {
-  return handleProxy("POST", request, context);
+export function POST(request: Request): Promise<Response> {
+  return handleProxy("POST", request);
 }

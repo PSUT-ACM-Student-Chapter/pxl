@@ -519,72 +519,50 @@ export function ContestDayModePanel({
             {(
               [
                 {
-                  key: "pauseProdDeploys",
+                  key: "pauseProdDeploys" as const,
                   label: "Pause arena-prod Deploys",
                   desc: canPauseProdDeploys
                     ? "Prevents accidental restarts during the 5h window"
                     : "Requires a non-test admin account",
                   value: prodPaused,
                   disabled: !canPauseProdDeploys,
-                  onToggle: () =>
-                    applyDayMode({
-                      enabled: dayMode.enabled,
-                      pauseProdDeploys: !prodPaused,
-                      contestLockdown: lockdownOn,
-                      contestProtectionMode: protectionOn,
-                      applyLargePreset: false,
-                    }),
                 },
                 {
-                  key: "minimalContestChrome",
+                  key: "minimalContestChrome" as const,
                   label: "Minimal Focus Chrome",
                   desc: "Hides top nav, footer & skips ~15 layout DB queries on /icpc/*",
                   value: dayMode.enabled && dayMode.minimalContestChrome,
                   disabled: false,
-                  onToggle: () => toggleSingleDaySubFlag("minimalContestChrome"),
                 },
                 {
-                  key: "pauseCrons",
+                  key: "pauseCrons" as const,
                   label: "Pause Background Crons",
                   desc: "Skips /api/cron/sync & non-ICPC reminders",
                   value: dayMode.enabled && dayMode.pauseCrons,
                   disabled: false,
-                  onToggle: () => toggleSingleDaySubFlag("pauseCrons"),
                 },
                 {
-                  key: "pausePostHog",
+                  key: "pausePostHog" as const,
                   label: "Pause PostHog /ingest",
                   desc: "Returns 204 No Content and skips browser capture",
                   value: dayMode.enabled && dayMode.pausePostHog,
                   disabled: false,
-                  onToggle: () => toggleSingleDaySubFlag("pausePostHog"),
                 },
                 {
-                  key: "pauseNonIcpcRoutes",
+                  key: "pauseNonIcpcRoutes" as const,
                   label: "Soft-Pause Non-ICPC Routes",
                   desc: "Pauses /duels, /minidiv, /tournaments, /wrapped, /training, /shop",
                   value: dayMode.enabled && dayMode.pauseNonIcpcRoutes,
                   disabled: false,
-                  onToggle: () => toggleSingleDaySubFlag("pauseNonIcpcRoutes"),
                 },
                 {
-                  key: "contestProtectionMode",
+                  key: "contestProtectionMode" as const,
                   label: "Protection Mode & Lockdown",
                   desc: "Sheds anonymous IDE runs & hides site toys/cats",
                   value: protectionOn && lockdownOn,
                   disabled: false,
-                  onToggle: () => {
-                    const nextVal = !(protectionOn && lockdownOn);
-                    applyDayMode({
-                      enabled: dayMode.enabled,
-                      ...(canPauseProdDeploys ? { pauseProdDeploys: prodPaused } : {}),
-                      contestProtectionMode: nextVal,
-                      contestLockdown: nextVal,
-                      applyLargePreset: false,
-                    });
-                  },
                 },
-              ] as const
+              ]
             ).map((item) => (
               <div
                 key={item.key}
@@ -601,7 +579,28 @@ export function ContestDayModePanel({
                   disabled={busyMode || !canManageGlobal || item.disabled}
                   aria-label={item.label}
                   aria-pressed={item.value}
-                  onClick={item.onToggle}
+                  onClick={() => {
+                    if (item.key === "pauseProdDeploys") {
+                      applyDayMode({
+                        enabled: dayMode.enabled,
+                        pauseProdDeploys: !prodPaused,
+                        contestLockdown: lockdownOn,
+                        contestProtectionMode: protectionOn,
+                        applyLargePreset: false,
+                      });
+                    } else if (item.key === "contestProtectionMode") {
+                      const nextVal = !(protectionOn && lockdownOn);
+                      applyDayMode({
+                        enabled: dayMode.enabled,
+                        ...(canPauseProdDeploys ? { pauseProdDeploys: prodPaused } : {}),
+                        contestProtectionMode: nextVal,
+                        contestLockdown: nextVal,
+                        applyLargePreset: false,
+                      });
+                    } else {
+                      toggleSingleDaySubFlag(item.key);
+                    }
+                  }}
                 >
                   {item.value ? "ON" : "OFF"}
                 </Button>
