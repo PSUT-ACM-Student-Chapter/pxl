@@ -48,6 +48,7 @@ export function ContestDayModePanel({
   onLockdownChange,
   onProdDeployPausedChange,
   onProtectionModeChange,
+  onDayModeChange,
   onNotify,
 }: {
   slug: string;
@@ -60,6 +61,7 @@ export function ContestDayModePanel({
   onLockdownChange?: (next: boolean) => void;
   onProdDeployPausedChange?: (next: boolean) => void;
   onProtectionModeChange?: (next: boolean) => void;
+  onDayModeChange?: (next: ContestDayModeConfig) => void;
   onNotify?: (res: { ok: boolean; message?: string; error?: string }) => void;
 }) {
   const router = useRouter();
@@ -154,7 +156,10 @@ export function ContestDayModePanel({
         const res = await setContestDayModeAction(slug, next);
         onNotify?.(res);
         if (res.ok && mountedRef.current) {
-          if (res.dayMode) setDayMode(res.dayMode);
+          if (res.dayMode) {
+            setDayMode(res.dayMode);
+            onDayModeChange?.(res.dayMode);
+          }
           if (typeof res.prodDeployPaused === "boolean") {
             setProdPaused(res.prodDeployPaused);
             onProdDeployPausedChange?.(res.prodDeployPaused);

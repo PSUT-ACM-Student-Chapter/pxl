@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import {
   buildStudioDeepLink,
   evaluateStudioFlow,
+  parseInfraSubTab,
   parseStudioAnchor,
   parseStudioTab,
+  resolveLegacyStudioTarget,
   type StudioFlowInput,
 } from "./icpc-studio-flow";
 
@@ -377,6 +379,52 @@ describe("studio deep-link helpers", () => {
       buildStudioDeepLink("psut-2026", "settings", "invalid-anchor", { fromFlow: true }),
       "/icpc/psut-2026/admin?tab=settings&from=flow",
     );
+  });
+
+  it("supports the infra tab, sub-tabs, and redirects legacy Control Room infra anchors", () => {
+    assert.equal(parseStudioTab("infra"), "infra");
+    assert.equal(parseInfraSubTab("engine"), "engine");
+    assert.equal(parseInfraSubTab("topology"), "topology");
+    assert.equal(parseInfraSubTab("ops"), "ops");
+    assert.equal(parseInfraSubTab("safeguards"), "safeguards");
+    assert.equal(parseInfraSubTab("invalid"), null);
+
+    assert.deepEqual(resolveLegacyStudioTarget("overview", "studio-workers-section"), {
+      tab: "infra",
+      infraSub: "engine",
+      anchorId: "studio-workers-section",
+    });
+    assert.deepEqual(resolveLegacyStudioTarget("overview", "studio-domjudge-ops"), {
+      tab: "infra",
+      infraSub: "safeguards",
+      anchorId: "studio-domjudge-ops",
+    });
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "overview", "studio-domjudge-ops", { fromFlow: true }),
+      "/icpc/psut-2026/admin?tab=infra&sub=safeguards&anchor=studio-domjudge-ops&from=flow",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "infra", undefined, { sub: "topology" }),
+      "/icpc/psut-2026/admin?tab=infra&sub=topology",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "infra", undefined, { sub: "bogus" }),
+      "/icpc/psut-2026/admin?tab=infra",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "overview", undefined, { sub: "topology" }),
+      "/icpc/psut-2026/admin?tab=overview",
+    );
+    assert.deepEqual(resolveLegacyStudioTarget("infra", "studio-domjudge-ops", "engine"), {
+      tab: "infra",
+      infraSub: "safeguards",
+      anchorId: "studio-domjudge-ops",
+    });
+    assert.deepEqual(resolveLegacyStudioTarget("settings", "studio-domjudge-ops"), {
+      tab: "settings",
+      infraSub: null,
+      anchorId: "studio-domjudge-ops",
+    });
   });
 });
 

@@ -26,6 +26,10 @@ export type StudioSidebarProps = {
   initialBalloonUnclaimed: number;
   contestModeSessionId: string | null;
   canOpenDomjudge: boolean;
+  workerOnlineCount?: number | null;
+  workerTotalCount?: number | null;
+  infraAlertTone?: "ok" | "warn" | "danger";
+  contestDayModeActive?: boolean;
 };
 
 type NavItem = {
@@ -70,6 +74,10 @@ export function StudioSidebar({
   initialBalloonUnclaimed,
   contestModeSessionId,
   canOpenDomjudge,
+  workerOnlineCount = null,
+  workerTotalCount = null,
+  infraAlertTone = "ok",
+  contestDayModeActive = false,
 }: StudioSidebarProps) {
   const [mobileLinksOpen, setMobileLinksOpen] = useState(false);
 
@@ -133,6 +141,17 @@ export function StudioSidebar({
     },
   ];
 
+  const infraBadge =
+    infraAlertTone === "danger"
+      ? "ALERT"
+      : workerOnlineCount !== null && workerTotalCount !== null && judgeBackend !== "domjudge"
+        ? `${workerOnlineCount}/${workerTotalCount}`
+        : contestDayModeActive
+          ? "DAY MODE"
+          : infraAlertTone === "warn"
+            ? "WARN"
+            : undefined;
+
   const liveOpsItems: NavItem[] = [
     {
       id: "overview",
@@ -142,7 +161,7 @@ export function StudioSidebar({
         contestStatus === "running"
           ? "LIVE"
           : contestStatus === "scheduled"
-            ? "SCHED"
+            ? "SCHED."
             : contestStatus === "ended" || contestStatus === "archived"
               ? "✓"
               : flowReport.readyToLaunch
@@ -154,6 +173,20 @@ export function StudioSidebar({
           : contestStatus === "draft" && flowReport.launchBlockers.length > 0
             ? "warn"
             : flowReport.readyToLaunch
+              ? "ok"
+              : "neutral",
+    },
+    {
+      id: "infra",
+      icon: "🖥",
+      label: "Infra & Judging",
+      badge: infraBadge,
+      badgeTone:
+        infraAlertTone === "danger"
+          ? "danger"
+          : infraAlertTone === "warn" || contestDayModeActive
+            ? "warn"
+            : workerOnlineCount !== null && workerOnlineCount > 0
               ? "ok"
               : "neutral",
     },
@@ -238,44 +271,46 @@ export function StudioSidebar({
     <>
       {/* Mobile / Tablet Navigation Strip */}
       <div className="space-y-2.5 lg:hidden">
-        <nav
-          aria-label="Contest studio sections"
-          className="flex flex-wrap items-center gap-1.5 rounded-[2px] border-2 border-line-soft bg-panel p-2 shadow-[var(--shadow-pixel-sm)]"
-        >
-          {allNavItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectTab(item.id)}
-                className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-[2px] border-2 px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors pointer-coarse:min-h-11 ${focusRing} ${
-                  active
-                    ? "border-control bg-acm text-white shadow-[var(--shadow-pixel-sm)]"
-                    : "border-line-soft bg-surface text-ink hover:border-control"
-                }`}
-              >
-                <span aria-hidden="true">{item.icon}</span>
-                <span>{item.label}</span>
-                {item.badge && (
-                  <span className={`rounded-[2px] border px-1 py-0 text-[10px] uppercase ${badgeClass(item.badgeTone, active)}`}>
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-1.5 rounded-[2px] border-2 border-line-soft bg-panel p-2 shadow-[var(--shadow-pixel-sm)]">
+          <nav
+            aria-label="Contest studio sections"
+            className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {allNavItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => onSelectTab(item.id)}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[2px] border-2 px-2.5 py-1.5 font-mono text-xs font-semibold transition-colors pointer-coarse:min-h-11 ${focusRing} ${
+                    active
+                      ? "border-control bg-acm text-white shadow-[var(--shadow-pixel-sm)]"
+                      : "border-line-soft bg-surface text-ink hover:border-control"
+                  }`}
+                >
+                  <span aria-hidden="true">{item.icon}</span>
+                  <span>{item.label}</span>
+                  {item.badge && (
+                    <span className={`rounded-[2px] border px-1 py-0 text-[10px] uppercase ${badgeClass(item.badgeTone, active)}`}>
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
           <button
             type="button"
             aria-expanded={mobileLinksOpen}
             aria-controls="studio-mobile-stations"
             onClick={() => setMobileLinksOpen((v) => !v)}
-            className={`ml-auto min-h-9 cursor-pointer rounded-[2px] border-2 border-line-soft bg-surface px-2.5 py-1.5 font-mono text-xs font-semibold text-ink/85 hover:border-control hover:text-ink pointer-coarse:min-h-11 ${focusRing}`}
+            className={`shrink-0 min-h-9 cursor-pointer whitespace-nowrap rounded-[2px] border-2 border-line-soft bg-surface px-2.5 py-1.5 font-mono text-xs font-semibold text-ink/85 hover:border-control hover:text-ink pointer-coarse:min-h-11 ${focusRing}`}
           >
             {mobileLinksOpen ? "Stations ▴" : "Stations ▾"}
           </button>
-        </nav>
+        </div>
 
         {mobileLinksOpen && (
           <div
@@ -393,7 +428,7 @@ export function StudioSidebar({
                 <span
                   className={`font-bold ${
                     flowReport.launchBlockers.length > 0
-                      ? "text-signal"
+                      ? "text-rose-800 dark:text-rose-200"
                       : flowReport.launchWarnings.length > 0
                         ? "text-amber-700 dark:text-amber-300"
                         : "text-emerald-700 dark:text-emerald-300"

@@ -1,12 +1,29 @@
-export type StudioTab = "overview" | "problems" | "teams" | "roles" | "ceremony" | "settings";
+export type StudioTab =
+  | "overview"
+  | "infra"
+  | "problems"
+  | "teams"
+  | "roles"
+  | "ceremony"
+  | "settings";
 
 export const VALID_STUDIO_TABS = new Set<StudioTab>([
   "overview",
+  "infra",
   "problems",
   "teams",
   "roles",
   "ceremony",
   "settings",
+]);
+
+export type InfraSubTab = "engine" | "topology" | "ops" | "safeguards";
+
+export const VALID_INFRA_SUB_TABS = new Set<InfraSubTab>([
+  "engine",
+  "topology",
+  "ops",
+  "safeguards",
 ]);
 
 const VALID_STUDIO_ANCHOR_RE = /^studio-[a-z0-9-]+$/;
@@ -17,6 +34,13 @@ export function parseStudioTab(raw: string | null | undefined): StudioTab | null
   return VALID_STUDIO_TABS.has(raw as StudioTab) ? (raw as StudioTab) : null;
 }
 
+/** Parse an arbitrary query string sub-tab value for the Infrastructure tab. */
+export function parseInfraSubTab(raw: string | null | undefined): InfraSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_INFRA_SUB_TABS.has(trimmed as InfraSubTab) ? (trimmed as InfraSubTab) : null;
+}
+
 /** Validate a deep-link anchor id (e.g. "studio-teams-import") so untrusted query values are ignored. */
 export function parseStudioAnchor(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -24,17 +48,55 @@ export function parseStudioAnchor(raw: string | null | undefined): string | null
   return VALID_STUDIO_ANCHOR_RE.test(trimmed) ? trimmed : null;
 }
 
+const LEGACY_INFRA_ANCHOR_SUB: Record<string, InfraSubTab> = {
+  "studio-native-engine": "engine",
+  "studio-workers-section": "engine",
+  "studio-topology": "topology",
+  "studio-cluster-topology": "topology",
+  "studio-native-ops": "ops",
+  "studio-safeguards": "safeguards",
+  "studio-contest-day-mode": "safeguards",
+  "studio-scaling-limits": "safeguards",
+  "studio-domjudge-ops": "safeguards",
+};
+
+/**
+ * Resolve legacy `?tab=overview&anchor=studio-*` links that pointed to infrastructure
+ * panels before they moved into the dedicated `infra` tab with sub-tabs.
+ */
+export function resolveLegacyStudioTarget(
+  tab: StudioTab,
+  anchorId?: string | null,
+  explicitSub?: string | null,
+): { tab: StudioTab; infraSub: InfraSubTab | null; anchorId: string | null } {
+  const safeAnchor = parseStudioAnchor(anchorId);
+  const mappedInfraSub = safeAnchor ? (LEGACY_INFRA_ANCHOR_SUB[safeAnchor] ?? null) : null;
+  if (mappedInfraSub && (tab === "overview" || tab === "infra")) {
+    return {
+      tab: "infra",
+      infraSub: mappedInfraSub,
+      anchorId: safeAnchor,
+    };
+  }
+  return {
+    tab,
+    infraSub: tab === "infra" ? parseInfraSubTab(explicitSub) : null,
+    anchorId: safeAnchor,
+  };
+}
+
 /** Build a deep link into a specific Admin Studio tab/section (optionally marking arrival from Contest Flow). */
 export function buildStudioDeepLink(
   slug: string,
   tab: StudioTab,
   anchorId?: string,
-  options?: { fromFlow?: boolean },
+  options?: { fromFlow?: boolean; sub?: string },
 ): string {
+  const resolved = resolveLegacyStudioTarget(tab, anchorId, options?.sub);
   const qs = new URLSearchParams();
-  qs.set("tab", tab);
-  const safeAnchor = parseStudioAnchor(anchorId);
-  if (safeAnchor) qs.set("anchor", safeAnchor);
+  qs.set("tab", resolved.tab);
+  if (resolved.infraSub) qs.set("sub", resolved.infraSub);
+  if (resolved.anchorId) qs.set("anchor", resolved.anchorId);
   if (options?.fromFlow) qs.set("from", "flow");
   return `/icpc/${encodeURIComponent(slug)}/admin?${qs.toString()}`;
 }
@@ -291,7 +353,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
         ? { kind: "health", label: "RE-CHECK HEALTH" }
         : !domjudge.configured
           ? { kind: "health", label: "CHECK HEALTH" }
-          : { kind: "tab", tab: "overview", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
+          : { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
     secondaryAction:
       djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
   };
@@ -648,7 +710,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     launchBlocker: false,
     primaryAction:
       domjudge.pressure === "critical"
-        ? { kind: "tab", tab: "overview", anchorId: "studio-domjudge-ops", label: "CHECK JUDGE QUEUE →" }
+        ? { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "CHECK JUDGE QUEUE →" }
         : inFreezeWindow && !contest.isFrozen
           ? { kind: "tab", tab: "overview", anchorId: "studio-live-controls", label: "FREEZE SCOREBOARD →" }
           : balloonSummary.unclaimed > 0
