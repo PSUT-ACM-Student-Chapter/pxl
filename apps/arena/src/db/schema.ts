@@ -100,6 +100,8 @@ export const users = pgTable(
     homeLayout: jsonb("home_layout").$type<{ order: string[]; hidden: string[] }>(),
     // Per-user navigation preferences (favorites, recent pages, persisted open menu tabs, sidebar collapse).
     navPrefs: jsonb("nav_prefs").$type<StoredNavPrefs>(),
+    // Per-user shop preferences: 1 pinned dream item + Mystery Package Rare+ pity counter.
+    shopPrefs: jsonb("shop_prefs").$type<{ pinnedItemId?: string | null; packagePity?: number }>(),
     // When badges were last evaluated (null = never: first unlocks are recorded quietly).
     badgesCheckedAt: timestamp("badges_checked_at", { withTimezone: true }),
 
@@ -1898,6 +1900,9 @@ export const hiitDays = pgTable(
   (t) => [
     uniqueIndex("hiit_days_edition_num_idx").on(t.editionId, t.dayNumber).where(sql`${t.deletedAt} is null`),
     index("hiit_days_edition_day_idx").on(t.editionId, t.day),
+    index("hiit_days_active_problem_key_idx")
+      .on(t.problemKey)
+      .where(sql`${t.deletedAt} is null and ${t.problemKey} is not null`),
     index("hiit_days_deleted_idx").on(t.deletedAt).where(sql`${t.deletedAt} is not null`),
   ],
 );

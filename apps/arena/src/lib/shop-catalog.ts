@@ -8,11 +8,44 @@
 import type { CSSProperties } from "react";
 import { LOOK_FX, type Look } from "./look-fx";
 
-export type Slot = "frame" | "skin" | "name" | "effect" | "icon" | "title" | "banner" | "backdrop" | "badge";
+export type Slot = "frame" | "skin" | "name" | "effect" | "icon" | "title" | "banner" | "backdrop" | "badge" | "celebration";
 export type Equipped = Partial<Record<Slot, string>>;
 export type Rarity = "common" | "rare" | "epic" | "legendary";
 export type GoalKind = "gitguds" | "streak" | "solved" | "daily" | "rating" | "level" | "duels";
 export type Goal = { kind: GoalKind; n: number };
+export type ShopPrefs = { pinnedItemId?: string | null; packagePity?: number };
+
+/** Multi-source spendable GP bonuses (never alters Gitgud leaderboard rankings). */
+export const GP_BONUS_RATES = {
+  daily: 15,
+  hiit: 20,
+  duelWin: 25,
+  contest: 30,
+} as const;
+
+export type GpBonusBreakdown = {
+  daily: number;
+  hiit: number;
+  duels: number;
+  contests: number;
+};
+
+/** Compute total bonus spendable GP from non-Gitgud Arena activity counts. */
+export function computeBonusGp(counts: { daily: number; hiit: number; duels: number; contests: number }): {
+  total: number;
+  breakdown: GpBonusBreakdown;
+} {
+  const breakdown: GpBonusBreakdown = {
+    daily: Math.max(0, Math.floor(counts.daily)) * GP_BONUS_RATES.daily,
+    hiit: Math.max(0, Math.floor(counts.hiit)) * GP_BONUS_RATES.hiit,
+    duels: Math.max(0, Math.floor(counts.duels)) * GP_BONUS_RATES.duelWin,
+    contests: Math.max(0, Math.floor(counts.contests)) * GP_BONUS_RATES.contest,
+  };
+  return {
+    total: breakdown.daily + breakdown.hiit + breakdown.duels + breakdown.contests,
+    breakdown,
+  };
+}
 
 type Base = { id: string; name: string; description: string; price: number; rarity: Rarity; goal?: Goal; event?: Look[] };
 export type FrameItem = Base & { slot: "frame"; ring: string; glow?: string; anim?: "spin" | "pulse" | "glitch" };
@@ -23,9 +56,11 @@ export type IconItem = Base & { slot: "icon"; glyph: string };
 export type TitleItem = Base & { slot: "title"; title: string };
 export type BannerItem = Base & { slot: "banner"; background: string };
 export type BadgeItem = Base & { slot: "badge"; glyph: string; color: string };
+export type CelebrationKind = "confetti" | "fireworks" | "matrix" | "zoomies";
+export type CelebrationItem = Base & { slot: "celebration"; effect: CelebrationKind; glyph: string; accent: string };
 // Drawn faintly (BACKDROP_OPACITY) behind the player card, so use mid-tone colors that show in light and dark mode.
 export type BackdropItem = Base & { slot: "backdrop"; pattern: string };
-export type ShopItem = FrameItem | SkinItem | NameItem | EffectItem | IconItem | TitleItem | BannerItem | BackdropItem | BadgeItem;
+export type ShopItem = FrameItem | SkinItem | NameItem | EffectItem | IconItem | TitleItem | BannerItem | BackdropItem | BadgeItem | CelebrationItem;
 
 export const SLOTS: { slot: Slot; label: string; hint: string }[] = [
   { slot: "frame", label: "OUTLINES", hint: "A ring around your avatar, everywhere it shows." },
@@ -33,6 +68,7 @@ export const SLOTS: { slot: Slot; label: string; hint: string }[] = [
   { slot: "effect", label: "NAME GLOWS", hint: "A glow around your handle." },
   { slot: "icon", label: "ICONS", hint: "A little icon next to your name." },
   { slot: "title", label: "TITLES", hint: "« A title » under your name." },
+  { slot: "celebration", label: "CELEBRATIONS", hint: "A retro AC celebration when you solve a Gitgud or Daily Gud (respects reduced motion)." },
   { slot: "skin", label: "AVATAR SKINS", hint: "New colors for your pixel invader." },
   { slot: "banner", label: "BANNERS", hint: "The band across the top of your player card." },
   { slot: "backdrop", label: "BACKDROPS", hint: "A faint pattern behind your player card. Faint on purpose: your stats stay easy to read." },
@@ -59,6 +95,18 @@ export const GOALS: Record<GoalKind, (n: number) => string> = {
 const RAINBOW = "conic-gradient(#808080, #008000, #03a89e, #0000ff, #aa00aa, #ff8c00, #ff0000, #808080)";
 
 export const SHOP_ITEMS: ShopItem[] = [
+  // ── Day-1 starter items (45–75 GP: reachable after just 1–2 solves) ──────
+  { slot: "icon", id: "icon-spark", rarity: "common", price: 45, name: "First Spark", description: "Every grandmaster started with AC #1.", glyph: "✦" },
+  { slot: "title", id: "title-freshman", rarity: "common", price: 50, name: "Fresh Compiler", description: "Zero warnings, pure vibes.", title: "Fresh Compiler" },
+  { slot: "badge", id: "badge-first-ac", rarity: "common", price: 60, name: "Green Verdict", description: "That first Accepted hits different.", glyph: "✓", color: "#dcfce7" },
+  { slot: "frame", id: "frame-starter", rarity: "common", price: 75, name: "Pixel Blue", description: "Clean retro border for Day 1.", ring: "linear-gradient(135deg, #7fd3ff, #0085ca 55%, #0b1f4b)" },
+
+  // ── Solve celebration effects (played on Gitgud / Daily solves) ──────────
+  { slot: "celebration", id: "celeb-confetti", rarity: "common", price: 65, name: "Pixel Confetti", description: "A crisp retro burst of ACM confetti on every AC.", effect: "confetti", glyph: "🎊", accent: "#0085ca" },
+  { slot: "celebration", id: "celeb-fireworks", rarity: "rare", price: 250, name: "Pixel Fireworks", description: "Arcade starbursts across the screen when you crack a problem.", effect: "fireworks", glyph: "🎆", accent: "#f2b134" },
+  { slot: "celebration", id: "celeb-matrix", rarity: "epic", price: 400, name: "CRT Matrix Burst", description: "Phosphor-green binary rain celebrating your AC.", effect: "matrix", glyph: "🟩", accent: "#3ddc5f" },
+  { slot: "celebration", id: "celeb-zoomies", rarity: "legendary", price: 650, name: "Cat Zoomies Stampede", description: "PXL's cats sprint across the bottom of your screen in celebration.", effect: "zoomies", glyph: "🐾", accent: "#e0457b" },
+
   // ── Outlines: a ring around your avatar ──────────────────────────────────
   { slot: "frame", id: "frame-bronze", rarity: "common", price: 100, name: "Bronze outline", description: "Everyone starts somewhere.", ring: "linear-gradient(135deg, #f0c9a0, #b06b2f 50%, #6e3b14)" },
   { slot: "frame", id: "frame-silver", rarity: "common", price: 150, name: "Silver outline", description: "Polished and clean.", ring: "linear-gradient(135deg, #ffffff, #b8c0cc 50%, #6b7280)" },
@@ -281,4 +329,93 @@ export function pickFromPackage<T extends { price: number }>(pool: T[], roll: nu
     if (left < 0) return item;
   }
   return pool.at(-1) ?? null; // float rounding at roll ≈ 1
+}
+
+/** Guaranteed Rare+ (Rare, Epic, or Legendary) on every Nth Mystery Package open. */
+export const MYSTERY_PITY_THRESHOLD = 4;
+
+/**
+ * Roll a Mystery Package item with fair Rare+ pity: if the player has opened
+ * `MYSTERY_PITY_THRESHOLD - 1` consecutive Common items and at least one
+ * Rare/Epic/Legendary item remains unowned in the pool, restrict this roll to Rare+.
+ */
+export function pickFromPackageWithPity<T extends { price: number; rarity: Rarity }>(
+  pool: T[],
+  roll: number,
+  pityCount: number,
+): { item: T | null; pityTriggered: boolean; nextPity: number } {
+  if (pool.length === 0) return { item: null, pityTriggered: false, nextPity: Math.max(0, pityCount) };
+  const rarePlusPool = pool.filter((i) => i.rarity !== "common");
+  const pityTriggered = pityCount >= MYSTERY_PITY_THRESHOLD - 1 && rarePlusPool.length > 0;
+  const effectivePool = pityTriggered ? rarePlusPool : pool;
+  const item = pickFromPackage(effectivePool, roll);
+  if (!item) return { item: null, pityTriggered: false, nextPity: Math.max(0, pityCount) };
+  const nextPity = item.rarity === "common" ? Math.min(MYSTERY_PITY_THRESHOLD - 1, Math.max(0, pityCount) + 1) : 0;
+  return { item, pityTriggered, nextPity };
+}
+
+export type PostSolveShopNudge = {
+  text: string;
+  href: string;
+  cta: string;
+};
+
+export type PinnedShopTarget = {
+  id: string;
+  name: string;
+  cost: number;
+};
+
+/**
+ * Resolve a member's pinned regular Shop item from today's catalog.
+ * Returns null if unpinned, already owned, off-sale, or missing.
+ */
+export function resolvePinnedShopTarget<T extends { id: string; name: string; cost: number; onSale: boolean }>(
+  pinnedItemId: string | null | undefined,
+  catalog: readonly T[],
+  ownedIds?: ReadonlySet<string>,
+): PinnedShopTarget | null {
+  if (!pinnedItemId) return null;
+  if (ownedIds?.has(pinnedItemId)) return null;
+  const item = catalog.find((i) => i.id === pinnedItemId && i.onSale);
+  return item ? { id: item.id, name: item.name, cost: item.cost } : null;
+}
+
+/**
+ * Build one cheerful, clutter-free post-solve Shop micro-nudge based on the
+ * member's updated spendable balance and optional pinned dream item.
+ */
+export function buildPostSolveShopNudge(input: {
+  balance: number;
+  ownedIds: ReadonlySet<string>;
+  pinnedItemId?: string | null;
+  catalog: readonly { id: string; name: string; cost: number; onSale: boolean; goal?: Goal }[];
+}): PostSolveShopNudge | null {
+  const { balance, ownedIds, pinnedItemId, catalog } = input;
+  const resolvedPinned = resolvePinnedShopTarget(pinnedItemId, catalog, ownedIds);
+  if (resolvedPinned) {
+    if (balance >= resolvedPinned.cost) {
+      return { text: `Enough for ${resolvedPinned.name}`, href: "/shop", cta: "Try it on →" };
+    }
+    const away = resolvedPinned.cost - balance;
+    return { text: `${away} GP away from ${resolvedPinned.name}`, href: "/shop", cta: "View Shop →" };
+  }
+  const hasPackageItems = catalog.some((i) => i.onSale && !i.goal && !ownedIds.has(i.id));
+  if (balance >= PACKAGE_PRICE && hasPackageItems) {
+    return { text: "Enough for a Mystery Package", href: "/shop#mystery-package", cta: "Unzip one →" };
+  }
+  // Find the cheapest affordable unowned starter/regular item or closest next unlock.
+  const buyable = catalog
+    .filter((i) => i.onSale && !i.goal && !ownedIds.has(i.id))
+    .sort((a, b) => a.cost - b.cost);
+  const affordable = buyable.find((i) => balance >= i.cost);
+  if (affordable) {
+    return { text: `Enough for ${affordable.name}`, href: "/shop", cta: "Try it on →" };
+  }
+  const closest = buyable[0];
+  if (closest) {
+    const away = closest.cost - balance;
+    return { text: `${away} GP away from ${closest.name}`, href: "/shop", cta: "Shop →" };
+  }
+  return null;
 }

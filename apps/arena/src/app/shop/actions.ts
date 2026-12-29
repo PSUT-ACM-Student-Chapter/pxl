@@ -6,12 +6,12 @@ import { requireMember } from "@/lib/auth";
 import { guardFeatureWrite } from "@/lib/policy";
 import { isCatId } from "@/lib/cats";
 import { trackServer } from "@/lib/posthog-server";
-import { assignCatOutfit, buy, buyCatUnlock, equip, feedCat, openPackage } from "@/lib/shop";
+import { assignCatOutfit, buy, buyCatUnlock, equip, feedCat, openPackage, pinShopItem } from "@/lib/shop";
 import type { Slot } from "@/lib/shop-catalog";
 
 export type ShopResult = { ok: true; message: string } | { ok: false; error: string };
 
-const SLOTS = ["frame", "skin", "name", "effect", "icon", "title", "banner", "backdrop", "badge"] as const;
+const SLOTS = ["frame", "skin", "name", "effect", "icon", "title", "banner", "backdrop", "badge", "celebration"] as const;
 
 function refresh(handle: string | null) {
   revalidatePath("/shop");
@@ -36,11 +36,15 @@ export async function buyItem(itemId: string): Promise<ShopResult> {
   if (res.ok) {
     trackServer(me.id, "shop_item_purchased", { item_kind: "cosmetic", item_id: id.data }, { isTestAccount: Boolean(me.testExpiresAt) });
     refresh(me.cfHandle);
+  } else {
+    trackServer(me.id, "shop_purchase_blocked", { item_kind: "cosmetic", item_id: id.data, reason: res.code ?? "blocked" }, { isTestAccount: Boolean(me.testExpiresAt) });
   }
   return res;
 }
 
-export type PackageResult = { ok: true; message: string; itemId: string } | { ok: false; error: string };
+export type PackageResult =
+  | { ok: true; message: string; itemId: string; pityTriggered: boolean; nextPity: number }
+  | { ok: false; error: string };
 
 export async function openPackageAction(): Promise<PackageResult> {
   const me = await requireMember();
@@ -48,8 +52,15 @@ export async function openPackageAction(): Promise<PackageResult> {
   if (closed) return closed;
   const res = await openPackage(me.id);
   if (res.ok) {
-    trackServer(me.id, "shop_item_purchased", { item_kind: "mystery_package", item_id: res.itemId }, { isTestAccount: Boolean(me.testExpiresAt) });
+    trackServer(
+      me.id,
+      "shop_item_purchased",
+      { item_kind: "mystery_package", item_id: res.itemId, pity_triggered: res.pityTriggered },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
     refresh(me.cfHandle);
+  } else {
+    trackServer(me.id, "shop_purchase_blocked", { item_kind: "mystery_package", reason: res.code ?? "blocked" }, { isTestAccount: Boolean(me.testExpiresAt) });
   }
   return res;
 }
@@ -60,8 +71,32 @@ export async function equipItem(slot: Slot, itemId: string | null): Promise<Shop
   if (closed) return closed;
   const s = z.enum(SLOTS).safeParse(slot);
   if (!s.success) return { ok: false, error: "That doesn't go there." };
-  const res = await equip(me.id, s.data, itemId);
-  if (res.ok) refresh(me.cfHandle);
+  const parsedId = z.string().min(1).max(60).nullable().safeParse(itemId);
+  if (!parsedId.success) return { ok: false, error: "That item doesn't exist." };
+  const res = await equip(me.id, s.data, parsedId.data);
+  if (res.ok) {
+    trackServer(
+      me.id,
+      "shop_item_equipped",
+      { slot: s.data, item_id: parsedId.data, action: parsedId.data ? "equip" : "unequip" },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
+    refresh(me.cfHandle);
+  }
+  return res;
+}
+
+export async function pinShopItemAction(itemId: string | null): Promise<ShopResult> {
+  const me = await requireMember();
+  const closed = await shopWritable();
+  if (closed) return closed;
+  const parsed = z.string().min(1).max(60).nullable().safeParse(itemId);
+  if (!parsed.success) return { ok: false, error: "Invalid item." };
+  const res = await pinShopItem(me.id, parsed.data);
+  if (res.ok) {
+    revalidatePath("/shop");
+    revalidatePath("/");
+  }
   return res;
 }
 
@@ -75,6 +110,8 @@ export async function buyCatUnlockAction(itemId: string): Promise<ShopResult> {
   if (res.ok) {
     trackServer(me.id, "shop_item_purchased", { item_kind: "cat_unlock", item_id: id.data }, { isTestAccount: Boolean(me.testExpiresAt) });
     refresh(me.cfHandle);
+  } else {
+    trackServer(me.id, "shop_purchase_blocked", { item_kind: "cat_unlock", item_id: id.data, reason: res.code ?? "blocked" }, { isTestAccount: Boolean(me.testExpiresAt) });
   }
   return res;
 }

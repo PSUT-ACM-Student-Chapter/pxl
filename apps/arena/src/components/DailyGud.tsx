@@ -7,6 +7,7 @@ import type { DailyView } from "@/lib/daily";
 import { DAILY_TIER_NAMES, rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { hms } from "./format";
+import { triggerSolveCelebration } from "./SolveCelebration";
 
 function problemHref(key: string) {
   const [c, i] = key.split("-");
@@ -111,6 +112,9 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
               start(async () => {
                 const res = await solvedDaily();
                 setResult(res);
+                if (res.ok && res.celebrationId) {
+                  triggerSolveCelebration({ itemId: res.celebrationId, label: "DAILY ACCEPTED!" });
+                }
               })
             }
           >
@@ -119,7 +123,19 @@ export function DailyGud({ view, signedIn, serverNow, full = false }: { view: Da
         )}
       </div>
       <div aria-live="polite">
-        {result?.ok && <Flash kind="ok">{result.message}</Flash>}
+        {result?.ok && (
+          <Flash kind="ok">
+            {result.message}
+            {result.shopNudge && (
+              <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 text-xs font-medium">
+                · {result.shopNudge.text} —{" "}
+                <Link href={result.shopNudge.href} className="font-semibold underline">
+                  {result.shopNudge.cta}
+                </Link>
+              </span>
+            )}
+          </Flash>
+        )}
         {result && !result.ok && <Flash>{result.error}</Flash>}
       </div>
     </div>
