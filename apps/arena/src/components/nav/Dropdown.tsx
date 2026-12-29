@@ -99,7 +99,6 @@ export function Dropdown({
   match = [],
   align = "left",
   staffMode,
-  icpcIsStaff = false,
   layoutVariant = "control",
   mruVariant = "off",
 }: {
@@ -117,8 +116,6 @@ export function Dropdown({
   align?: "left" | "right";
   /** "exclude" keeps student menus unlit on staff routes; "only" lights the staff menu on any staff route. */
   staffMode?: "exclude" | "only";
-  /** Whether /icpc belongs to the staff menu for this viewer. */
-  icpcIsStaff?: boolean;
   layoutVariant?: NavLayoutVariant;
   mruVariant?: NavMruVariant;
 }) {
@@ -153,7 +150,7 @@ export function Dropdown({
     prevOpenRef.current = open;
   }, [open, label, layoutVariant, mruVariant]);
 
-  const onStaffRoute = isStaffRoute(pathname, icpcIsStaff);
+  const onStaffRoute = isStaffRoute(pathname);
   const baseMatch =
     items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) || match.some((m) => isCurrent(pathname, m));
   const current = staffMode === "exclude" ? !onStaffRoute && baseMatch : staffMode === "only" ? onStaffRoute || baseMatch : baseMatch;

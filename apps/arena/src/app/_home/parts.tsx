@@ -78,13 +78,12 @@ export function QuestBox({ t }: { t: Today }) {
 export function DuelList({ t }: { t: Today }) {
   if (!t.duels.length)
     return (
-      <p className="text-sm">
-        No open duels.{" "}
-        <Link href="/duels" className="underline">
-          Challenge someone
-        </Link>
-        .
-      </p>
+      <div className="space-y-3">
+        <p className="text-sm text-ink/85">No open duels right now. Race a friend on the same problem with CPC scoring.</p>
+        <ButtonLink href="/duels" variant="primary" size="sm">
+          <span aria-hidden>⚔</span> Challenge someone
+        </ButtonLink>
+      </div>
     );
   return (
     <ul className="space-y-1.5 text-sm">
@@ -116,7 +115,14 @@ export function NextRound({ t }: { t: Today }) {
   const cf = t.nextContest;
 
   if (!icpc && !cf) {
-    return <p className="text-sm">No upcoming PSUT or Codeforces rounds announced right now.</p>;
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-ink/85">No upcoming PSUT or Codeforces rounds announced right now.</p>
+        <ButtonLink href="/contests" variant="primary" size="sm">
+          Browse contests <span aria-hidden>→</span>
+        </ButtonLink>
+      </div>
+    );
   }
 
   return (

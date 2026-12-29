@@ -234,13 +234,13 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
             icon: "📡",
             count: feed.length,
             content: (
-              <Window title="Recent Arena Duels" bodyClassName="p-0">
-                <div className="crt px-4 py-3 text-lg">
-                  {feed.length === 0 ? (
-                    <p>
-                      &gt; no duels finished yet<span className="blink">_</span>
-                    </p>
-                  ) : (
+              <Window title="Recent Arena Duels" bodyClassName={feed.length === 0 ? undefined : "p-0"}>
+                {feed.length === 0 ? (
+                  <Empty action={{ href: "/leaderboard?view=rating", label: "Find a rival near your rating" }}>
+                    No duels finished yet — start the first 1v1 in the arena!
+                  </Empty>
+                ) : (
+                  <div className="crt px-4 py-3 text-lg">
                     <ul className="space-y-1">
                       {feed.map(({ duel, a, b }) => {
                         const [w, l] = duel.winnerId === duel.opponentId ? [b!, a!] : [a!, b!];
@@ -255,8 +255,8 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                         );
                       })}
                     </ul>
-                  )}
-                </div>
+                  </div>
+                )}
               </Window>
             ),
           },

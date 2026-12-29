@@ -115,7 +115,7 @@ export const TOURS: TourDef[] = [
       {
         section: "EVERYWHERE",
         title: "Four sections",
-        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, IDE), learn (training tracks and 1:1 coaching), compete (rounds, duels, tournaments, Mini Divs, teams), and community (scoreboards, players, forms, your to-do list). Staff also get a dedicated Manage menu. On phones, use the bottom bar and More.",
+        text: "Everything is organized by what you came to do: practice (Daily Gud, HIIT, Gitgud, Shop, To-do list, IDE), learn (training tracks and 1:1 coaching), compete (rounds, ICPC contests, duels, tournaments, Mini Divs, teams), and community (scoreboards, players, forms). Staff also get a dedicated Manage menu. On phones, use the bottom bar and More.",
         targets: ["nav", "tabs", "menu"],
       },
       {

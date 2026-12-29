@@ -67,7 +67,6 @@ type ArenaNavShellProps = {
   dev: boolean;
   isContestLockedForUser: boolean;
   contestLockdown: boolean;
-  icpcIsStaff: boolean;
   hasLiveContest: boolean;
   groups: NavGroup[];
   staff: NavGroup | null;
@@ -81,9 +80,8 @@ function groupIsCurrent(
   g: NavGroup,
   pathname: string,
   staffMode: "exclude" | "only",
-  icpcIsStaff: boolean,
 ): boolean {
-  const onStaff = isStaffRoute(pathname, icpcIsStaff);
+  const onStaff = isStaffRoute(pathname);
   const base =
     g.items.some((i) => !i.external && isCurrent(pathname, i.href, i.match)) ||
     g.match.some((m) => isCurrent(pathname, m));
@@ -393,7 +391,6 @@ function NavGroupedMenu({
   pinnedItems,
   recentOnlyItems,
   recentVisibility,
-  icpcIsStaff,
   feedbackFooter,
   onNavClick,
   onTogglePin,
@@ -409,7 +406,6 @@ function NavGroupedMenu({
   pinnedItems: readonly { href: string; label: string; shortLabel: string; icon?: string; dot?: boolean; badge?: number; match?: NavItem["match"] }[];
   recentOnlyItems: readonly { href: string; shortLabel: string }[];
   recentVisibility: RecentVisibility;
-  icpcIsStaff: boolean;
   feedbackFooter: ReactNode;
   onNavClick: (surface: NavSurface, targetPath: string, meta?: { group?: string; isPinned?: boolean; isRecent?: boolean }) => void;
   onTogglePin: (href: string) => void;
@@ -433,7 +429,7 @@ function NavGroupedMenu({
         {allSections.map(({ group, staffMode }) => {
           const groupKey = isNavGroupKey(group.label) ? group.label : null;
           const isOpen = groupKey ? openSet.has(groupKey) : true;
-          const isActiveGroup = groupIsCurrent(group, pathname, staffMode, icpcIsStaff);
+          const isActiveGroup = groupIsCurrent(group, pathname, staffMode);
           const hasAlert = group.items.some((i) => i.dot || i.badge);
           const regionId = `${panelPrefix}-${group.label}`;
           const headingText = group.label.charAt(0).toUpperCase() + group.label.slice(1);
@@ -495,13 +491,11 @@ function NavGroupedMenu({
 function CollapsedSidebarIcons({
   pathname,
   allSections,
-  icpcIsStaff,
   onNavClick,
   onToggleSidebar,
 }: {
   pathname: string;
   allSections: readonly { group: NavGroup; staffMode: "exclude" | "only" }[];
-  icpcIsStaff: boolean;
   onNavClick: (surface: NavSurface, targetPath: string, meta?: { group?: string }) => void;
   onToggleSidebar: (trigger: HTMLElement | null) => void;
 }) {
@@ -522,7 +516,7 @@ function CollapsedSidebarIcons({
         ⌂
       </Link>
       {allSections.map(({ group, staffMode }) => {
-        const active = groupIsCurrent(group, pathname, staffMode, icpcIsStaff);
+        const active = groupIsCurrent(group, pathname, staffMode);
         const hasAlert = group.items.some((i) => i.dot || i.badge);
         return (
           <button
@@ -568,7 +562,6 @@ export function ArenaNavShell({
   dev,
   isContestLockedForUser,
   contestLockdown,
-  icpcIsStaff,
   hasLiveContest,
   groups,
   staff,
@@ -601,12 +594,12 @@ export function ArenaNavShell({
 
   const activeRouteGroup = useMemo<NavGroupKey | null>(() => {
     for (const { group, staffMode } of allSections) {
-      if (isNavGroupKey(group.label) && groupIsCurrent(group, pathname, staffMode, icpcIsStaff)) {
+      if (isNavGroupKey(group.label) && groupIsCurrent(group, pathname, staffMode)) {
         return group.label;
       }
     }
     return null;
-  }, [allSections, pathname, icpcIsStaff]);
+  }, [allSections, pathname]);
 
   const serverPrefs = useMemo(
     () => (initialPrefs ? sanitizeNavPrefs(initialPrefs) : null),
@@ -1399,7 +1392,6 @@ export function ArenaNavShell({
                         items={g.items}
                         match={g.match}
                         staffMode="exclude"
-                        icpcIsStaff={icpcIsStaff}
                         tour={`nav-${g.label}`}
                         layoutVariant={activeLayout}
                         mruVariant={activeMru}
@@ -1415,7 +1407,6 @@ export function ArenaNavShell({
                         match={staff.match}
                         align="right"
                         staffMode="only"
-                        icpcIsStaff={icpcIsStaff}
                         tour="nav-manage"
                         layoutVariant={activeLayout}
                         mruVariant={activeMru}
@@ -1497,7 +1488,7 @@ export function ArenaNavShell({
 
                 {allSections.map(({ group, staffMode }) => {
                   const open = railOpenGroup === group.label;
-                  const active = groupIsCurrent(group, pathname, staffMode, icpcIsStaff);
+                  const active = groupIsCurrent(group, pathname, staffMode);
                   const hasAlert = group.items.some((i) => i.dot || i.badge);
                   const groupTitle = group.label.charAt(0).toUpperCase() + group.label.slice(1);
                   return (
@@ -1624,7 +1615,6 @@ export function ArenaNavShell({
                 <CollapsedSidebarIcons
                   pathname={pathname}
                   allSections={allSections}
-                  icpcIsStaff={icpcIsStaff}
                   onNavClick={handleNavClick}
                   onToggleSidebar={handleToggleSidebar}
                 />
@@ -1634,7 +1624,6 @@ export function ArenaNavShell({
                     <CollapsedSidebarIcons
                       pathname={pathname}
                       allSections={allSections}
-                      icpcIsStaff={icpcIsStaff}
                       onNavClick={handleNavClick}
                       onToggleSidebar={handleToggleSidebar}
                     />
@@ -1651,7 +1640,6 @@ export function ArenaNavShell({
                       pinnedItems={pinnedItems}
                       recentOnlyItems={recentOnlyItems}
                       recentVisibility={topStripItems.length === 0 ? "always" : "none"}
-                      icpcIsStaff={icpcIsStaff}
                       feedbackFooter={feedbackFooter}
                       onNavClick={handleNavClick}
                       onTogglePin={handlePinToggle}
@@ -1705,7 +1693,6 @@ export function ArenaNavShell({
                     pinnedItems={pinnedItems}
                     recentOnlyItems={recentOnlyItems}
                     recentVisibility={topStripItems.length === 0 ? "always" : "below-lg"}
-                    icpcIsStaff={icpcIsStaff}
                     feedbackFooter={feedbackFooter}
                     onNavClick={handleNavClick}
                     onTogglePin={handlePinToggle}

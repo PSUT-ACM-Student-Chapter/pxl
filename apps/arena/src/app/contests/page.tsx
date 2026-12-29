@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Empty } from "@/components/Empty";
 import { dayMonthFmt } from "@/components/format";
 import { Pxl } from "@/components/Pxl";
 import { RoundAnalysisView } from "@/components/RoundAnalysisView";
@@ -722,28 +723,37 @@ function UnifiedFeedView({
         </FilterBar>
 
         {listItems.length === 0 ? (
-          <div className="py-6 text-center text-sm text-ink/75">
-            {spotlightLive.length > 0 ? (
-              <p>Only live contests match this filter right now — see Live Now above.</p>
-            ) : (
-              <p>
-                {scope === "past"
-                  ? hasFilters
-                    ? "No past PSUT contests match these filters yet."
-                    : "No past PSUT contests recorded yet."
-                  : source === "psut"
-                    ? "No active or upcoming PSUT contests match these filters right now."
-                    : "No upcoming rounds announced right now."}
-              </p>
-            )}
-            {hasFilters && (
-              <div className="mt-2">
-                <ButtonLink href={buildHref({ source: "all", kind: "all", delivery: "all", scope })} variant="ghost" size="sm">
-                  Clear filters
-                </ButtonLink>
-              </div>
-            )}
-          </div>
+          <Empty
+            action={
+              hasFilters
+                ? {
+                    href: buildHref({ source: "all", kind: "all", delivery: "all", scope }),
+                    label: "Clear filters",
+                    variant: "secondary",
+                  }
+                : spotlightLive.length > 0
+                  ? undefined
+                  : scope === "past"
+                    ? {
+                        href: buildHref({ scope: "active", source: "all", kind: "all", delivery: "all" }),
+                        label: "View active & upcoming",
+                      }
+                    : {
+                        href: "/daily",
+                        label: "Practice today's Daily Gud",
+                      }
+            }
+          >
+            {spotlightLive.length > 0
+              ? "Only live contests match this filter right now — see Live Now above."
+              : scope === "past"
+                ? hasFilters
+                  ? "No past PSUT contests match these filters yet."
+                  : "No past PSUT contests recorded yet."
+                : source === "psut"
+                  ? "No active or upcoming PSUT contests match these filters right now."
+                  : "No upcoming rounds announced right now."}
+          </Empty>
         ) : (
           <ul className="divide-y divide-line-soft">
             {listItems.map((item) => (

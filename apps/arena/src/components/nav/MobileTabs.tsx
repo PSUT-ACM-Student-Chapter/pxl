@@ -27,14 +27,12 @@ function Dot() {
 export function MobileTabs({
   tabs,
   moreDot = false,
-  icpcIsStaff = false,
 }: {
   tabs: Tab[];
   moreDot?: boolean;
-  icpcIsStaff?: boolean;
 }) {
   const pathname = usePathname();
-  const onStaffRoute = isStaffRoute(pathname, icpcIsStaff);
+  const onStaffRoute = isStaffRoute(pathname);
   const lit = tabs.map((t) => !onStaffRoute && t.match.some((m) => isCurrent(pathname, m)));
   return (
     <nav

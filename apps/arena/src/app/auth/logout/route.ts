@@ -15,6 +15,12 @@ export async function POST(request: Request) {
     ? (resolveTrustedJudgeOrigin(request.headers) ?? (await baseUrl()))
     : await baseUrl();
   const response = NextResponse.redirect(new URL("/", origin), 303);
+  response.cookies.set("pxl_onboarding_dismissed", "", {
+    path: "/",
+    maxAge: 0,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+  });
   if (onJudgePortal) {
     // Pause silent auto-SSO so Judge staff who explicitly sign out aren't bounced right back in.
     response.cookies.set(SSO_PAUSE_COOKIE, "1", {
