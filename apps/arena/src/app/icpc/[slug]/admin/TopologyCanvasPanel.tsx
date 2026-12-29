@@ -649,26 +649,28 @@ export function TopologyCanvasPanel({
   slug,
   origin,
   canManageGlobal,
+  defaultExpanded = false,
   onNotify,
   onJumpToWorkers,
 }: {
   slug: string;
   origin: string;
   canManageGlobal: boolean;
+  defaultExpanded?: boolean;
   onNotify?: (res: { ok: boolean; message?: string; error?: string }) => void;
   onJumpToWorkers?: () => void;
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
 
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [inViewport, setInViewport] = useState(true);
   const [snapshot, setSnapshot] = useState<TopologySnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lens, setLens] = useState<TopologyLens>("load");
   const [frozen, setFrozen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(true);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [selection, setSelection] = useState<InspectorSelection | null>(null);
   const [hoveredTargetId, setHoveredTargetId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);

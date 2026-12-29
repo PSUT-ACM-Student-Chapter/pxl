@@ -29,7 +29,13 @@ import {
   prepareRunnerInviteForViewer,
   runnerInviteKvKey,
 } from "@/lib/icpc-runner-invite";
-import { parseStudioAnchor, parseStudioTab, type StudioTab } from "@/lib/icpc-studio-flow";
+import {
+  parseStudioAnchor,
+  parseStudioTab,
+  resolveLegacyStudioTarget,
+  type InfraSubTab,
+  type StudioTab,
+} from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
 import {
   getContestDayMode,
@@ -60,11 +66,12 @@ export default async function IcpcAdminStudioPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ tab?: string; anchor?: string; from?: string }>;
+  searchParams: Promise<{ tab?: string; sub?: string; anchor?: string; from?: string }>;
 }) {
   const [{ slug }, query] = await Promise.all([params, searchParams]);
   const explicitTab: StudioTab | null = parseStudioTab(query.tab);
-  const initialAnchor = parseStudioAnchor(query.anchor);
+  const rawAnchor = parseStudioAnchor(query.anchor);
+  const rawSub = typeof query.sub === "string" ? query.sub : null;
   const arrivedFromFlow = query.from === "flow";
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
@@ -222,7 +229,7 @@ export default async function IcpcAdminStudioPage({
     effective.isEffectivelyFrozen ||
     Boolean(domjudge.state?.frozen && !domjudge.state?.thawed);
 
-  const initialTab: StudioTab =
+  const defaultTab: StudioTab =
     explicitTab ??
     (effectiveStatus === "ended"
       ? "ceremony"
@@ -231,6 +238,17 @@ export default async function IcpcAdminStudioPage({
         : effectiveStatus === "draft" && data.teams.length === 0
           ? "teams"
           : "overview");
+  const legacyAnchorTarget =
+    explicitTab === null && rawAnchor
+      ? resolveLegacyStudioTarget("overview", rawAnchor, rawSub)
+      : null;
+  const resolvedTarget =
+    legacyAnchorTarget && legacyAnchorTarget.tab === "infra"
+      ? legacyAnchorTarget
+      : resolveLegacyStudioTarget(defaultTab, rawAnchor, rawSub);
+  const initialTab: StudioTab = resolvedTarget.tab;
+  const initialInfraSub: InfraSubTab = resolvedTarget.infraSub ?? "engine";
+  const initialAnchor = resolvedTarget.anchorId;
 
   const origin = (await baseUrl()).replace(/\/+$/, "");
   const canGrantDomjudge = !isTestUser(user) && (policy.can("judge.access") || policy.can("policy.manage"));
@@ -252,6 +270,7 @@ export default async function IcpcAdminStudioPage({
     <div className="space-y-6">
       <AdminContestStudio
       initialTab={initialTab}
+      initialInfraSub={initialInfraSub}
       initialAnchor={initialAnchor}
       arrivedFromFlow={arrivedFromFlow}
       initialContestLockdown={contestLockdown}
@@ -291,6 +310,7 @@ export default async function IcpcAdminStudioPage({
         isEffectivelyFrozen,
         idePolicy: contest.idePolicy,
         ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
+        judgeBackend: contest.judgeBackend,
         judgingMode: contest.judgingMode,
         blockPostAcSubmissions: contest.blockPostAcSubmissions,
         showSubmissionDetails: contest.showSubmissionDetails,
