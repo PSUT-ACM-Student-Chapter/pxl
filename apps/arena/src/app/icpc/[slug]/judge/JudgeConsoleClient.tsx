@@ -11,7 +11,15 @@ import { PushToggle } from "@/components/PushToggle";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { Badge, Button, ButtonLink, buttonClasses } from "@/components/ui";
-import type { JudgeClarThread } from "@/lib/icpc-clarifications";
+import {
+  CLAR_AUTO_ARCHIVE_OPTIONS,
+  classifyJudgeClarThread,
+  encodeCompositeCursor,
+  isThreadEffectivelyArchived,
+  type ClarAutoArchiveMinutes,
+  type JudgeClarTab,
+  type JudgeClarThread,
+} from "@/lib/icpc-clarifications";
 import type { IcpcAuditEntry } from "@/lib/icpc-control-plane";
 import { playHubChime } from "@/lib/icpc-hub-alerts";
 import {
@@ -26,7 +34,12 @@ import {
   type JudgeHandoffNotesMap,
   type SubmissionHandlersMap,
 } from "@/lib/icpc-judge-presence";
-import type { JudgeDomjudgeHealth, JudgeSubRow, JudgeTeamOption } from "@/lib/icpc-judge";
+import type {
+  JudgeClarificationCounts,
+  JudgeDomjudgeHealth,
+  JudgeSubRow,
+  JudgeTeamOption,
+} from "@/lib/icpc-judge";
 import {
   computeJudgeBacklog,
   judgeVerdictBadgeClass,
@@ -49,6 +62,7 @@ import {
 } from "@/lib/icpc-rules";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import {
+  archiveClarificationAction,
   claimClarificationAction,
   decideJudgeRequestFromConsoleAction,
   fetchSubmissionSourceForDiffAction,
@@ -58,6 +72,7 @@ import {
   runSubmissionOnTestcaseAction,
   sendJudgeClarificationAction,
   submitManualVerdictAction,
+  updateClarAutoArchiveAction,
   updateJudgeIdeRestrictionsAction,
   type SubmissionInspection,
   type TestcaseRunOutput,
@@ -72,10 +87,12 @@ const JUDGE_AUTO_ADVANCE_KEY = "pxl:icpc:judge-auto-advance";
 const INSPECTION_PREFETCH_TTL_MS = 30_000;
 const SANDBOX_AUTO_RUN_DEBOUNCE_MS = 350;
 const MAX_CUSTOM_TEMPLATES = 12;
+const CLAR_PAGE_SIZE = 50;
 
 const QUICK_REPLIES = [
-  "Read the problem statement carefully.",
   "No comment.",
+  "Read the problem statement carefully.",
+  "Fixed — see broadcast.",
   "Yes.",
   "No.",
   "Check the constraints and sample I/O.",
@@ -373,6 +390,11 @@ export function JudgeConsoleClient({
   pushPublicKey,
   initialServerNowMs,
   initialDomjudgeError,
+  isNativeBackend = false,
+  initialClarAutoArchiveMinutes = 0,
+  initialClarificationCounts,
+  initialHasMoreClarifications = false,
+  initialTotalSubmissionsCount,
   problems,
   teams,
   initialThreads,
@@ -412,6 +434,11 @@ export function JudgeConsoleClient({
   pushPublicKey: string | null;
   initialServerNowMs: number;
   initialDomjudgeError: string | null;
+  isNativeBackend?: boolean;
+  initialClarAutoArchiveMinutes?: ClarAutoArchiveMinutes;
+  initialClarificationCounts?: JudgeClarificationCounts;
+  initialHasMoreClarifications?: boolean;
+  initialTotalSubmissionsCount?: number;
   problems: Array<{
     id: string;
     letter: string;
@@ -438,6 +465,33 @@ export function JudgeConsoleClient({
   }, [liveProblems]);
   const [threads, setThreads] = useState<JudgeClarThread[]>(initialThreads);
   const [submissions, setSubmissions] = useState<JudgeSubRow[]>(initialSubmissions);
+  const [nativeBackendLive, setNativeBackendLive] = useState<boolean>(isNativeBackend);
+  const [clarAutoArchiveMinutes, setClarAutoArchiveMinutes] = useState<ClarAutoArchiveMinutes>(
+    initialClarAutoArchiveMinutes,
+  );
+  const [clarCountsServer, setClarCountsServer] = useState<JudgeClarificationCounts | null>(
+    initialClarificationCounts ?? null,
+  );
+  const [hasMoreClarificationsServer, setHasMoreClarificationsServer] = useState<boolean>(
+    initialHasMoreClarifications,
+  );
+  const [totalSubmissionsCount, setTotalSubmissionsCount] = useState<number>(
+    initialTotalSubmissionsCount ?? initialSubmissions.length,
+  );
+  const [clarTab, setClarTab] = useState<JudgeClarTab>("open");
+  const [clarVisibleLimit, setClarVisibleLimit] = useState<number>(CLAR_PAGE_SIZE);
+  const [extraClarThreads, setExtraClarThreads] = useState<JudgeClarThread[]>([]);
+  const [clarPageCursor, setClarPageCursor] = useState<string | null>(null);
+  const [clarPageHasMore, setClarPageHasMore] = useState<boolean>(false);
+  const [clarPageLoading, setClarPageLoading] = useState<boolean>(false);
+  const [clarPageActive, setClarPageActive] = useState<boolean>(false);
+
+  // Server-side filtered submission search (for inspecting any of 10,000+ contest submissions)
+  const [subVerdictFilter, setSubVerdictFilter] = useState<string>("ALL");
+  const [serverSubResults, setServerSubResults] = useState<JudgeSubRow[] | null>(null);
+  const [serverSubNextCursor, setServerSubNextCursor] = useState<string | null>(null);
+  const [serverSubHasMore, setServerSubHasMore] = useState<boolean>(false);
+  const [serverSubLoading, setServerSubLoading] = useState<boolean>(false);
   const judgingSummary = useMemo(
     () => summarizeContestJudgingModes(contest.judgingMode, liveProblems),
     [contest.judgingMode, liveProblems],
@@ -710,16 +764,55 @@ export function JudgeConsoleClient({
     });
   }, []);
 
-  // Build unified queue items
+  const mergedThreads = useMemo(() => {
+    if (extraClarThreads.length === 0) return threads;
+    const byId = new Map<string, JudgeClarThread>();
+    for (const t of threads) byId.set(t.id, t);
+    for (const t of extraClarThreads) {
+      if (!byId.has(t.id)) byId.set(t.id, t);
+    }
+    return Array.from(byId.values());
+  }, [threads, extraClarThreads]);
+
+  const mergedSubmissions = useMemo(() => {
+    if (!serverSubResults || serverSubResults.length === 0) return submissions;
+    const byId = new Map<string, JudgeSubRow>();
+    for (const s of serverSubResults) byId.set(s.id, s);
+    for (const s of submissions) {
+      if (!byId.has(s.id)) byId.set(s.id, s);
+    }
+    return Array.from(byId.values());
+  }, [submissions, serverSubResults]);
+
+  const clarTabCounts = useMemo<JudgeClarificationCounts>(() => {
+    if (clarCountsServer) return clarCountsServer;
+    const c: JudgeClarificationCounts = { open: 0, answered: 0, broadcasts: 0, archived: 0, total: threads.length };
+    for (const t of threads) {
+      c[classifyJudgeClarThread(t, clarAutoArchiveMinutes, serverNowMs)] += 1;
+    }
+    return c;
+  }, [clarCountsServer, threads, clarAutoArchiveMinutes, serverNowMs]);
+
+  // Build unified queue items (overlaying fresh live rows onto any active server-paged results so mutations reflect immediately)
   const allQueueItems = useMemo<QueueItem[]>(() => {
-    const subItems: QueueItem[] = submissions.map((s) => ({
+    const liveSubById = new Map(submissions.map((s) => [s.id, s]));
+    const subSource =
+      queueFilter === "submissions" && serverSubResults !== null
+        ? serverSubResults.map((s) => liveSubById.get(s.id) ?? s)
+        : mergedSubmissions;
+    const subItems: QueueItem[] = subSource.map((s) => ({
       kind: "submission",
       key: `sub:${s.id}`,
       needsAction: isHybrid && s.verdict === "AWAITING_REVIEW",
-      sortMs: 0,
+      sortMs: s.time ? Date.parse(s.time) || 0 : 0,
       sub: s,
     }));
-    const clarItems: QueueItem[] = threads.map((t) => ({
+    const liveThreadById = new Map(threads.map((t) => [t.id, t]));
+    const clarSource =
+      queueFilter === "clarifications" && clarPageActive
+        ? extraClarThreads.map((t) => liveThreadById.get(t.id) ?? t)
+        : mergedThreads;
+    const clarItems: QueueItem[] = clarSource.map((t) => ({
       kind: "clarification",
       key: `clar:${t.id}`,
       needsAction: Boolean(clarNeedsReply(t) && (!t.claimedByUserId || t.claimedByUserId === currentUserId)),
@@ -732,34 +825,56 @@ export function JudgeConsoleClient({
       if (a.needsAction !== b.needsAction) return a.needsAction ? -1 : 1;
       if (a.kind !== b.kind) return a.kind === "clarification" ? -1 : 1;
       if (a.kind === "clarification" && b.kind === "clarification") {
-        // Oldest waiting clarification first so nobody gets starved
+        // Oldest waiting clarification first so nobody gets starved; answered/archived newest first
         return a.needsAction ? a.sortMs - b.sortMs : b.sortMs - a.sortMs;
       }
-      return 0;
+      return b.sortMs - a.sortMs;
     });
-  }, [submissions, threads, isHybrid, currentUserId]);
+  }, [
+    submissions,
+    threads,
+    mergedSubmissions,
+    mergedThreads,
+    serverSubResults,
+    extraClarThreads,
+    queueFilter,
+    clarPageActive,
+    isHybrid,
+    currentUserId,
+  ]);
 
   const counts = useMemo(() => {
     const awaitingSubs = isHybrid ? submissions.filter((s) => s.verdict === "AWAITING_REVIEW").length : 0;
     const openClars = threads.filter(
       (t) => clarNeedsReply(t) && (!t.claimedByUserId || t.claimedByUserId === currentUserId),
     ).length;
+    const activeClars = clarTabCounts.open + clarTabCounts.answered + clarTabCounts.broadcasts;
     return {
       action: awaitingSubs + openClars,
       awaitingSubs,
       openClars,
-      submissions: submissions.length,
-      clarifications: threads.length,
-      all: submissions.length + threads.length,
+      submissions: totalSubmissionsCount,
+      clarifications: activeClars,
+      all: totalSubmissionsCount + activeClars,
     };
-  }, [submissions, threads, isHybrid, currentUserId]);
+  }, [submissions, threads, isHybrid, currentUserId, clarTabCounts, totalSubmissionsCount]);
 
   const problemQueueCounts = useMemo(() => {
     const tabItems = allQueueItems
       .filter((item) => {
         if (queueFilter === "action" && !item.needsAction) return false;
         if (queueFilter === "submissions" && item.kind !== "submission") return false;
-        if (queueFilter === "clarifications" && item.kind !== "clarification") return false;
+        if (queueFilter === "clarifications") {
+          if (item.kind !== "clarification") return false;
+          if (!clarPageActive) {
+            if (classifyJudgeClarThread(item.thread, clarAutoArchiveMinutes, serverNowMs) !== clarTab) {
+              return false;
+            }
+          }
+        }
+        if (queueFilter === "all" && item.kind === "clarification") {
+          if (isThreadEffectivelyArchived(item.thread, clarAutoArchiveMinutes, serverNowMs)) return false;
+        }
         return true;
       })
       .map((item) => ({
@@ -770,7 +885,7 @@ export function JudgeConsoleClient({
       tabItems,
       problems.map((p) => p.letter),
     );
-  }, [allQueueItems, queueFilter, problems]);
+  }, [allQueueItems, queueFilter, problems, clarTab, clarPageActive, clarAutoArchiveMinutes, serverNowMs]);
 
   const effectiveProblemFilter =
     problemFilter === "ALL" || problemQueueCounts.some((pc) => pc.key === problemFilter)
@@ -781,8 +896,23 @@ export function JudgeConsoleClient({
     const q = searchQuery.trim().toLowerCase();
     return allQueueItems.filter((item) => {
       if (queueFilter === "action" && !item.needsAction) return false;
-      if (queueFilter === "submissions" && item.kind !== "submission") return false;
-      if (queueFilter === "clarifications" && item.kind !== "clarification") return false;
+      if (queueFilter === "submissions") {
+        if (item.kind !== "submission") return false;
+        if (subVerdictFilter !== "ALL" && item.sub.verdict.toUpperCase() !== subVerdictFilter) {
+          return false;
+        }
+        if (serverSubResults !== null) return true;
+      }
+      if (queueFilter === "clarifications") {
+        if (item.kind !== "clarification") return false;
+        if (clarPageActive) return true;
+        if (classifyJudgeClarThread(item.thread, clarAutoArchiveMinutes, serverNowMs) !== clarTab) {
+          return false;
+        }
+      }
+      if (queueFilter === "all" && item.kind === "clarification") {
+        if (isThreadEffectivelyArchived(item.thread, clarAutoArchiveMinutes, serverNowMs)) return false;
+      }
       if (effectiveProblemFilter !== "ALL") {
         const letter = item.kind === "submission" ? item.sub.problemLetter : item.thread.problemLetter;
         if (effectiveProblemFilter === "GENERAL") {
@@ -810,11 +940,145 @@ export function JudgeConsoleClient({
         t.text.toLowerCase().includes(q)
       );
     });
-  }, [allQueueItems, queueFilter, effectiveProblemFilter, searchQuery]);
+  }, [
+    allQueueItems,
+    queueFilter,
+    effectiveProblemFilter,
+    searchQuery,
+    clarTab,
+    clarPageActive,
+    clarAutoArchiveMinutes,
+    serverNowMs,
+    subVerdictFilter,
+    serverSubResults,
+  ]);
+
+  const displayedQueue = useMemo(() => {
+    if (queueFilter === "clarifications" && !clarPageActive && clarTab !== "open") {
+      return filteredQueue.slice(0, clarVisibleLimit);
+    }
+    return filteredQueue;
+  }, [filteredQueue, queueFilter, clarPageActive, clarTab, clarVisibleLimit]);
+
+  const clarFetchSeqRef = useRef(0);
+  const subFetchSeqRef = useRef(0);
+
+  const resetClarPageState = useCallback(() => {
+    clarFetchSeqRef.current += 1;
+    setClarPageActive(false);
+    setExtraClarThreads([]);
+    setClarPageCursor(null);
+    setClarPageHasMore(false);
+    setClarPageLoading(false);
+  }, []);
+
+  const resetServerSubState = useCallback(() => {
+    subFetchSeqRef.current += 1;
+    setServerSubResults(null);
+    setServerSubNextCursor(null);
+    setServerSubHasMore(false);
+    setServerSubLoading(false);
+  }, []);
+
+  const fetchClarificationsPage = useCallback(
+    async (opts: {
+      tab: JudgeClarTab;
+      append?: boolean;
+      seedThreads?: JudgeClarThread[];
+      cursor?: string | null;
+      query?: string;
+      problem?: string;
+    }) => {
+      if (!nativeBackendLive) return;
+      const reqSeq = ++clarFetchSeqRef.current;
+      setClarPageLoading(true);
+      try {
+        const params = new URLSearchParams({
+          tab: opts.tab,
+          limit: String(CLAR_PAGE_SIZE),
+        });
+        const q = (opts.query ?? searchQuery).trim();
+        if (q) params.set("q", q);
+        const prob = opts.problem ?? effectiveProblemFilter;
+        if (prob && prob !== "ALL") params.set("problem", prob);
+        if (opts.cursor) params.set("cursor", opts.cursor);
+
+        const res = await fetch(
+          `/api/icpc/${encodeURIComponent(contest.slug)}/judge/clarifications?${params.toString()}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok || reqSeq !== clarFetchSeqRef.current) return;
+        const d = (await res.json()) as {
+          ok: boolean;
+          threads?: JudgeClarThread[];
+          nextCursor?: string | null;
+          hasMore?: boolean;
+        };
+        if (!d.ok || !Array.isArray(d.threads) || reqSeq !== clarFetchSeqRef.current) return;
+        setClarPageActive(true);
+        setClarPageCursor(d.nextCursor ?? null);
+        setClarPageHasMore(Boolean(d.hasMore));
+        setExtraClarThreads((prev) => {
+          const base = opts.append ? prev : (opts.seedThreads ?? []);
+          if (base.length === 0) return d.threads!;
+          const seen = new Set(base.map((t) => t.id));
+          return [...base, ...d.threads!.filter((t) => !seen.has(t.id))];
+        });
+      } finally {
+        if (reqSeq === clarFetchSeqRef.current) {
+          setClarPageLoading(false);
+        }
+      }
+    },
+    [contest.slug, nativeBackendLive, searchQuery, effectiveProblemFilter],
+  );
+
+  const fetchSubmissionsPage = useCallback(
+    async (opts?: { append?: boolean; cursor?: string | null }) => {
+      if (!nativeBackendLive) return;
+      const reqSeq = ++subFetchSeqRef.current;
+      setServerSubLoading(true);
+      try {
+        const params = new URLSearchParams({ limit: String(CLAR_PAGE_SIZE) });
+        const q = searchQuery.trim();
+        if (q) params.set("q", q);
+        if (effectiveProblemFilter !== "ALL" && effectiveProblemFilter !== "GENERAL") {
+          params.set("problem", effectiveProblemFilter);
+        }
+        if (subVerdictFilter !== "ALL") params.set("verdict", subVerdictFilter);
+        if (opts?.cursor) params.set("cursor", opts.cursor);
+
+        const res = await fetch(
+          `/api/icpc/${encodeURIComponent(contest.slug)}/judge/submissions?${params.toString()}`,
+          { cache: "no-store" },
+        );
+        if (!res.ok || reqSeq !== subFetchSeqRef.current) return;
+        const d = (await res.json()) as {
+          ok: boolean;
+          submissions?: JudgeSubRow[];
+          nextCursor?: string | null;
+          hasMore?: boolean;
+        };
+        if (!d.ok || !Array.isArray(d.submissions) || reqSeq !== subFetchSeqRef.current) return;
+        setServerSubNextCursor(d.nextCursor ?? null);
+        setServerSubHasMore(Boolean(d.hasMore));
+        setServerSubResults((prev) => {
+          if (!opts?.append || !prev) return d.submissions!;
+          const seen = new Set(prev.map((s) => s.id));
+          return [...prev, ...d.submissions!.filter((s) => !seen.has(s.id))];
+        });
+      } finally {
+        if (reqSeq === subFetchSeqRef.current) {
+          setServerSubLoading(false);
+        }
+      }
+    },
+    [contest.slug, nativeBackendLive, searchQuery, effectiveProblemFilter, subVerdictFilter],
+  );
 
   const activeItem = useMemo(
-    () => allQueueItems.find((i) => i.key === selectedKey) ?? filteredQueue[0] ?? null,
-    [allQueueItems, selectedKey, filteredQueue],
+    () => allQueueItems.find((i) => i.key === selectedKey) ?? displayedQueue[0] ?? null,
+    [allQueueItems, selectedKey, displayedQueue],
   );
 
   const [liveAlert, setLiveAlert] = useState<{ kind: string; text: string; key?: string } | null>(null);
@@ -891,6 +1155,11 @@ export function JudgeConsoleClient({
       const d = (await res.json()) as {
         ok?: boolean;
         serverNowMs?: number;
+        isNativeBackend?: boolean;
+        clarAutoArchiveMinutes?: ClarAutoArchiveMinutes;
+        clarificationCounts?: JudgeClarificationCounts;
+        hasMoreClarifications?: boolean;
+        totalSubmissionsCount?: number;
         problems?: Array<{
           id: string;
           letter: string;
@@ -924,6 +1193,17 @@ export function JudgeConsoleClient({
       const now = d.serverNowMs ?? Date.now();
       setServerNowMs(now);
       setLastSyncedAtMs(now);
+      if (typeof d.isNativeBackend === "boolean") setNativeBackendLive(d.isNativeBackend);
+      if (d.clarAutoArchiveMinutes === 0 || d.clarAutoArchiveMinutes === 30 || d.clarAutoArchiveMinutes === 60) {
+        setClarAutoArchiveMinutes(d.clarAutoArchiveMinutes);
+      }
+      if (d.clarificationCounts) setClarCountsServer(d.clarificationCounts);
+      if (typeof d.hasMoreClarifications === "boolean") {
+        setHasMoreClarificationsServer(d.hasMoreClarifications);
+      }
+      if (typeof d.totalSubmissionsCount === "number") {
+        setTotalSubmissionsCount(d.totalSubmissionsCount);
+      }
       setDomjudgeError(d.domjudgeError ?? null);
       if (d.domjudgeHealth) setDomjudgeHealth(d.domjudgeHealth);
       if (Array.isArray(d.problemHealth)) setProblemHealth(d.problemHealth);
@@ -1736,16 +2016,16 @@ export function JudgeConsoleClient({
       const isPlainJK = !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "j" || e.key === "k");
       const isAltArrow = e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowDown" || e.key === "ArrowUp");
       if (!isPlainJK && !isAltArrow) return;
-      if (filteredQueue.length === 0) return;
+      if (displayedQueue.length === 0) return;
       e.preventDefault();
-      const idx = filteredQueue.findIndex((i) => i.key === activeItem?.key);
+      const idx = displayedQueue.findIndex((i) => i.key === activeItem?.key);
       const delta = e.key === "j" || e.key === "ArrowDown" ? 1 : -1;
-      const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(filteredQueue.length - 1, idx + delta));
-      setSelectedKey(filteredQueue[nextIdx].key);
+      const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(displayedQueue.length - 1, idx + delta));
+      setSelectedKey(displayedQueue[nextIdx].key);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredQueue, activeItem, showSharePanel, showOverrideModal, pendingBroadcastConfirm, showComposeModal, pending, savingVerdict, confirmEndLab, endingLabSession]);
+  }, [displayedQueue, activeItem, showSharePanel, showOverrideModal, pendingBroadcastConfirm, showComposeModal, pending, savingVerdict, confirmEndLab, endingLabSession]);
 
   // Execute manual verdict publish (with optimistic concurrency check)
   async function commitManualVerdict(sub: JudgeSubRow, verdict: IcpcManualVerdict) {
@@ -1884,6 +2164,9 @@ export function JudgeConsoleClient({
           if (nextKey) {
             setSelectedKey((cur) => (cur === repliedKey ? nextKey : cur));
           }
+        }
+        if (clarPageActive) {
+          void fetchClarificationsPage({ tab: clarTab, append: false, cursor: null });
         }
         void fetchLive();
       }
@@ -2477,7 +2760,11 @@ export function JudgeConsoleClient({
                 <button
                   key={pill.id}
                   type="button"
-                  onClick={() => setQueueFilter(pill.id)}
+                  onClick={() => {
+                    setQueueFilter(pill.id);
+                    if (pill.id !== "clarifications") resetClarPageState();
+                    if (pill.id !== "submissions") resetServerSubState();
+                  }}
                   className={`border px-2 py-1 text-left font-semibold transition-colors ${
                     queueFilter === pill.id
                       ? "border-line bg-acm text-white"
@@ -2489,12 +2776,123 @@ export function JudgeConsoleClient({
               ))}
             </div>
 
+            {/* Clarifications Sub-Tabs: Open / Answered / Broadcasts / Archived + Auto-Archive */}
+            {queueFilter === "clarifications" && (
+              <div className="space-y-1.5 border-t border-line/15 pt-2">
+                <div className="grid grid-cols-2 gap-1 font-mono text-[10px]" role="tablist" aria-label="Clarification views">
+                  {(
+                    [
+                      { id: "open", label: `Open (${clarTabCounts.open})` },
+                      { id: "answered", label: `Answered (${clarTabCounts.answered})` },
+                      { id: "broadcasts", label: `Broadcasts (${clarTabCounts.broadcasts})` },
+                      { id: "archived", label: `Archived (${clarTabCounts.archived})` },
+                    ] as const
+                  ).map((subTab) => {
+                    const active = clarTab === subTab.id;
+                    return (
+                      <button
+                        key={subTab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setClarTab(subTab.id);
+                          setClarVisibleLimit(CLAR_PAGE_SIZE);
+                          resetClarPageState();
+                          if (
+                            nativeBackendLive &&
+                            (subTab.id === "archived" || (subTab.id === "answered" && hasMoreClarificationsServer))
+                          ) {
+                            void fetchClarificationsPage({ tab: subTab.id, append: false, cursor: null });
+                          }
+                        }}
+                        className={`border px-2 py-1 text-left font-bold transition-colors ${
+                          active
+                            ? "border-line bg-title text-surface"
+                            : subTab.id === "open" && clarTabCounts.open > 0
+                              ? "border-amber-500/80 bg-amber-500/15 text-title hover:border-line"
+                              : "border-line/25 bg-surface text-ink/75 hover:border-line/60"
+                        }`}
+                      >
+                        {subTab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {nativeBackendLive && (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px] text-ink/75">
+                    <span>Auto-archive answered:</span>
+                    <div className="inline-flex items-center gap-1">
+                      {CLAR_AUTO_ARCHIVE_OPTIONS.map((mins) => {
+                        const active = clarAutoArchiveMinutes === mins;
+                        return (
+                          <button
+                            key={mins}
+                            type="button"
+                            disabled={pending}
+                            onClick={() =>
+                              startTransition(async () => {
+                                const res = await updateClarAutoArchiveAction(contest.slug, mins);
+                                notify(res);
+                                if (res.ok && res.minutes !== undefined) {
+                                  setClarAutoArchiveMinutes(res.minutes);
+                                  resetClarPageState();
+                                  void fetchLive();
+                                }
+                              })
+                            }
+                            className={`border px-1.5 py-0.5 font-bold transition-colors disabled:opacity-50 ${
+                              active
+                                ? "border-line bg-acm text-white"
+                                : "border-line/25 bg-surface text-ink/75 hover:border-line/60"
+                            }`}
+                          >
+                            {mins === 0 ? "Off" : `${mins}m`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Submissions Verdict Filter */}
+            {queueFilter === "submissions" && nativeBackendLive && (
+              <div className="flex flex-wrap items-center gap-1 border-t border-line/15 pt-2 font-mono text-[10px]">
+                {(["ALL", "AWAITING_REVIEW", "AC", "WA", "TLE", "RTE", "CE", "PENDING"] as const).map((v) => {
+                  const active = subVerdictFilter === v;
+                  return (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => {
+                        setSubVerdictFilter(v);
+                        resetServerSubState();
+                      }}
+                      className={`border px-1.5 py-0.5 font-bold transition-colors ${
+                        active
+                          ? "border-line bg-title text-surface"
+                          : "border-line/25 bg-surface text-ink/75 hover:border-line/60"
+                      }`}
+                    >
+                      {v === "ALL" ? "All" : v === "AWAITING_REVIEW" ? "Review" : v}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Per-Problem Filter Pills (great when judges divide problems A-C, D-F, ...) */}
             {problemQueueCounts.length > 0 && (
               <div className="flex flex-wrap items-center gap-1 font-mono text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setProblemFilter("ALL")}
+                  onClick={() => {
+                    setProblemFilter("ALL");
+                    if (clarPageActive) resetClarPageState();
+                    if (serverSubResults !== null) resetServerSubState();
+                  }}
                   className={`border px-2 py-0.5 font-bold transition-colors ${
                     effectiveProblemFilter === "ALL"
                       ? "border-line bg-acm text-white"
@@ -2510,7 +2908,11 @@ export function JudgeConsoleClient({
                     <button
                       key={pc.key}
                       type="button"
-                      onClick={() => setProblemFilter(active ? "ALL" : pc.key)}
+                      onClick={() => {
+                        setProblemFilter(active ? "ALL" : pc.key);
+                        if (clarPageActive) resetClarPageState();
+                        if (serverSubResults !== null) resetServerSubState();
+                      }}
                       title={
                         pc.key === "GENERAL"
                           ? `General clarifications (${pc.needsAction} needing action)`
@@ -2540,13 +2942,82 @@ export function JudgeConsoleClient({
               </div>
             )}
 
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter team, problem, #id…"
-              className="w-full border border-line/30 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (clarPageActive) resetClarPageState();
+                  if (serverSubResults !== null) resetServerSubState();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && nativeBackendLive) {
+                    if (queueFilter === "clarifications") {
+                      e.preventDefault();
+                      void fetchClarificationsPage({ tab: clarTab, append: false, cursor: null });
+                    } else if (queueFilter === "submissions") {
+                      e.preventDefault();
+                      void fetchSubmissionsPage({ append: false, cursor: null });
+                    }
+                  }
+                }}
+                placeholder={
+                  queueFilter === "clarifications"
+                    ? "Search team, problem, keyword…"
+                    : "Filter team, problem, #id…"
+                }
+                className="min-w-0 flex-1 border border-line/30 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+              />
+              {nativeBackendLive && queueFilter === "clarifications" && (searchQuery.trim() || hasMoreClarificationsServer) && (
+                <button
+                  type="button"
+                  disabled={clarPageLoading}
+                  onClick={() => void fetchClarificationsPage({ tab: clarTab, append: false, cursor: null })}
+                  title="Search full contest clarification history on server"
+                  className="shrink-0 border border-line/40 bg-surface px-2 py-1.5 font-mono text-[10px] font-bold text-ink hover:border-line disabled:opacity-50"
+                >
+                  {clarPageLoading ? "…" : "Search All"}
+                </button>
+              )}
+              {nativeBackendLive && queueFilter === "submissions" && (searchQuery.trim() || totalSubmissionsCount > submissions.length || subVerdictFilter !== "ALL") && (
+                <button
+                  type="button"
+                  disabled={serverSubLoading}
+                  onClick={() => void fetchSubmissionsPage({ append: false, cursor: null })}
+                  title={`Search across all ${totalSubmissionsCount} contest submissions`}
+                  className="shrink-0 border border-line/40 bg-surface px-2 py-1.5 font-mono text-[10px] font-bold text-ink hover:border-line disabled:opacity-50"
+                >
+                  {serverSubLoading ? "…" : "Search All"}
+                </button>
+              )}
+            </div>
+
+            {queueFilter === "clarifications" && clarPageActive && (
+              <div className="flex items-center justify-between gap-2 border border-acm/40 bg-acm/10 px-2 py-1 font-mono text-[10px] text-ink">
+                <span>Showing server page ({extraClarThreads.length})</span>
+                <button
+                  type="button"
+                  onClick={resetClarPageState}
+                  className="font-bold underline hover:text-title"
+                >
+                  Back to Live
+                </button>
+              </div>
+            )}
+
+            {queueFilter === "submissions" && serverSubResults !== null && (
+              <div className="flex items-center justify-between gap-2 border border-acm/40 bg-acm/10 px-2 py-1 font-mono text-[10px] text-ink">
+                <span>Showing server results ({serverSubResults.length})</span>
+                <button
+                  type="button"
+                  onClick={resetServerSubState}
+                  className="font-bold underline hover:text-title"
+                >
+                  Back to Live
+                </button>
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-ink/70">
               <button
@@ -2573,19 +3044,25 @@ export function JudgeConsoleClient({
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-line/15">
-            {filteredQueue.length === 0 ? (
+            {displayedQueue.length === 0 ? (
               <div className="p-6 text-center space-y-1.5">
                 <p className="font-mono text-xs font-bold text-title">
-                  {queueFilter === "action" && effectiveProblemFilter === "ALL" ? "Queue clear ✓" : "No matching items"}
+                  {queueFilter === "action" && effectiveProblemFilter === "ALL"
+                    ? "Queue clear ✓"
+                    : queueFilter === "clarifications" && clarTab === "open"
+                      ? "No open clarifications ✓"
+                      : "No matching items"}
                 </p>
                 <p className="text-xs text-ink/65">
                   {queueFilter === "action" && effectiveProblemFilter === "ALL"
                     ? "No submissions awaiting review or open clarifications right now."
-                    : "Try clearing the search or switching filters."}
+                    : queueFilter === "clarifications" && clarTab === "archived"
+                      ? "Archived threads appear here once manually archived or auto-archived."
+                      : "Try clearing the search or switching filters."}
                 </p>
               </div>
             ) : (
-              filteredQueue.map((item) => {
+              displayedQueue.map((item) => {
                 const isSelected = activeItem?.key === item.key;
                 if (item.kind === "submission") {
                   const s = item.sub;
@@ -2684,6 +3161,7 @@ export function JudgeConsoleClient({
                 const desk = formatDesk(t.fromTeamLab ?? t.toTeamLab, t.fromTeamSeat ?? t.toTeamSeat);
                 const needsReply = clarNeedsReply(t);
                 const claimedByMe = t.claimedByUserId === currentUserId;
+                const isArchived = isThreadEffectivelyArchived(t, clarAutoArchiveMinutes, serverNowMs);
                 return (
                   <button
                     key={item.key}
@@ -2702,7 +3180,9 @@ export function JudgeConsoleClient({
                       <span
                         className={`shrink-0 border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
                           !needsReply
-                            ? "border-line/30 bg-panel text-ink/65"
+                            ? isArchived
+                              ? "border-line/30 bg-surface text-ink/55"
+                              : "border-line/30 bg-panel text-ink/65"
                             : claimedByMe
                               ? "border-acm bg-acm/15 text-acm-dark"
                               : t.claimedByUserId
@@ -2711,9 +3191,11 @@ export function JudgeConsoleClient({
                         }`}
                       >
                         {!needsReply
-                          ? t.kind === "broadcast"
+                          ? t.kind === "broadcast" || t.hasBroadcastReply
                             ? "BROADCAST"
-                            : "ANSWERED"
+                            : isArchived
+                              ? "ARCHIVED"
+                              : "ANSWERED"
                           : claimedByMe
                             ? "YOURS"
                             : t.claimedByUserId
@@ -2732,6 +3214,86 @@ export function JudgeConsoleClient({
                   </button>
                 );
               })
+            )}
+
+            {/* 50/page Pagination Footer for Clarifications & Server Submissions */}
+            {queueFilter === "clarifications" && !clarPageActive && displayedQueue.length < filteredQueue.length && (
+              <div className="p-2.5 text-center">
+                <button
+                  type="button"
+                  onClick={() => setClarVisibleLimit((n) => n + CLAR_PAGE_SIZE)}
+                  className="w-full border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line"
+                >
+                  Show more ({filteredQueue.length - displayedQueue.length} more loaded)
+                </button>
+              </div>
+            )}
+            {queueFilter === "clarifications" &&
+              nativeBackendLive &&
+              ((clarPageActive && clarPageHasMore) ||
+                (!clarPageActive &&
+                  displayedQueue.length >= filteredQueue.length &&
+                  hasMoreClarificationsServer &&
+                  clarTab !== "open")) && (
+                <div className="p-2.5 text-center">
+                  <button
+                    type="button"
+                    disabled={clarPageLoading}
+                    onClick={() => {
+                      const last = displayedQueue[displayedQueue.length - 1];
+                      const fallbackCursor =
+                        last && last.kind === "clarification"
+                          ? encodeCompositeCursor(last.thread.time, last.thread.id)
+                          : null;
+                      const seedThreads = clarPageActive
+                        ? undefined
+                        : displayedQueue
+                            .filter(
+                              (q): q is Extract<QueueItem, { kind: "clarification" }> =>
+                                q.kind === "clarification",
+                            )
+                            .map((q) => q.thread);
+                      void fetchClarificationsPage({
+                        tab: clarTab,
+                        append: clarPageActive,
+                        seedThreads,
+                        cursor: clarPageActive ? clarPageCursor : fallbackCursor,
+                      });
+                    }}
+                    className="w-full border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
+                  >
+                    {clarPageLoading ? "Loading older threads…" : `Load older (${CLAR_PAGE_SIZE}/page)`}
+                  </button>
+                </div>
+              )}
+            {queueFilter === "submissions" && nativeBackendLive && (
+              serverSubResults !== null ? (
+                serverSubHasMore && (
+                  <div className="p-2.5 text-center">
+                    <button
+                      type="button"
+                      disabled={serverSubLoading}
+                      onClick={() => void fetchSubmissionsPage({ append: true, cursor: serverSubNextCursor })}
+                      className="w-full border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
+                    >
+                      {serverSubLoading ? "Loading…" : `Load older (${CLAR_PAGE_SIZE}/page)`}
+                    </button>
+                  </div>
+                )
+              ) : totalSubmissionsCount > submissions.length ? (
+                <div className="p-2.5 text-center">
+                  <button
+                    type="button"
+                    disabled={serverSubLoading}
+                    onClick={() => void fetchSubmissionsPage({ append: false, cursor: null })}
+                    className="w-full border border-line/40 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink hover:border-line disabled:opacity-50"
+                  >
+                    {serverSubLoading
+                      ? "Loading…"
+                      : `Browse all ${totalSubmissionsCount} submissions (${CLAR_PAGE_SIZE}/page)`}
+                  </button>
+                </div>
+              ) : null
             )}
           </div>
         </aside>
@@ -3131,12 +3693,74 @@ export function JudgeConsoleClient({
                             : claimedByOther
                               ? `Currently claimed by ${thread.claimedByName ?? "another judge"}.`
                               : "Unclaimed clarification"
-                          : thread.kind === "broadcast"
+                          : thread.kind === "broadcast" || thread.hasBroadcastReply
                             ? "Broadcast sent to all teams"
-                            : "Answered"}
+                            : isThreadEffectivelyArchived(thread, clarAutoArchiveMinutes, serverNowMs)
+                              ? thread.archivedAt
+                                ? "Archived manually"
+                                : `Auto-archived (>${clarAutoArchiveMinutes}m since answer)`
+                              : "Answered"}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
+                      {nativeBackendLive &&
+                        thread.kind === "question" &&
+                        thread.answered &&
+                        !thread.hasBroadcastReply &&
+                        (isThreadEffectivelyArchived(thread, clarAutoArchiveMinutes, serverNowMs) &&
+                        !thread.archivedAt ? (
+                          <span
+                            title={`Auto-archived because it was answered more than ${clarAutoArchiveMinutes}m ago. Change Auto-archive to Off to restore.`}
+                            className="border border-line/35 bg-surface px-2 py-1 font-mono text-[11px] font-bold text-ink/70"
+                          >
+                            Auto-archived
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={pending}
+                            onClick={() =>
+                              startTransition(async () => {
+                                const nextArchived = !thread.archivedAt;
+                                const res = await archiveClarificationAction(
+                                  contest.slug,
+                                  thread.id,
+                                  nextArchived,
+                                );
+                                notify(res);
+                                if (res.ok) {
+                                  const nextArchivedAt = nextArchived ? new Date().toISOString() : null;
+                                  setThreads((prev) =>
+                                    prev.map((item) =>
+                                      item.id === thread.id
+                                        ? { ...item, archivedAt: nextArchivedAt }
+                                        : item,
+                                    ),
+                                  );
+                                  setExtraClarThreads((prev) => {
+                                    const updated = prev.map((item) =>
+                                      item.id === thread.id
+                                        ? { ...item, archivedAt: nextArchivedAt }
+                                        : item,
+                                    );
+                                    if (clarPageActive && (clarTab === "answered" || clarTab === "archived")) {
+                                      return updated.filter(
+                                        (item) =>
+                                          classifyJudgeClarThread(item, clarAutoArchiveMinutes, serverNowMs) ===
+                                          clarTab,
+                                      );
+                                    }
+                                    return updated;
+                                  });
+                                  void fetchLive();
+                                }
+                              })
+                            }
+                            className="btn btn-ghost text-xs"
+                          >
+                            {thread.archivedAt ? "Unarchive" : "Archive"}
+                          </button>
+                        ))}
                       {needsReply && !thread.claimedByUserId && (
                         <button
                           type="button"

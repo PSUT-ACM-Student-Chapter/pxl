@@ -736,6 +736,13 @@
       "when": 1800128400000,
       "tag": "0104_minidiv_polygon_native",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1800214800000,
+      "tag": "0105_icpc_clarifications_archive",
+      "breakpoints": true
     }
   ]
 }

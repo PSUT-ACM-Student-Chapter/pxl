@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import {
   db,
   icpcBalloons,
@@ -14,8 +14,16 @@ import {
   type icpcContests,
 } from "@/db";
 import {
+  clarAutoArchiveKvKey,
+  classifyJudgeClarThread,
+  encodeCompositeCursor,
+  escapeSqlLike,
   groupJudgeClarifications,
+  parseClarAutoArchiveMinutes,
+  parseCompositeCursor,
+  type ClarAutoArchiveMinutes,
   type ClarificationClaimInfo,
+  type JudgeClarTab,
   type JudgeClarThread,
   type RawJudgeClarification,
 } from "./icpc-clarifications";
@@ -25,6 +33,7 @@ import { isNativeBackedContest } from "./icpc-native-judge";
 import { evaluateNativeOpsAlerts } from "./icpc-native-ops";
 import {
   analyzeProblemHealth,
+  buildProblemHealthFromAggregates,
   countPendingSubmissions,
   evaluateDomjudgeOpsAlerts,
   type DomjudgeOpsAlert,
@@ -41,6 +50,7 @@ import {
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { notifyIcpcStaffDomjudgeAlert } from "./icpc-staff-notify";
 import { listContestWorkers } from "./icpc-worker-scheduler";
+import { getKv } from "./kv";
 
 const JUDGE_CONSOLE_TTL_MS = 2_000;
 type CachedJudgeConsoleData = Omit<JudgeConsoleData, "domjudgeError"> & {
@@ -115,7 +125,20 @@ export type JudgeDomjudgeHealth = {
   alerts: DomjudgeOpsAlert[];
 };
 
+export type JudgeClarificationCounts = {
+  open: number;
+  answered: number;
+  broadcasts: number;
+  archived: number;
+  total: number;
+};
+
 export type JudgeConsoleData = {
+  isNativeBackend: boolean;
+  clarAutoArchiveMinutes: ClarAutoArchiveMinutes;
+  clarificationCounts: JudgeClarificationCounts;
+  hasMoreClarifications: boolean;
+  totalSubmissionsCount: number;
   problems: Array<{
     id: string;
     letter: string;
@@ -153,6 +176,10 @@ export async function loadJudgeConsoleData(
   };
 }
 
+const LIVE_ANSWERED_CLAR_ROOT_LIMIT = 250;
+const LIVE_SUBMISSIONS_LIMIT = 150;
+const LIVE_AWAITING_REVIEW_LIMIT = 500;
+
 async function loadJudgeConsoleDataUncached(
   contest: Pick<
     typeof icpcContests.$inferSelect,
@@ -160,7 +187,8 @@ async function loadJudgeConsoleDataUncached(
   > & { judgeBackend?: typeof icpcContests.$inferSelect.judgeBackend },
   opts: { notifyCritical?: boolean },
 ): Promise<CachedJudgeConsoleData> {
-  const [problems, teams, claims, balloonRows, manualReviewRows] = await Promise.all([
+  const nativeBackend = isNativeBackedContest(contest.judgeBackend);
+  const [problems, teams, claims, balloonRows, manualReviewRows, rawAutoArchive] = await Promise.all([
     db
       .select({
         id: icpcProblems.id,
@@ -200,7 +228,7 @@ async function loadJudgeConsoleDataUncached(
       .select({ n: count() })
       .from(icpcBalloons)
       .where(and(eq(icpcBalloons.contestId, contest.id), eq(icpcBalloons.status, "unclaimed"))),
-    isNativeBackedContest(contest.judgeBackend)
+    nativeBackend
       ? Promise.resolve([])
       : db
           .select({
@@ -213,8 +241,10 @@ async function loadJudgeConsoleDataUncached(
           .from(icpcSubmissionReviews)
           .leftJoin(users, eq(icpcSubmissionReviews.reviewedBy, users.id))
           .where(eq(icpcSubmissionReviews.contestId, contest.id)),
+    getKv(clarAutoArchiveKvKey(contest.id)),
   ]);
 
+  const clarAutoArchiveMinutes = parseClarAutoArchiveMinutes(rawAutoArchive);
   const unclaimedBalloonsCount = Number(balloonRows[0]?.n ?? 0);
   const teamById = new Map(teams.map((t) => [t.id, t]));
   const probById = new Map(problems.map((p) => [p.id, p]));
@@ -240,45 +270,179 @@ async function loadJudgeConsoleDataUncached(
   );
 
   // Native / Shadow contest path: read directly from Arena's Postgres tables & native worker fleet!
-  if (isNativeBackedContest(contest.judgeBackend)) {
+  if (nativeBackend) {
     const nowMs = Date.now();
-    const [nativeSubs, allSubHealthRows, nativeClars, fleet, judgementStats] = await Promise.all([
+    const autoArchiveCutoffIso =
+      clarAutoArchiveMinutes > 0
+        ? new Date(nowMs - clarAutoArchiveMinutes * 60_000).toISOString()
+        : null;
+
+    const subSelectCols = {
+      id: icpcSubmissions.id,
+      problemId: icpcSubmissions.problemId,
+      teamId: icpcSubmissions.teamId,
+      language: icpcSubmissions.language,
+      submittedAt: icpcSubmissions.submittedAt,
+      contestTimeMs: icpcSubmissions.contestTimeMs,
+      autoVerdict: icpcSubmissions.autoVerdict,
+      manualVerdict: icpcSubmissions.manualVerdict,
+      manualNote: icpcSubmissions.manualNote,
+      manualByName: icpcSubmissions.manualByName,
+      effectiveVerdict: icpcSubmissions.effectiveVerdict,
+      maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+    };
+
+    const [
+      recentSubs,
+      awaitingSubs,
+      problemHealthAggRows,
+      openAndBroadcastClars,
+      recentAnsweredRoots,
+      clarRootCountsRow,
+      fleet,
+      judgementStats,
+    ] = await Promise.all([
+      db
+        .select(subSelectCols)
+        .from(icpcSubmissions)
+        .where(eq(icpcSubmissions.contestId, contest.id))
+        .orderBy(desc(icpcSubmissions.submittedAt), desc(icpcSubmissions.id))
+        .limit(LIVE_SUBMISSIONS_LIMIT),
+      // Always include all AWAITING_REVIEW submissions so manual reviews never scroll off the live feed.
+      db
+        .select(subSelectCols)
+        .from(icpcSubmissions)
+        .where(
+          and(
+            eq(icpcSubmissions.contestId, contest.id),
+            eq(icpcSubmissions.effectiveVerdict, "AWAITING_REVIEW"),
+          ),
+        )
+        .orderBy(asc(icpcSubmissions.submittedAt), asc(icpcSubmissions.id))
+        .limit(LIVE_AWAITING_REVIEW_LIMIT),
+      // Single SQL GROUP BY problem_id aggregate (~13-15 rows instead of scanning 10,000+ rows into Node RAM).
       db
         .select({
-          id: icpcSubmissions.id,
           problemId: icpcSubmissions.problemId,
-          teamId: icpcSubmissions.teamId,
-          language: icpcSubmissions.language,
-          submittedAt: icpcSubmissions.submittedAt,
-          contestTimeMs: icpcSubmissions.contestTimeMs,
-          autoVerdict: icpcSubmissions.autoVerdict,
-          manualVerdict: icpcSubmissions.manualVerdict,
-          manualNote: icpcSubmissions.manualNote,
-          manualByName: icpcSubmissions.manualByName,
-          effectiveVerdict: icpcSubmissions.effectiveVerdict,
-          maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+          totalSubmissions: sql<number>`count(*)::int`,
+          acCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'AC')::int`,
+          pendingCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) IN ('PENDING', 'QUEUED', 'RUNNING'))::int`,
+          ceCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'CE')::int`,
+          rteCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'RTE')::int`,
+          tleCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'TLE')::int`,
+          waCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'WA')::int`,
+          judgeErrorCount: sql<number>`count(*) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'JUDGE_ERROR')::int`,
+          uniqueTeamsAttempted: sql<number>`count(DISTINCT COALESCE(${icpcSubmissions.teamId}::text, ${icpcSubmissions.id}))::int`,
+          uniqueTeamsSolved: sql<number>`count(DISTINCT COALESCE(${icpcSubmissions.teamId}::text, ${icpcSubmissions.id})) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) = 'AC')::int`,
+          oldestPendingAt: sql<Date | string | null>`min(${icpcSubmissions.submittedAt}) FILTER (WHERE upper(${icpcSubmissions.effectiveVerdict}) IN ('PENDING', 'QUEUED', 'RUNNING'))`,
         })
         .from(icpcSubmissions)
         .where(eq(icpcSubmissions.contestId, contest.id))
-        .orderBy(desc(icpcSubmissions.submittedAt))
-        .limit(150),
-      // Compact projection across all contest submissions for accurate problem health & oldest pending.
-      db
-        .select({
-          id: icpcSubmissions.id,
-          problemId: icpcSubmissions.problemId,
-          teamId: icpcSubmissions.teamId,
-          effectiveVerdict: icpcSubmissions.effectiveVerdict,
-          submittedAt: icpcSubmissions.submittedAt,
-        })
-        .from(icpcSubmissions)
-        .where(eq(icpcSubmissions.contestId, contest.id)),
+        .groupBy(icpcSubmissions.problemId),
+      // 100% of open/unanswered team questions + 100% of standalone AND broadcast-replied broadcasts (NEVER truncated!).
       db
         .select()
         .from(icpcClarifications)
-        .where(eq(icpcClarifications.contestId, contest.id))
-        .orderBy(asc(icpcClarifications.createdAt))
-        .limit(500),
+        .where(
+          and(
+            eq(icpcClarifications.contestId, contest.id),
+            or(
+              and(eq(icpcClarifications.authorRole, "team"), eq(icpcClarifications.answered, false)),
+              and(eq(icpcClarifications.authorRole, "judge"), isNull(icpcClarifications.parentId)),
+              and(
+                eq(icpcClarifications.authorRole, "team"),
+                eq(icpcClarifications.answered, true),
+                sql`EXISTS (SELECT 1 FROM icpc_clarifications r WHERE r.contest_id = ${icpcClarifications.contestId} AND r.parent_id = ${icpcClarifications.id} AND r.is_broadcast = true)`,
+              ),
+            ),
+          ),
+        )
+        .orderBy(desc(icpcClarifications.createdAt), desc(icpcClarifications.id)),
+      // Newest answered team questions (250 + 1 probe to detect deeper paginated history).
+      db
+        .select()
+        .from(icpcClarifications)
+        .where(
+          and(
+            eq(icpcClarifications.contestId, contest.id),
+            eq(icpcClarifications.authorRole, "team"),
+            eq(icpcClarifications.answered, true),
+          ),
+        )
+        .orderBy(desc(icpcClarifications.createdAt), desc(icpcClarifications.id))
+        .limit(LIVE_ANSWERED_CLAR_ROOT_LIMIT + 1),
+      // Exact contest-wide clarification counts via single O(N) LEFT JOIN reply summary (zero per-row correlated subqueries).
+      db
+        .execute<{
+          open_count: number;
+          standalone_broadcasts: number;
+          answered_team_total: number;
+          answered_broadcast_count: number;
+          archived_private_count: number;
+        }>(
+          autoArchiveCutoffIso
+            ? sql`
+                WITH reply_agg AS (
+                  SELECT
+                    parent_id,
+                    bool_or(is_broadcast) AS has_broadcast,
+                    max(created_at) AS max_reply_at
+                  FROM icpc_clarifications
+                  WHERE contest_id = ${contest.id}
+                    AND parent_id IS NOT NULL
+                  GROUP BY parent_id
+                )
+                SELECT
+                  count(*) FILTER (WHERE c.author_role = 'team' AND c.answered = false)::int AS open_count,
+                  count(*) FILTER (WHERE c.author_role = 'judge' AND c.parent_id IS NULL)::int AS standalone_broadcasts,
+                  count(*) FILTER (WHERE c.author_role = 'team' AND c.answered = true)::int AS answered_team_total,
+                  count(*) FILTER (WHERE c.author_role = 'team' AND c.answered = true AND COALESCE(r.has_broadcast, false))::int AS answered_broadcast_count,
+                  count(*) FILTER (
+                    WHERE c.author_role = 'team'
+                      AND c.answered = true
+                      AND NOT COALESCE(r.has_broadcast, false)
+                      AND (c.archived_at IS NOT NULL OR COALESCE(r.max_reply_at, c.created_at) <= ${autoArchiveCutoffIso}::timestamptz)
+                  )::int AS archived_private_count
+                FROM icpc_clarifications c
+                LEFT JOIN reply_agg r ON r.parent_id = c.id
+                WHERE c.contest_id = ${contest.id}
+              `
+            : sql`
+                WITH reply_agg AS (
+                  SELECT
+                    parent_id,
+                    bool_or(is_broadcast) AS has_broadcast
+                  FROM icpc_clarifications
+                  WHERE contest_id = ${contest.id}
+                    AND parent_id IS NOT NULL
+                  GROUP BY parent_id
+                )
+                SELECT
+                  count(*) FILTER (WHERE c.author_role = 'team' AND c.answered = false)::int AS open_count,
+                  count(*) FILTER (WHERE c.author_role = 'judge' AND c.parent_id IS NULL)::int AS standalone_broadcasts,
+                  count(*) FILTER (WHERE c.author_role = 'team' AND c.answered = true)::int AS answered_team_total,
+                  count(*) FILTER (WHERE c.author_role = 'team' AND c.answered = true AND COALESCE(r.has_broadcast, false))::int AS answered_broadcast_count,
+                  count(*) FILTER (
+                    WHERE c.author_role = 'team'
+                      AND c.answered = true
+                      AND NOT COALESCE(r.has_broadcast, false)
+                      AND c.archived_at IS NOT NULL
+                  )::int AS archived_private_count
+                FROM icpc_clarifications c
+                LEFT JOIN reply_agg r ON r.parent_id = c.id
+                WHERE c.contest_id = ${contest.id}
+              `,
+        )
+        .then((res) => {
+          const r = res[0];
+          return {
+            openCount: Number(r?.open_count ?? 0),
+            standaloneBroadcasts: Number(r?.standalone_broadcasts ?? 0),
+            answeredTeamTotal: Number(r?.answered_team_total ?? 0),
+            answeredBroadcastCount: Number(r?.answered_broadcast_count ?? 0),
+            archivedPrivateCount: Number(r?.archived_private_count ?? 0),
+          };
+        }),
       listContestWorkers(contest.id),
       db
         .select({
@@ -290,81 +454,106 @@ async function loadJudgeConsoleDataUncached(
         .then((r) => r[0] ?? { total: 0, grayZone: 0 }),
     ]);
 
-    const rawClars: RawJudgeClarification[] = nativeClars.map((c) => {
-      const prob = c.problemId ? probById.get(c.problemId) : null;
-      const fromTeam = c.fromTeamId ? teamById.get(c.fromTeamId) : null;
-      const toTeam = c.toTeamId ? teamById.get(c.toTeamId) : null;
-      return {
-        id: c.id,
-        fromTeamId: fromTeam?.id ?? null,
-        fromTeamDjId: fromTeam?.domjudgeTeamId ?? fromTeam?.id ?? null,
-        fromTeamName: fromTeam?.name ?? null,
-        fromTeamLab: fromTeam?.lab ?? null,
-        fromTeamSeat: fromTeam?.seat ?? null,
-        toTeamId: toTeam?.id ?? null,
-        toTeamDjId: toTeam?.domjudgeTeamId ?? toTeam?.id ?? null,
-        toTeamName: toTeam?.name ?? null,
-        toTeamLab: toTeam?.lab ?? null,
-        toTeamSeat: toTeam?.seat ?? null,
-        replyToId: c.parentId,
-        problemId: prob?.id ?? null,
-        problemLetter: prob?.letter ?? null,
-        text: c.body,
-        time: c.createdAt.toISOString(),
-        contestTime: c.contestTime,
-        answered: c.answered,
-      };
-    });
+    const hasMoreClarifications = recentAnsweredRoots.length > LIVE_ANSWERED_CLAR_ROOT_LIMIT;
+    const boundedAnsweredRoots = hasMoreClarifications
+      ? recentAnsweredRoots.slice(0, LIVE_ANSWERED_CLAR_ROOT_LIMIT)
+      : recentAnsweredRoots;
+
+    const loadedRootIds = Array.from(
+      new Set([
+        ...openAndBroadcastClars.filter((c) => c.authorRole === "team").map((c) => c.id),
+        ...boundedAnsweredRoots.map((c) => c.id),
+      ]),
+    );
+
+    const repliesForLoadedRoots =
+      loadedRootIds.length > 0
+        ? await db
+            .select()
+            .from(icpcClarifications)
+            .where(
+              and(
+                eq(icpcClarifications.contestId, contest.id),
+                inArray(icpcClarifications.parentId, loadedRootIds),
+              ),
+            )
+            .orderBy(asc(icpcClarifications.createdAt))
+        : [];
+
+    const clarById = new Map<string, (typeof openAndBroadcastClars)[number]>();
+    for (const c of openAndBroadcastClars) clarById.set(c.id, c);
+    for (const c of boundedAnsweredRoots) clarById.set(c.id, c);
+    for (const c of repliesForLoadedRoots) clarById.set(c.id, c);
+
+    const rawClars: RawJudgeClarification[] = Array.from(clarById.values()).map((c) =>
+      mapNativeClarRowToRaw(c, probById, teamById),
+    );
 
     const threads = groupJudgeClarifications(rawClars, claimsByClarId);
-    const problemHealth = analyzeProblemHealth(
+
+    const openCount = clarRootCountsRow.openCount;
+    const broadcastsCount =
+      clarRootCountsRow.standaloneBroadcasts + clarRootCountsRow.answeredBroadcastCount;
+    const archivedCount = clarRootCountsRow.archivedPrivateCount;
+    const answeredCount = Math.max(
+      0,
+      clarRootCountsRow.answeredTeamTotal - clarRootCountsRow.answeredBroadcastCount - archivedCount,
+    );
+    const clarificationCounts: JudgeClarificationCounts = {
+      open: openCount,
+      answered: answeredCount,
+      broadcasts: broadcastsCount,
+      archived: archivedCount,
+      total: openCount + answeredCount + broadcastsCount + archivedCount,
+    };
+
+    const problemHealth = buildProblemHealthFromAggregates(
       problems,
-      allSubHealthRows.map((s) => ({
-        problemLetter: probById.get(s.problemId)?.letter ?? "?",
-        teamKey: s.teamId ?? s.id,
-        verdict: s.effectiveVerdict,
+      problemHealthAggRows.map((row) => ({
+        problemLetter: probById.get(row.problemId)?.letter ?? "?",
+        totalSubmissions: Number(row.totalSubmissions ?? 0),
+        acCount: Number(row.acCount ?? 0),
+        pendingCount: Number(row.pendingCount ?? 0),
+        ceCount: Number(row.ceCount ?? 0),
+        rteCount: Number(row.rteCount ?? 0),
+        tleCount: Number(row.tleCount ?? 0),
+        waCount: Number(row.waCount ?? 0),
+        uniqueTeamsAttempted: Number(row.uniqueTeamsAttempted ?? 0),
+        uniqueTeamsSolved: Number(row.uniqueTeamsSolved ?? 0),
       })),
     );
 
     let pendingSubmissions = 0;
     let oldestPendingSec = 0;
     let judgeErrorCount = 0;
+    let totalSubmissionsCount = 0;
 
-    for (const s of allSubHealthRows) {
-      const v = s.effectiveVerdict.toUpperCase();
-      if (v === "PENDING" || v === "QUEUED" || v === "RUNNING") {
-        pendingSubmissions += 1;
-        const ageSec = Math.max(0, Math.round((nowMs - s.submittedAt.getTime()) / 1000));
-        if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
-      } else if (v === "JUDGE_ERROR") {
-        judgeErrorCount += 1;
+    for (const row of problemHealthAggRows) {
+      totalSubmissionsCount += Number(row.totalSubmissions ?? 0);
+      pendingSubmissions += Number(row.pendingCount ?? 0);
+      judgeErrorCount += Number(row.judgeErrorCount ?? 0);
+      if (row.oldestPendingAt) {
+        const ts =
+          row.oldestPendingAt instanceof Date
+            ? row.oldestPendingAt.getTime()
+            : Date.parse(String(row.oldestPendingAt));
+        if (Number.isFinite(ts)) {
+          const ageSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+          if (ageSec > oldestPendingSec) oldestPendingSec = ageSec;
+        }
       }
     }
 
-    const submissions: JudgeSubRow[] = nativeSubs.map((s) => {
-      const team = s.teamId ? teamById.get(s.teamId) : null;
-      const prob = probById.get(s.problemId);
-      const problemMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
-      return {
-        id: s.id,
-        problemId: s.problemId,
-        teamId: team?.id ?? null,
-        teamName: team?.name ?? "Staff / Solo",
-        lab: team?.lab ?? null,
-        seat: team?.seat ?? null,
-        problemLetter: prob?.letter ?? "?",
-        judgingMode: problemMode,
-        language: s.language,
-        verdict: s.effectiveVerdict,
-        autoVerdict: s.autoVerdict ?? "PENDING",
-        manualVerdict: (s.manualVerdict as IcpcManualVerdict | null) ?? null,
-        manualNote: s.manualNote ?? null,
-        reviewedByName: s.manualByName ?? null,
-        maxRunTimeMs: s.maxRunTimeMs ?? null,
-        contestTime: formatContestClock(s.contestTimeMs),
-        time: s.submittedAt.toISOString(),
-      };
-    });
+    // Merge AWAITING_REVIEW + newest 150 submissions (deduped by id, preserving awaiting reviews).
+    const mergedSubMap = new Map<string, (typeof recentSubs)[number]>();
+    for (const s of awaitingSubs) mergedSubMap.set(s.id, s);
+    for (const s of recentSubs) {
+      if (!mergedSubMap.has(s.id)) mergedSubMap.set(s.id, s);
+    }
+
+    const submissions: JudgeSubRow[] = Array.from(mergedSubMap.values()).map((s) =>
+      mapNativeSubRowToJudgeSub(s, contest.judgingMode, probById, teamById),
+    );
 
     const evalRes = evaluateNativeOpsAlerts({
       contestStatus: contest.status,
@@ -387,6 +576,11 @@ async function loadJudgeConsoleDataUncached(
     }
 
     return {
+      isNativeBackend: true,
+      clarAutoArchiveMinutes,
+      clarificationCounts,
+      hasMoreClarifications,
+      totalSubmissionsCount,
       problems: problems.map((p) => ({
         id: p.id,
         letter: p.letter,
@@ -640,7 +834,19 @@ async function loadJudgeConsoleDataUncached(
     });
   }
 
+  const nowMsForCounts = Date.now();
+  const djClarCounts: JudgeClarificationCounts = { open: 0, answered: 0, broadcasts: 0, archived: 0, total: threads.length };
+  for (const t of threads) {
+    const bucket = classifyJudgeClarThread(t, clarAutoArchiveMinutes, nowMsForCounts);
+    djClarCounts[bucket] += 1;
+  }
+
   return {
+    isNativeBackend: false,
+    clarAutoArchiveMinutes,
+    clarificationCounts: djClarCounts,
+    hasMoreClarifications: false,
+    totalSubmissionsCount: submissions.length,
     problems: problems.map((p) => ({
       id: p.id,
       letter: p.letter,
@@ -675,6 +881,413 @@ async function loadJudgeConsoleDataUncached(
     clarificationsOk,
     submissionsOk,
   };
+}
+
+type NativeClarRow = typeof icpcClarifications.$inferSelect;
+type NativeProbLite = { id: string; letter: string; judgingMode?: IcpcJudgingMode | null };
+type NativeTeamLite = { id: string; name: string; lab: string | null; seat: string | null; domjudgeTeamId: string | null };
+
+function mapNativeClarRowToRaw(
+  c: NativeClarRow,
+  probById: ReadonlyMap<string, Pick<NativeProbLite, "id" | "letter">>,
+  teamById: ReadonlyMap<string, NativeTeamLite>,
+): RawJudgeClarification {
+  const prob = c.problemId ? probById.get(c.problemId) : null;
+  const fromTeam = c.fromTeamId ? teamById.get(c.fromTeamId) : null;
+  const toTeam = c.toTeamId ? teamById.get(c.toTeamId) : null;
+  return {
+    id: c.id,
+    fromTeamId: fromTeam?.id ?? null,
+    fromTeamDjId: fromTeam?.domjudgeTeamId ?? fromTeam?.id ?? null,
+    fromTeamName: fromTeam?.name ?? null,
+    fromTeamLab: fromTeam?.lab ?? null,
+    fromTeamSeat: fromTeam?.seat ?? null,
+    toTeamId: toTeam?.id ?? null,
+    toTeamDjId: toTeam?.domjudgeTeamId ?? toTeam?.id ?? null,
+    toTeamName: toTeam?.name ?? null,
+    toTeamLab: toTeam?.lab ?? null,
+    toTeamSeat: toTeam?.seat ?? null,
+    replyToId: c.parentId,
+    problemId: prob?.id ?? null,
+    problemLetter: prob?.letter ?? null,
+    text: c.body,
+    time: c.createdAt.toISOString(),
+    contestTime: c.contestTime,
+    answered: c.answered,
+    isBroadcast: c.isBroadcast,
+    archivedAt: c.archivedAt ? c.archivedAt.toISOString() : null,
+  };
+}
+
+type NativeSubLite = {
+  id: string;
+  problemId: string;
+  teamId: string | null;
+  language: string;
+  submittedAt: Date;
+  contestTimeMs: number;
+  autoVerdict: string | null;
+  manualVerdict: string | null;
+  manualNote: string | null;
+  manualByName: string | null;
+  effectiveVerdict: string;
+  maxRunTimeMs: number | null;
+};
+
+function mapNativeSubRowToJudgeSub(
+  s: NativeSubLite,
+  contestJudgingMode: IcpcJudgingMode,
+  probById: ReadonlyMap<string, NativeProbLite>,
+  teamById: ReadonlyMap<string, Pick<NativeTeamLite, "id" | "name" | "lab" | "seat">>,
+): JudgeSubRow {
+  const team = s.teamId ? teamById.get(s.teamId) : null;
+  const prob = probById.get(s.problemId);
+  const problemMode = resolveProblemJudgingMode(contestJudgingMode, prob?.judgingMode ?? null);
+  return {
+    id: s.id,
+    problemId: s.problemId,
+    teamId: team?.id ?? null,
+    teamName: team?.name ?? "Staff / Solo",
+    lab: team?.lab ?? null,
+    seat: team?.seat ?? null,
+    problemLetter: prob?.letter ?? "?",
+    judgingMode: problemMode,
+    language: s.language,
+    verdict: s.effectiveVerdict,
+    autoVerdict: s.autoVerdict ?? "PENDING",
+    manualVerdict: (s.manualVerdict as IcpcManualVerdict | null) ?? null,
+    manualNote: s.manualNote ?? null,
+    reviewedByName: s.manualByName ?? null,
+    maxRunTimeMs: s.maxRunTimeMs ?? null,
+    contestTime: formatContestClock(s.contestTimeMs),
+    time: s.submittedAt.toISOString(),
+  };
+}
+
+function matchTeamIdsByQuery(
+  teams: ReadonlyArray<{ id: string; name: string; lab: string | null; seat: string | null }>,
+  cleanQ: string,
+): string[] {
+  const qLower = cleanQ.toLowerCase();
+  return teams
+    .filter(
+      (t) =>
+        t.name.toLowerCase().includes(qLower) ||
+        (t.lab ?? "").toLowerCase().includes(qLower) ||
+        (t.seat ?? "").toLowerCase().includes(qLower),
+    )
+    .map((t) => t.id);
+}
+
+/**
+ * Paginated, newest-first server-side clarification query for large 5-hour contests.
+ * Supports Open / Answered / Broadcasts / Archived tabs, problem filter, and keyword/team search.
+ */
+export async function queryNativeJudgeClarificationsPage(params: {
+  contestId: string;
+  tab: JudgeClarTab;
+  problemLetter?: string | null;
+  query?: string | null;
+  cursorIso?: string | null;
+  limit?: number;
+}): Promise<{
+  threads: JudgeClarThread[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  clarAutoArchiveMinutes: ClarAutoArchiveMinutes;
+}> {
+  const limit = Math.max(1, Math.min(100, Math.floor(params.limit ?? 50)));
+  const [problems, teams, rawAutoArchive] = await Promise.all([
+    db
+      .select({ id: icpcProblems.id, letter: icpcProblems.letter })
+      .from(icpcProblems)
+      .where(eq(icpcProblems.contestId, params.contestId)),
+    db
+      .select({
+        id: icpcTeams.id,
+        name: icpcTeams.name,
+        lab: icpcTeams.lab,
+        seat: icpcTeams.seat,
+        domjudgeTeamId: icpcTeams.domjudgeTeamId,
+      })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, params.contestId)),
+    getKv(clarAutoArchiveKvKey(params.contestId)),
+  ]);
+
+  const clarAutoArchiveMinutes = parseClarAutoArchiveMinutes(rawAutoArchive);
+  const probById = new Map(problems.map((p) => [p.id, p]));
+  const probByLetter = new Map(problems.map((p) => [p.letter.toUpperCase(), p]));
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+
+  const nowMs = Date.now();
+  const autoArchiveCutoffIso =
+    clarAutoArchiveMinutes > 0
+      ? new Date(nowMs - clarAutoArchiveMinutes * 60_000).toISOString()
+      : null;
+
+  const conditions = [eq(icpcClarifications.contestId, params.contestId)];
+
+  // Problem filter
+  const probFilter = params.problemLetter?.trim().toUpperCase();
+  if (probFilter && probFilter !== "ALL") {
+    if (probFilter === "GENERAL") {
+      conditions.push(isNull(icpcClarifications.problemId));
+    } else {
+      const matched = probByLetter.get(probFilter);
+      if (!matched) {
+        return { threads: [], nextCursor: null, hasMore: false, clarAutoArchiveMinutes };
+      }
+      conditions.push(eq(icpcClarifications.problemId, matched.id));
+    }
+  }
+
+  // Microsecond-exact composite keyset cursor (created_at DESC, id DESC)
+  const parsedCursor = parseCompositeCursor(params.cursorIso);
+  if (parsedCursor) {
+    if (parsedCursor.id) {
+      conditions.push(
+        sql`(${icpcClarifications.createdAt}, ${icpcClarifications.id}) < (COALESCE((SELECT c_cur.created_at FROM icpc_clarifications c_cur WHERE c_cur.contest_id = ${params.contestId} AND c_cur.id = ${parsedCursor.id}), ${parsedCursor.iso}::timestamptz), ${parsedCursor.id})`,
+      );
+    } else {
+      conditions.push(lt(icpcClarifications.createdAt, new Date(parsedCursor.iso)));
+    }
+  }
+
+  // Tab filter on root rows
+  const hasBroadcastReplySql = sql`EXISTS (SELECT 1 FROM icpc_clarifications r WHERE r.contest_id = ${icpcClarifications.contestId} AND r.parent_id = ${icpcClarifications.id} AND r.is_broadcast = true)`;
+  const lastActivityExpr = sql`COALESCE((SELECT max(r.created_at) FROM icpc_clarifications r WHERE r.contest_id = ${icpcClarifications.contestId} AND r.parent_id = ${icpcClarifications.id}), ${icpcClarifications.createdAt})`;
+
+  if (params.tab === "open") {
+    conditions.push(eq(icpcClarifications.authorRole, "team"));
+    conditions.push(eq(icpcClarifications.answered, false));
+  } else if (params.tab === "broadcasts") {
+    conditions.push(
+      or(
+        and(eq(icpcClarifications.authorRole, "judge"), isNull(icpcClarifications.parentId)),
+        and(eq(icpcClarifications.authorRole, "team"), eq(icpcClarifications.answered, true), hasBroadcastReplySql),
+      )!,
+    );
+  } else if (params.tab === "archived") {
+    conditions.push(eq(icpcClarifications.authorRole, "team"));
+    conditions.push(eq(icpcClarifications.answered, true));
+    conditions.push(sql`NOT ${hasBroadcastReplySql}`);
+    if (autoArchiveCutoffIso) {
+      conditions.push(
+        or(
+          isNotNull(icpcClarifications.archivedAt),
+          sql`${lastActivityExpr} <= ${autoArchiveCutoffIso}::timestamptz`,
+        )!,
+      );
+    } else {
+      conditions.push(isNotNull(icpcClarifications.archivedAt));
+    }
+  } else {
+    // "answered" (active non-archived private Q&As)
+    conditions.push(eq(icpcClarifications.authorRole, "team"));
+    conditions.push(eq(icpcClarifications.answered, true));
+    conditions.push(sql`NOT ${hasBroadcastReplySql}`);
+    conditions.push(isNull(icpcClarifications.archivedAt));
+    if (autoArchiveCutoffIso) {
+      conditions.push(sql`${lastActivityExpr} > ${autoArchiveCutoffIso}::timestamptz`);
+    }
+  }
+
+  // Keyword / team / desk search
+  const cleanQ = params.query?.trim().slice(0, 120) ?? "";
+  if (cleanQ) {
+    const matchedTeamIds = matchTeamIdsByQuery(teams, cleanQ);
+    const pattern = `%${escapeSqlLike(cleanQ)}%`;
+    const searchClauses = [
+      ilike(icpcClarifications.body, pattern),
+      sql`EXISTS (SELECT 1 FROM icpc_clarifications r WHERE r.contest_id = ${icpcClarifications.contestId} AND r.parent_id = ${icpcClarifications.id} AND r.body ILIKE ${pattern})`,
+    ];
+    if (matchedTeamIds.length > 0) {
+      searchClauses.push(inArray(icpcClarifications.fromTeamId, matchedTeamIds));
+      searchClauses.push(inArray(icpcClarifications.toTeamId, matchedTeamIds));
+    }
+    conditions.push(or(...searchClauses)!);
+  }
+
+  const rootRows = await db
+    .select()
+    .from(icpcClarifications)
+    .where(and(...conditions))
+    .orderBy(desc(icpcClarifications.createdAt), desc(icpcClarifications.id))
+    .limit(limit + 1);
+
+  const hasMore = rootRows.length > limit;
+  const pageRoots = hasMore ? rootRows.slice(0, limit) : rootRows;
+  const rootIds = pageRoots.filter((r) => r.authorRole === "team").map((r) => r.id);
+
+  // Load replies and judge claims ONLY for the <=50 returned pageRoots (never full-contest claim joins).
+  const [replies, claims] =
+    rootIds.length > 0
+      ? await Promise.all([
+          db
+            .select()
+            .from(icpcClarifications)
+            .where(
+              and(
+                eq(icpcClarifications.contestId, params.contestId),
+                inArray(icpcClarifications.parentId, rootIds),
+              ),
+            )
+            .orderBy(asc(icpcClarifications.createdAt)),
+          db
+            .select({
+              clarificationId: icpcClarificationClaims.clarificationId,
+              claimedByUserId: icpcClarificationClaims.claimedBy,
+              claimedBySeatId: icpcClarificationClaims.claimedBySeatId,
+              claimedByStoredName: icpcClarificationClaims.claimedByName,
+              claimedAt: icpcClarificationClaims.claimedAt,
+              userName: users.name,
+            })
+            .from(icpcClarificationClaims)
+            .leftJoin(users, eq(icpcClarificationClaims.claimedBy, users.id))
+            .where(
+              and(
+                eq(icpcClarificationClaims.contestId, params.contestId),
+                inArray(icpcClarificationClaims.clarificationId, rootIds),
+              ),
+            ),
+        ])
+      : [[], []];
+
+  const claimsByClarId = new Map<string, ClarificationClaimInfo>(
+    claims
+      .filter((c) => Boolean(c.claimedByUserId || c.claimedBySeatId))
+      .map((c) => [
+        c.clarificationId,
+        {
+          claimedByUserId: c.claimedByUserId ?? `seat:${c.claimedBySeatId}`,
+          claimedByName: c.userName ?? c.claimedByStoredName ?? "Judge",
+          claimedAt: c.claimedAt.toISOString(),
+        },
+      ]),
+  );
+
+  const rawClars: RawJudgeClarification[] = [...pageRoots, ...replies].map((c) =>
+    mapNativeClarRowToRaw(c, probById, teamById),
+  );
+  const threads = groupJudgeClarifications(rawClars, claimsByClarId);
+  const lastRoot = hasMore && pageRoots.length > 0 ? pageRoots[pageRoots.length - 1]! : null;
+  const nextCursor = lastRoot ? encodeCompositeCursor(lastRoot.createdAt.toISOString(), lastRoot.id) : null;
+
+  return { threads, nextCursor, hasMore, clarAutoArchiveMinutes };
+}
+
+/**
+ * Filtered, newest-first paginated search across ALL native contest submissions (10,000+ rows).
+ */
+export async function queryNativeJudgeSubmissionsPage(params: {
+  contestId: string;
+  contestJudgingMode: IcpcJudgingMode;
+  problemLetter?: string | null;
+  verdict?: string | null;
+  query?: string | null;
+  cursorIso?: string | null;
+  limit?: number;
+}): Promise<{
+  submissions: JudgeSubRow[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}> {
+  const limit = Math.max(1, Math.min(100, Math.floor(params.limit ?? 50)));
+  const [problems, teams] = await Promise.all([
+    db
+      .select({
+        id: icpcProblems.id,
+        letter: icpcProblems.letter,
+        judgingMode: icpcProblems.judgingMode,
+      })
+      .from(icpcProblems)
+      .where(eq(icpcProblems.contestId, params.contestId)),
+    db
+      .select({
+        id: icpcTeams.id,
+        name: icpcTeams.name,
+        lab: icpcTeams.lab,
+        seat: icpcTeams.seat,
+      })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, params.contestId)),
+  ]);
+
+  const probById = new Map(problems.map((p) => [p.id, p]));
+  const probByLetter = new Map(problems.map((p) => [p.letter.toUpperCase(), p]));
+  const teamById = new Map(teams.map((t) => [t.id, t]));
+
+  const conditions = [eq(icpcSubmissions.contestId, params.contestId)];
+
+  const probFilter = params.problemLetter?.trim().toUpperCase();
+  if (probFilter && probFilter !== "ALL") {
+    const matched = probByLetter.get(probFilter);
+    if (!matched) return { submissions: [], nextCursor: null, hasMore: false };
+    conditions.push(eq(icpcSubmissions.problemId, matched.id));
+  }
+
+  const verdictFilter = params.verdict?.trim().toUpperCase();
+  if (verdictFilter && verdictFilter !== "ALL") {
+    conditions.push(eq(icpcSubmissions.effectiveVerdict, verdictFilter));
+  }
+
+  // Microsecond-exact composite keyset cursor (submitted_at DESC, id DESC)
+  const parsedCursor = parseCompositeCursor(params.cursorIso);
+  if (parsedCursor) {
+    if (parsedCursor.id) {
+      conditions.push(
+        sql`(${icpcSubmissions.submittedAt}, ${icpcSubmissions.id}) < (COALESCE((SELECT s_cur.submitted_at FROM icpc_submissions s_cur WHERE s_cur.contest_id = ${params.contestId} AND s_cur.id = ${parsedCursor.id}), ${parsedCursor.iso}::timestamptz), ${parsedCursor.id})`,
+      );
+    } else {
+      conditions.push(lt(icpcSubmissions.submittedAt, new Date(parsedCursor.iso)));
+    }
+  }
+
+  const cleanQ = params.query?.trim().slice(0, 120) ?? "";
+  if (cleanQ) {
+    const matchedTeamIds = matchTeamIdsByQuery(teams, cleanQ);
+    const pattern = `%${escapeSqlLike(cleanQ)}%`;
+    const searchClauses = [
+      ilike(icpcSubmissions.id, pattern),
+      ilike(icpcSubmissions.effectiveVerdict, pattern),
+      ilike(icpcSubmissions.language, pattern),
+    ];
+    if (matchedTeamIds.length > 0) {
+      searchClauses.push(inArray(icpcSubmissions.teamId, matchedTeamIds));
+    }
+    conditions.push(or(...searchClauses)!);
+  }
+
+  const rows = await db
+    .select({
+      id: icpcSubmissions.id,
+      problemId: icpcSubmissions.problemId,
+      teamId: icpcSubmissions.teamId,
+      language: icpcSubmissions.language,
+      submittedAt: icpcSubmissions.submittedAt,
+      contestTimeMs: icpcSubmissions.contestTimeMs,
+      autoVerdict: icpcSubmissions.autoVerdict,
+      manualVerdict: icpcSubmissions.manualVerdict,
+      manualNote: icpcSubmissions.manualNote,
+      manualByName: icpcSubmissions.manualByName,
+      effectiveVerdict: icpcSubmissions.effectiveVerdict,
+      maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+    })
+    .from(icpcSubmissions)
+    .where(and(...conditions))
+    .orderBy(desc(icpcSubmissions.submittedAt), desc(icpcSubmissions.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const submissions = pageRows.map((s) =>
+    mapNativeSubRowToJudgeSub(s, params.contestJudgingMode, probById, teamById),
+  );
+  const lastRow = hasMore && pageRows.length > 0 ? pageRows[pageRows.length - 1]! : null;
+  const nextCursor = lastRow ? encodeCompositeCursor(lastRow.submittedAt.toISOString(), lastRow.id) : null;
+
+  return { submissions, nextCursor, hasMore };
 }
 
 export type ClarificationJudgeActor = {

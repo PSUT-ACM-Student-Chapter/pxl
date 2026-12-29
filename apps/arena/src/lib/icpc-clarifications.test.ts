@@ -1,8 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  classifyJudgeClarThread,
+  encodeCompositeCursor,
+  escapeSqlLike,
   groupJudgeClarifications,
   groupTeamClarifications,
+  isThreadEffectivelyArchived,
+  parseClarAutoArchiveMinutes,
+  parseCompositeCursor,
   type RawJudgeClarification,
 } from "./icpc-clarifications";
 
@@ -183,5 +189,123 @@ describe("groupTeamClarifications", () => {
     assert.equal(threads[1].id, "q1");
     assert.equal(threads[1].replies.length, 1);
     assert.equal(threads[1].replies[0].id, "r1");
+  });
+});
+
+describe("clarification archiving & tab classification", () => {
+  it("parses valid auto-archive minutes and defaults invalid values to 0", () => {
+    assert.equal(parseClarAutoArchiveMinutes("30"), 30);
+    assert.equal(parseClarAutoArchiveMinutes("60"), 60);
+    assert.equal(parseClarAutoArchiveMinutes("0"), 0);
+    assert.equal(parseClarAutoArchiveMinutes("45"), 0);
+    assert.equal(parseClarAutoArchiveMinutes(null), 0);
+  });
+
+  it("classifies Open, Answered, Broadcasts, and manual/auto Archived threads while never archiving broadcasts or open questions", () => {
+    const nowMs = Date.parse("2026-05-01T12:00:00Z");
+
+    const openThread = {
+      kind: "question" as const,
+      answered: false,
+      hasBroadcastReply: false,
+      archivedAt: null,
+      time: "2026-05-01T09:00:00Z",
+      lastActivityTime: "2026-05-01T09:00:00Z",
+    };
+    assert.equal(isThreadEffectivelyArchived(openThread, 30, nowMs), false);
+    assert.equal(classifyJudgeClarThread(openThread, 30, nowMs), "open");
+
+    const oldBroadcast = {
+      kind: "broadcast" as const,
+      answered: true,
+      hasBroadcastReply: true,
+      archivedAt: "2026-05-01T10:00:00Z",
+      time: "2026-05-01T09:00:00Z",
+      lastActivityTime: "2026-05-01T09:00:00Z",
+    };
+    assert.equal(isThreadEffectivelyArchived(oldBroadcast, 30, nowMs), false);
+    assert.equal(classifyJudgeClarThread(oldBroadcast, 30, nowMs), "broadcasts");
+
+    const recentAnswered = {
+      kind: "question" as const,
+      answered: true,
+      hasBroadcastReply: false,
+      archivedAt: null,
+      time: "2026-05-01T11:10:00Z",
+      lastActivityTime: "2026-05-01T11:45:00Z", // 15m ago -> stays in Answered at 30m cutoff
+    };
+    assert.equal(classifyJudgeClarThread(recentAnswered, 30, nowMs), "answered");
+
+    const agedAnswered = {
+      ...recentAnswered,
+      lastActivityTime: "2026-05-01T11:20:00Z", // 40m ago -> auto-archived at 30m, active at 60m
+    };
+    assert.equal(classifyJudgeClarThread(agedAnswered, 0, nowMs), "answered");
+    assert.equal(classifyJudgeClarThread(agedAnswered, 30, nowMs), "archived");
+    assert.equal(classifyJudgeClarThread(agedAnswered, 60, nowMs), "answered");
+
+    const manuallyArchived = {
+      ...recentAnswered,
+      archivedAt: "2026-05-01T11:50:00Z",
+    };
+    assert.equal(classifyJudgeClarThread(manuallyArchived, 0, nowMs), "archived");
+  });
+
+  it("encodes and parses composite keyset cursors and respects explicit isBroadcast=false when toTeamDjId is null", () => {
+    const encoded = encodeCompositeCursor("2026-05-01T12:00:00.123Z", "01JABCDEF");
+    assert.deepEqual(parseCompositeCursor(encoded), {
+      iso: "2026-05-01T12:00:00.123Z",
+      id: "01JABCDEF",
+    });
+    assert.deepEqual(parseCompositeCursor("2026-05-01T12:00:00.123Z"), {
+      iso: "2026-05-01T12:00:00.123Z",
+      id: null,
+    });
+    assert.equal(parseCompositeCursor("invalid"), null);
+    assert.equal(parseCompositeCursor("1|abc"), null);
+    assert.equal(parseCompositeCursor("foo 1|abc"), null);
+    assert.equal(parseCompositeCursor("2026-05-01T12:00:00.123Z|"), null);
+    assert.equal(parseCompositeCursor("2026-05-01T12:00:00.123Z|" + "x".repeat(65)), null);
+    assert.equal(parseCompositeCursor("x".repeat(161)), null);
+
+    assert.equal(escapeSqlLike("100%_test\\path"), "100\\%\\_test\\\\path");
+    assert.equal(escapeSqlLike("Alpha Team"), "Alpha Team");
+
+    // Team deleted (toTeamDjId became null), but DB row had explicit isBroadcast: false
+    const threads = groupJudgeClarifications([
+      {
+        id: "q1",
+        fromTeamDjId: "t1",
+        fromTeamName: "Deleted Team",
+        toTeamDjId: null,
+        toTeamName: null,
+        replyToId: null,
+        problemId: "p1",
+        problemLetter: "A",
+        text: "Private question",
+        time: "2026-05-01T10:00:00Z",
+        contestTime: "0:00:00",
+        answered: true,
+        isBroadcast: false,
+      },
+      {
+        id: "r1",
+        fromTeamDjId: null,
+        fromTeamName: null,
+        toTeamDjId: null,
+        toTeamName: null,
+        replyToId: "q1",
+        problemId: "p1",
+        problemLetter: "A",
+        text: "Private reply",
+        time: "2026-05-01T10:01:00Z",
+        contestTime: "0:01:00",
+        answered: true,
+        isBroadcast: false,
+      },
+    ]);
+    assert.equal(threads.length, 1);
+    assert.equal(threads[0].hasBroadcastReply, false);
+    assert.equal(threads[0].replies[0].isBroadcast, false);
   });
 });

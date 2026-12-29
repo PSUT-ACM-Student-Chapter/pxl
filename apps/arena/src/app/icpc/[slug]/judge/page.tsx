@@ -113,6 +113,11 @@ export default async function IcpcJudgePage({
       pushPublicKey={actor.kind === "user" ? vapidPublicKey() : null}
       initialServerNowMs={serverNowMs}
       initialDomjudgeError={data.domjudgeError}
+      isNativeBackend={data.isNativeBackend}
+      initialClarAutoArchiveMinutes={data.clarAutoArchiveMinutes}
+      initialClarificationCounts={data.clarificationCounts}
+      initialHasMoreClarifications={data.hasMoreClarifications}
+      initialTotalSubmissionsCount={data.totalSubmissionsCount}
       problems={data.problems}
       teams={data.teams}
       initialThreads={data.threads}

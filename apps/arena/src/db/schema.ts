@@ -3454,6 +3454,7 @@ export const icpcSubmissions = pgTable(
     index("icpc_submissions_contest_time_idx").on(t.contestId, t.submittedAt),
     index("icpc_submissions_contest_team_prob_idx").on(t.contestId, t.teamId, t.problemId),
     index("icpc_submissions_contest_prob_verdict_idx").on(t.contestId, t.problemId, t.effectiveVerdict),
+    index("icpc_submissions_contest_verdict_submitted_idx").on(t.contestId, t.effectiveVerdict, t.submittedAt),
     index("icpc_submissions_contest_source_sha_idx").on(t.contestId, t.sourceSha256),
   ],
 );
@@ -3512,11 +3513,16 @@ export const icpcClarifications = pgTable(
     answered: boolean("answered").notNull().default(false),
     contestTime: text("contest_time").notNull().default("0:00:00"),
     domjudgeClarificationId: text("domjudge_clarification_id"),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index("icpc_clarifications_contest_created_idx").on(t.contestId, t.createdAt),
     index("icpc_clarifications_contest_team_idx").on(t.contestId, t.fromTeamId, t.toTeamId),
+    index("icpc_clarifications_contest_archived_created_idx").on(t.contestId, t.archivedAt, t.createdAt),
+    index("icpc_clarifications_contest_parent_created_idx")
+      .on(t.contestId, t.parentId, t.createdAt, t.isBroadcast)
+      .where(sql`${t.parentId} IS NOT NULL`),
   ],
 );
 
