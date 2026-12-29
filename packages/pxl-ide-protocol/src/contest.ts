@@ -139,6 +139,26 @@ export type ContestPollResult = {
   idePolicy?: IdePolicyWirePayload;
 };
 
+export type IdeSessionResponse =
+  | {
+      ok: true;
+      authenticated: true;
+      token: string;
+      expiresAt: string;
+      user: ArenaUser;
+    }
+  | {
+      ok: true;
+      authenticated: false;
+      token: null;
+      expiresAt: null;
+      user: null;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
 export type IdeContestEventMeta = {
   chars?: number;
   lines?: number;

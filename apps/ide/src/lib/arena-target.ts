@@ -26,6 +26,11 @@ export type WorkspaceStorageKeys = {
   active: string;
   templates: string;
   arenaToken: string;
+  arenaAuthMeta: string;
+  autoSignInPaused: string;
+  deletedTombstones: string;
+  lastUserId: string;
+  lastSyncedFp: string;
 };
 
 /** Parse an explicit `arena=dev`, `arena=judge`, or `arena=prod|default` flag from URL search or hash. */
@@ -92,6 +97,11 @@ export function storageKeysForTarget(target: ArenaTarget): WorkspaceStorageKeys 
       active: "pxl-ide:dev:active",
       templates: "pxl-ide:dev:templates",
       arenaToken: "pxl-ide:dev:arena-token",
+      arenaAuthMeta: "pxl-ide:dev:arena-auth-meta",
+      autoSignInPaused: "pxl-ide:dev:auto-signin-paused",
+      deletedTombstones: "pxl-ide:dev:deleted-tombstones",
+      lastUserId: "pxl-ide:dev:last-user-id",
+      lastSyncedFp: "pxl-ide:dev:last-synced-fp",
     };
   }
   if (target === "judge") {
@@ -103,6 +113,11 @@ export function storageKeysForTarget(target: ArenaTarget): WorkspaceStorageKeys 
       active: "pxl-ide:judge:active",
       templates: "pxl-ide:judge:templates",
       arenaToken: "pxl-ide:judge:arena-token",
+      arenaAuthMeta: "pxl-ide:judge:arena-auth-meta",
+      autoSignInPaused: "pxl-ide:judge:auto-signin-paused",
+      deletedTombstones: "pxl-ide:judge:deleted-tombstones",
+      lastUserId: "pxl-ide:judge:last-user-id",
+      lastSyncedFp: "pxl-ide:judge:last-synced-fp",
     };
   }
   return {
@@ -113,6 +128,11 @@ export function storageKeysForTarget(target: ArenaTarget): WorkspaceStorageKeys 
     active: "pxl-ide:active",
     templates: "pxl-ide:templates",
     arenaToken: ARENA_TOKEN_KEY,
+    arenaAuthMeta: "pxl-ide:arena-auth-meta",
+    autoSignInPaused: "pxl-ide:auto-signin-paused",
+    deletedTombstones: "pxl-ide:deleted-tombstones",
+    lastUserId: "pxl-ide:last-user-id",
+    lastSyncedFp: "pxl-ide:last-synced-fp",
   };
 }
 

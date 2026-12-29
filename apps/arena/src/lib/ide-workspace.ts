@@ -208,6 +208,7 @@ function sanitizeTrashItem(item: unknown, seenIds: Set<string>, now: number): Id
     const name = typeof t.name === "string" ? t.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
     if (!name) return null;
     seenIds.add(id);
+    const updatedAt = sanitizeTimestamp(t.updatedAt);
     return {
       kind: "template",
       id,
@@ -215,6 +216,7 @@ function sanitizeTrashItem(item: unknown, seenIds: Set<string>, now: number): Id
       language: isLang(t.language) ? t.language : "cpp",
       code: typeof t.code === "string" ? t.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "",
       ...(t.isDefault === true ? { isDefault: true } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
       deletedAt,
     };
   }
@@ -322,12 +324,14 @@ export function parseWorkspacePayload(
       const name = typeof t.name === "string" ? t.name.trim().slice(0, IDE_WORKSPACE_LIMITS.maxNameChars) : "";
       if (!id || !name || seenTplIds.has(id)) continue;
       seenTplIds.add(id);
+      const updatedAt = sanitizeTimestamp(t.updatedAt);
       templates.push({
         id,
         name,
         language: isLang(t.language) ? t.language : "cpp",
         code: typeof t.code === "string" ? t.code.slice(0, IDE_WORKSPACE_LIMITS.maxCodeChars) : "",
         ...(t.isDefault === true ? { isDefault: true } : {}),
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
       });
     }
   }

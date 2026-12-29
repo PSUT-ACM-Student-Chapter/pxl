@@ -56,6 +56,18 @@ import {
   type ArenaEndpoints,
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
+import {
+  ARENA_REDIRECT_TOKEN_TTL_MS,
+  classifyAuthStorageEvent,
+  isAutoSignInPaused,
+  readArenaAuthMeta,
+  requestArenaIdeSession,
+  setAutoSignInPaused,
+  shouldAutoProbeArenaSession,
+  shouldRefreshArenaToken,
+  writeArenaAuthMeta,
+} from "@/lib/arena-session";
+import { loadSavedIcpcSession } from "@/lib/icpc-cockpit";
 import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId, type ContestPollResult } from "@/lib/contest-mode";
 import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type PublicRunRequest, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
@@ -252,17 +264,30 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       }
     };
 
-    const t = setTimeout(() => {
+    let refreshId: ReturnType<typeof setInterval> | null = null;
+    const onStorage = (e: StorageEvent) => {
+      const kind = classifyAuthStorageEvent(e.key, storageKeysRef.current);
+      if (kind !== "token") return;
+      try {
+        arenaTokenRef.current = localStorage.getItem(storageKeysRef.current.arenaToken);
+      } catch {
+        arenaTokenRef.current = null;
+      }
+    };
+    window.addEventListener("storage", onStorage);
+
+    const t = setTimeout(async () => {
       const target = resolveInitialArenaTarget(window.location.search, window.location.hash, readSessionArenaTarget());
       writeSessionArenaTarget(target);
       const endpoints = resolveArenaEndpoints(target, DEFAULT_RUN_URL);
       endpointsRef.current = endpoints;
-      storageKeysRef.current = storageKeysForTarget(target);
+      const keys = storageKeysForTarget(target);
+      storageKeysRef.current = keys;
       setSavedName(getSavedDisplayName());
 
       let token: string | null = null;
       try {
-        token = localStorage.getItem(storageKeysRef.current.arenaToken) ?? localStorage.getItem(ARENA_TOKEN_KEY);
+        token = localStorage.getItem(keys.arenaToken) ?? (target === "default" ? localStorage.getItem(ARENA_TOKEN_KEY) : null);
       } catch {}
       const rawHash = window.location.hash;
       const hashParams = new URLSearchParams(rawHash.replace(/^#/, ""));
@@ -274,11 +299,48 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       if (authHash) {
         token = authHash.token;
         try {
-          localStorage.setItem(storageKeysRef.current.arenaToken, token);
+          localStorage.setItem(keys.arenaToken, token);
         } catch {}
+        writeArenaAuthMeta(keys, { method: "redirect", expiresAt: Date.now() + ARENA_REDIRECT_TOKEN_TTL_MS });
+        setAutoSignInPaused(keys, false);
         history.replaceState(null, "", window.location.pathname + window.location.search);
       } else if (roomKeyFromHash) {
         history.replaceState(null, "", window.location.pathname + window.location.search);
+      } else {
+        const meta = readArenaAuthMeta(keys);
+        const hasStandaloneIcpc = Boolean(loadSavedIcpcSession());
+        if (
+          shouldAutoProbeArenaSession({
+            hasToken: Boolean(token),
+            meta,
+            paused: isAutoSignInPaused(keys),
+            hasStandaloneIcpc,
+            trigger: "mount",
+          })
+        ) {
+          const probe = await requestArenaIdeSession(endpoints.arenaOrigin);
+          if (cancelled) return;
+          if (!isAutoSignInPaused(keys) && !loadSavedIcpcSession()) {
+            const liveMeta = readArenaAuthMeta(keys);
+            if (probe.ok && probe.authenticated) {
+              const needsWrite = !token || shouldRefreshArenaToken(liveMeta, true);
+              if (needsWrite) {
+                token = probe.token;
+                try {
+                  localStorage.setItem(keys.arenaToken, token);
+                } catch {}
+                writeArenaAuthMeta(keys, { method: "cookie", expiresAt: probe.expiresAtMs });
+                setAutoSignInPaused(keys, false);
+              }
+            } else if (probe.ok && !probe.authenticated && liveMeta?.method === "cookie") {
+              token = null;
+              try {
+                localStorage.removeItem(keys.arenaToken);
+              } catch {}
+              writeArenaAuthMeta(keys, null);
+            }
+          }
+        }
       }
       arenaTokenRef.current = token;
 
@@ -299,6 +361,38 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       pollId = setInterval(() => {
         if (!document.hidden) void syncCollabPolicy();
       }, 30_000);
+      refreshId = setInterval(() => {
+        if (document.hidden || cancelled) return;
+        const curMeta = readArenaAuthMeta(keys);
+        if (
+          shouldAutoProbeArenaSession({
+            hasToken: Boolean(arenaTokenRef.current),
+            meta: curMeta,
+            paused: isAutoSignInPaused(keys),
+            hasStandaloneIcpc: Boolean(loadSavedIcpcSession()),
+            trigger: "interval",
+          })
+        ) {
+          void requestArenaIdeSession(endpoints.arenaOrigin).then((probe) => {
+            if (cancelled || !probe.ok) return;
+            if (isAutoSignInPaused(keys) || loadSavedIcpcSession()) return;
+            const liveMeta = readArenaAuthMeta(keys);
+            if (probe.authenticated) {
+              try {
+                localStorage.setItem(keys.arenaToken, probe.token);
+              } catch {}
+              writeArenaAuthMeta(keys, { method: "cookie", expiresAt: probe.expiresAtMs });
+              arenaTokenRef.current = probe.token;
+            } else if (liveMeta?.method === "cookie") {
+              try {
+                localStorage.removeItem(keys.arenaToken);
+              } catch {}
+              writeArenaAuthMeta(keys, null);
+              arenaTokenRef.current = null;
+            }
+          });
+        }
+      }, 5 * 60_000);
 
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
@@ -335,6 +429,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       cancelled = true;
       clearTimeout(t);
       if (pollId) clearInterval(pollId);
+      if (refreshId) clearInterval(refreshId);
+      window.removeEventListener("storage", onStorage);
     };
   }, []);
 

@@ -86,6 +86,8 @@ export type IdeTemplate = {
   language: Language;
   code: string;
   isDefault?: boolean;
+  /** Epoch ms of last edit/restore, used for timestamp-wins trash/sync resolution. */
+  updatedAt?: number;
 };
 
 export type TrashedFileItem = IdeFile & {

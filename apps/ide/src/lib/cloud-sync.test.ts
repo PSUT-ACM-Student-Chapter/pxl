@@ -4,11 +4,16 @@ import { gunzipSync } from "node:zlib";
 import { TEMPLATES } from "./ide";
 import {
   buildEncodedJsonBody,
+  clearMatchingTombstones,
   computeWorkspacePatch,
+  detectAccountSwitch,
   indexSyncedWorkspace,
   isDefaultBlankWorkspace,
   mergeWorkspaces,
+  normalizeDeletedTombstones,
   pruneWorkspaceToBudget,
+  tombstoneFromTrashItem,
+  type DeletedTombstone,
 } from "./cloud-sync";
 import {
   applyLineDelta,
@@ -272,10 +277,11 @@ test("mergeWorkspaces syncs trash across devices and does not resurrect restored
   assert.equal(onBlank.trash[0].id, "room-1");
   assert.equal(onBlank.needsUpload, false);
 
-  // Device with local trash merges non-conflicting items and schedules upload
+  // Device with local trash: a cloud file restored more recently than local deletion stays active (not resurrected in trash)
+  const restoredCloudFile: IdeFile = { ...cloudFile, updatedAt: now - 1000 };
   const merged = mergeWorkspaces(
     { files: [blankFile], folders: [], templates: [], trash: localTrash },
-    { files: [cloudFile], folders: ["dp"], templates: [], trash: cloudTrash, version: 3 },
+    { files: [restoredCloudFile], folders: ["dp"], templates: [], trash: cloudTrash, version: 3 },
     now,
   );
   assert.deepEqual(
@@ -433,4 +439,220 @@ test("mergeWorkspaces ignores JSON key-order differences in delta-encoded histor
     { files: [{ ...f, history: reorderedCloudHistory }], folders: ["dp"], templates: [], trash: [], version: 4 },
   );
   assert.equal(merged.needsUpload, false);
+});
+
+test("mergeWorkspaces keeps files, folders, and templates deleted to Trash before sign-in deleted", () => {
+  const now = 10_000;
+  const keepFile: IdeFile = { id: "keep-1", name: "keep.cpp", language: "cpp", code: "// keep", input: "", expected: "", updatedAt: 1000 };
+  const folderFile: IdeFile = { id: "fld-1", name: "tree.cpp", language: "cpp", code: "// tree", input: "", expected: "", folder: "graphs/trees", updatedAt: 1000 };
+  const merged = mergeWorkspaces(
+    {
+      files: [keepFile],
+      folders: [],
+      templates: [],
+      trash: [
+        { kind: "file", ...cloudFile, deletedAt: 5000 },
+        { kind: "folder", id: "tf-1", path: "graphs", subfolders: ["graphs/trees"], files: [folderFile], deletedAt: 5000 },
+        { kind: "template", id: "tpl-1", name: "Fast", language: "cpp", code: "// tpl", deletedAt: 5000 },
+      ],
+    },
+    {
+      files: [keepFile, cloudFile, folderFile],
+      folders: ["dp", "graphs", "graphs/trees"],
+      templates: [{ id: "tpl-1", name: "Fast", language: "cpp", code: "// tpl", updatedAt: 2000 }],
+      trash: [],
+      version: 3,
+      updatedAt: new Date(2000).toISOString(),
+    },
+    now,
+  );
+  assert.deepEqual(merged.files.map((f) => f.id), ["keep-1"]);
+  assert.deepEqual(merged.folders, ["dp"]);
+  assert.deepEqual(merged.templates, []);
+  assert.equal(merged.trash.length, 3);
+  assert.equal(merged.needsUpload, true);
+});
+
+test("mergeWorkspaces lets newer remote edits or restores win over older local Trash", () => {
+  const now = 20_000;
+  const newerCloudFile: IdeFile = { ...cloudFile, code: "// edited remotely later", updatedAt: 9000 };
+  const merged = mergeWorkspaces(
+    {
+      files: [],
+      folders: [],
+      templates: [],
+      trash: [{ kind: "file", ...cloudFile, deletedAt: 5000 }],
+    },
+    {
+      files: [newerCloudFile],
+      folders: ["dp"],
+      templates: [{ id: "tpl-1", name: "Fast", language: "cpp", code: "// restored", updatedAt: 9500 }],
+      trash: [],
+      version: 4,
+    },
+    now,
+  );
+  assert.deepEqual(merged.files.map((f) => f.id), ["cloud-1"]);
+  assert.equal(merged.files[0].code, "// edited remotely later");
+  assert.equal(merged.trash.length, 0);
+});
+
+test("mergeWorkspaces suppresses permanently purged items from both cloud active lists and cloud Trash", () => {
+  const now = 50_000;
+  const tomb: DeletedTombstone = tombstoneFromTrashItem({ kind: "file", ...cloudFile, deletedAt: 6000 }, 7000);
+  // Deleting everything leaves a blank starter locally, but tombstones must prevent isDefaultBlankWorkspace bypass!
+  assert.equal(isDefaultBlankWorkspace([blankFile], [], [], [], [tomb]), false);
+
+  const merged = mergeWorkspaces(
+    { files: [blankFile], folders: [], templates: [], trash: [] },
+    {
+      files: [cloudFile],
+      folders: [],
+      templates: [],
+      trash: [{ kind: "file", ...cloudFile, deletedAt: 6000 }],
+      version: 5,
+      updatedAt: new Date(4000).toISOString(),
+    },
+    now,
+    { tombstones: [tomb], autoSpawnedStarterId: blankFile.id },
+  );
+  assert.deepEqual(merged.files.map((f) => f.id), [blankFile.id]);
+  assert.equal(merged.trash.length, 0);
+  assert.equal(merged.needsUpload, true);
+
+  // When cloud still has another surviving file, auto-spawned starter placeholder must NOT be uploaded into cloud.
+  const survivor: IdeFile = { id: "surv-1", name: "other.cpp", language: "cpp", code: "// survivor", input: "", expected: "", updatedAt: 3000 };
+  const mergedWithSurvivor = mergeWorkspaces(
+    { files: [blankFile], folders: [], templates: [], trash: [] },
+    { files: [cloudFile, survivor], folders: [], templates: [], trash: [], version: 6 },
+    now,
+    { tombstones: [tomb], autoSpawnedStarterId: blankFile.id },
+  );
+  assert.deepEqual(mergedWithSurvivor.files.map((f) => f.id), ["surv-1"]);
+  assert.equal(mergedWithSurvivor.needsUpload, true);
+});
+
+test("clearMatchingTombstones and normalizeDeletedTombstones enforce 30-day TTL and restore cleanup", () => {
+  const now = 40 * 86_400_000;
+  const expired: DeletedTombstone = { kind: "file", id: "old", deletedAt: 1000 };
+  const fresh: DeletedTombstone = { kind: "file", id: "cloud-1", deletedAt: now - 1000 };
+  const normalized = normalizeDeletedTombstones([expired, fresh], now);
+  assert.deepEqual(normalized, [fresh]);
+  const cleared = clearMatchingTombstones(normalized, { kind: "file", ...cloudFile, deletedAt: now - 2000 });
+  assert.deepEqual(cleared, []);
+});
+
+test("detectAccountSwitch distinguishes same user, clean switch, and unsynced conflict", () => {
+  assert.equal(
+    detectAccountSwitch({ incomingUserId: "u1", lastUserId: null, localFp: "a", lastSyncedFp: "", localIsBlank: false }),
+    "same_or_first",
+  );
+  assert.equal(
+    detectAccountSwitch({ incomingUserId: "u1", lastUserId: "u1", localFp: "b", lastSyncedFp: "a", localIsBlank: false }),
+    "same_or_first",
+  );
+  assert.equal(
+    detectAccountSwitch({ incomingUserId: "u2", lastUserId: "u1", localFp: "a", lastSyncedFp: "a", localIsBlank: false }),
+    "clean_switch",
+  );
+  assert.equal(
+    detectAccountSwitch({ incomingUserId: "u2", lastUserId: "u1", localFp: "x", lastSyncedFp: "", localIsBlank: true }),
+    "clean_switch",
+  );
+  assert.equal(
+    detectAccountSwitch({ incomingUserId: "u2", lastUserId: "u1", localFp: "dirty", lastSyncedFp: "synced", localIsBlank: false }),
+    "conflict_prompt",
+  );
+});
+
+test("mergeWorkspaces drops cloud-trashed folder when restored locally and skips custom-template starter placeholder", () => {
+  const now = 60_000;
+  const restoredFile: IdeFile = {
+    id: "f-restored",
+    name: "tree.cpp",
+    language: "cpp",
+    code: "// restored tree",
+    input: "",
+    expected: "",
+    folder: "graphs",
+    updatedAt: 9000,
+  };
+  const merged = mergeWorkspaces(
+    {
+      files: [restoredFile],
+      folders: ["graphs"],
+      templates: [],
+      trash: [],
+    },
+    {
+      files: [],
+      folders: [],
+      templates: [],
+      trash: [{ kind: "folder", id: "tf-1", path: "graphs", files: [{ ...restoredFile, updatedAt: 2000 }], deletedAt: 5000 }],
+      version: 2,
+    },
+    now,
+  );
+  assert.deepEqual(merged.files.map((f) => f.id), ["f-restored"]);
+  assert.deepEqual(merged.folders, ["graphs"]);
+  assert.equal(merged.trash.length, 0);
+  assert.equal(merged.needsUpload, true);
+
+  // Custom-template auto-spawned starter should also be suppressed when cloud has surviving files.
+  const customStarter: IdeFile = {
+    id: "spawned-1",
+    name: "main",
+    language: "cpp",
+    code: "// my custom default template",
+    input: "",
+    expected: "",
+  };
+  const mergedCustom = mergeWorkspaces(
+    { files: [customStarter], folders: [], templates: [], trash: [] },
+    { files: [cloudFile], folders: ["dp"], templates: [], trash: [], version: 3 },
+    now,
+    { autoSpawnedStarterId: "spawned-1" },
+  );
+  assert.deepEqual(mergedCustom.files.map((f) => f.id), ["cloud-1"]);
+  assert.equal(mergedCustom.needsUpload, false);
+});
+
+test("mergeWorkspaces keeps empty folders deleted on either device deleted symmetrically", () => {
+  const now = 80_000;
+  // Device B trashed empty folder "stale"; Device A still has "stale" locally -> must NOT resurrect!
+  const remoteDeleted = mergeWorkspaces(
+    { files: [cloudFile], folders: ["dp", "stale"], templates: [], trash: [] },
+    {
+      files: [cloudFile],
+      folders: ["dp"],
+      templates: [],
+      trash: [{ kind: "folder", id: "tf-stale", path: "stale", files: [], deletedAt: 70_000 }],
+      version: 4,
+    },
+    now,
+  );
+  assert.deepEqual(remoteDeleted.folders, ["dp"]);
+  assert.equal(remoteDeleted.trash.length, 1);
+  assert.equal(remoteDeleted.needsUpload, false);
+
+  // Device A trashed empty folder "old" at t=5000, while another device saved an unrelated file at t=9000.
+  const localDeleted = mergeWorkspaces(
+    {
+      files: [cloudFile],
+      folders: ["dp"],
+      templates: [],
+      trash: [{ kind: "folder", id: "tf-old", path: "old", files: [], deletedAt: 5000 }],
+    },
+    {
+      files: [cloudFile],
+      folders: ["dp", "old"],
+      templates: [],
+      trash: [],
+      version: 5,
+      updatedAt: new Date(9000).toISOString(),
+    },
+    now,
+  );
+  assert.deepEqual(localDeleted.folders, ["dp"]);
+  assert.equal(localDeleted.needsUpload, true);
 });

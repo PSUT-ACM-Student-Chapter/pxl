@@ -182,13 +182,20 @@ export function parseStoredTemplates(raw: string | null): IdeTemplate[] {
             isLanguage((t as IdeTemplate).language) &&
             typeof (t as IdeTemplate).code === "string",
         )
-        .map((t) => ({
-          id: t.id,
-          name: t.name.trim().slice(0, 40) || "Template",
-          language: t.language,
-          code: t.code.slice(0, LIMITS.codeChars),
-          isDefault: Boolean(t.isDefault),
-        }))
+        .map((t) => {
+          const updatedAt =
+            typeof t.updatedAt === "number" && Number.isFinite(t.updatedAt) && t.updatedAt > 0
+              ? Math.floor(t.updatedAt)
+              : undefined;
+          return {
+            id: t.id,
+            name: t.name.trim().slice(0, 40) || "Template",
+            language: t.language,
+            code: t.code.slice(0, LIMITS.codeChars),
+            isDefault: Boolean(t.isDefault),
+            ...(updatedAt !== undefined ? { updatedAt } : {}),
+          };
+        })
         .slice(0, 40);
     }
     // Legacy format: Partial<Record<Language, string>>
@@ -495,6 +502,10 @@ export function parseStoredTrash(raw: string | null, now = Date.now()): TrashIte
       } else if (kind === "template") {
         if (typeof t.id !== "string" || !t.id || seen.has(t.id) || !isLanguage(t.language) || typeof t.name !== "string") continue;
         seen.add(t.id);
+        const updatedAt =
+          typeof t.updatedAt === "number" && Number.isFinite(t.updatedAt) && t.updatedAt > 0
+            ? Math.floor(t.updatedAt)
+            : undefined;
         out.push({
           kind: "template",
           id: t.id,
@@ -502,6 +513,7 @@ export function parseStoredTrash(raw: string | null, now = Date.now()): TrashIte
           language: t.language,
           code: typeof t.code === "string" ? t.code.slice(0, LIMITS.codeChars) : "",
           ...(t.isDefault === true ? { isDefault: true } : {}),
+          ...(updatedAt !== undefined ? { updatedAt } : {}),
           deletedAt: t.deletedAt,
         });
       } else if (kind === "folder") {

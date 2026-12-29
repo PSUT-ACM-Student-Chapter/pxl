@@ -35,6 +35,24 @@ import {
   type ArenaTarget,
   type WorkspaceStorageKeys,
 } from "@/lib/arena-target";
+import {
+  ARENA_REDIRECT_TOKEN_TTL_MS,
+  classifyAuthStorageEvent,
+  isAutoSignInPaused,
+  readArenaAuthMeta,
+  readLastSyncedFp,
+  readLastUserId,
+  readSharedLastProbeAt,
+  requestArenaIdeSession,
+  setAutoSignInPaused,
+  shouldAutoProbeArenaSession,
+  shouldRefreshArenaToken,
+  writeArenaAuthMeta,
+  writeLastSyncedFp,
+  writeLastUserId,
+  writeSharedLastProbeAt,
+  type ArenaAuthMeta,
+} from "@/lib/arena-session";
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
 import { matchIdeGlobalShortcut, useVimMode } from "@/lib/vim-mode";
@@ -42,14 +60,22 @@ import { captureIdeEvent, identifyIdeUser } from "@/components/PostHogAnalytics"
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   buildEncodedJsonBody,
+  clearMatchingTombstones,
   computeWorkspacePatch,
+  detectAccountSwitch,
   indexSyncedWorkspace,
+  isDefaultBlankWorkspace,
   MAX_CLOUD_FILES,
   mergeWorkspaces,
+  normalizeDeletedTombstones,
+  parseStoredTombstones,
   pruneWorkspaceToBudget,
+  tombstoneFromTrashItem,
   workspaceEndpointUrl,
   workspaceFingerprint,
   type CloudSyncStatus,
+  type CloudWorkspaceData,
+  type DeletedTombstone,
   type IdeWorkspaceGetResponse,
   type IdeWorkspacePatchPayload,
   type IdeWorkspacePayload,
@@ -487,6 +513,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const joinedSessionRef = useRef<string | null>(null);
   const activeContestRef = useRef<ActiveContestSession | null>(null);
   const arenaTokenRef = useRef<string | null>(null);
+  const arenaUserIdRef = useRef<string | null>(null);
+  const arenaAuthMetaRef = useRef<ArenaAuthMeta | null>(null);
+  const lastSessionProbeAtRef = useRef<number>(0);
+  const sessionProbeInFlightRef = useRef<boolean>(false);
+  const deletedTombstonesRef = useRef<DeletedTombstone[]>([]);
+  const autoSpawnedStarterIdRef = useRef<string | null>(null);
+  const [pendingAccountSwitch, setPendingAccountSwitch] = useState<{
+    incomingUser: ArenaUser;
+    cloud: CloudWorkspaceData | null;
+    token: string;
+    expiresAtMs?: number;
+    deferredCloudFetch?: boolean;
+    legacyImported?: number;
+  } | null>(null);
+  const [accountSwitchBackupExported, setAccountSwitchBackupExported] = useState(false);
+  const pendingAccountSwitchRef = useRef<boolean>(false);
   const icpcTokenRef = useRef<string | null>(null);
   const icpcSlugRef = useRef<string | null>(null);
   const icpcSyncedFileHashRef = useRef<Map<string, string>>(new Map());
@@ -511,6 +553,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     activeContestRef.current = activeContest;
     arenaTokenRef.current = arenaToken;
+    arenaUserIdRef.current = arenaUser?.id ?? null;
+    pendingAccountSwitchRef.current = Boolean(pendingAccountSwitch);
     icpcTokenRef.current = icpcSession?.token ?? null;
     if (icpcSlugRef.current !== (icpcSession?.slug ?? null)) {
       icpcSlugRef.current = icpcSession?.slug ?? null;
@@ -518,11 +562,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       icpcFileSyncClosedRef.current = false;
     }
     ideRestrictionsRef.current = ideRestrictions;
-  }, [activeContest, arenaToken, icpcSession, ideRestrictions]);
+  }, [activeContest, arenaToken, arenaUser?.id, pendingAccountSwitch, icpcSession, ideRestrictions]);
 
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates, trash };
   }, [files, folders, templates, trash]);
+
+  const saveDeletedTombstones = useCallback((next: DeletedTombstone[]) => {
+    const normalized = normalizeDeletedTombstones(next);
+    deletedTombstonesRef.current = normalized;
+    try {
+      if (normalized.length > 0) {
+        localStorage.setItem(storageKeysRef.current.deletedTombstones, JSON.stringify(normalized));
+      } else {
+        localStorage.removeItem(storageKeysRef.current.deletedTombstones);
+      }
+    } catch {}
+  }, []);
 
   const resetCloudState = useCallback(() => {
     cloudHydratedForRef.current = null;
@@ -536,6 +592,39 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setSyncStatus("idle");
     setLastSyncedAt(null);
   }, []);
+
+  const applySignedOutState = useCallback(
+    (opts?: { pauseAutoSignIn?: boolean }) => {
+      pollSeqRef.current += 1;
+      const keys = storageKeysRef.current;
+      try {
+        localStorage.removeItem(keys.arenaToken);
+      } catch {}
+      writeArenaAuthMeta(keys, null);
+      if (opts?.pauseAutoSignIn) {
+        setAutoSignInPaused(keys, true);
+      }
+      arenaTokenRef.current = null;
+      arenaUserIdRef.current = null;
+      arenaAuthMetaRef.current = null;
+      activeContestRef.current = null;
+      joinedSessionRef.current = null;
+      pendingJoinCodeRef.current = null;
+      pendingAccountSwitchRef.current = false;
+      resetCloudState();
+      setPendingAccountSwitch(null);
+      setArenaToken(null);
+      setArenaUser(null);
+      setActiveContest(null);
+      const cachedPub = readCachedIdePolicy(endpointsRef.current.target);
+      updateIdePolicy(
+        cachedPub
+          ? evaluateIdePublicSnapshot(cachedPub.snapshot, { version: cachedPub.version, source: "cached" })
+          : DEFAULT_IDE_POLICY_STATE,
+      );
+    },
+    [resetCloudState, updateIdePolicy],
+  );
 
   const exitDevArena = useCallback(() => {
     writeSessionArenaTarget("default");
@@ -560,10 +649,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         pendingPushRef.current = true;
         return true;
       }
+      const startUserId = arenaUserIdRef.current;
+      const isSameAccount = (expectedToken?: string) =>
+        !pendingAccountSwitchRef.current &&
+        startUserId !== null &&
+        arenaUserIdRef.current === startUserId &&
+        cloudHydratedForRef.current === startUserId &&
+        (expectedToken === undefined || arenaTokenRef.current === expectedToken);
+
       const pushOnce = async (
         curToken: string,
         curSnapshot: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash: TrashItem[] },
       ): Promise<boolean> => {
+        if (!isSameAccount(curToken)) return false;
         const bounded = pruneWorkspaceToBudget(curSnapshot);
         const fp = workspaceFingerprint(bounded.files, bounded.folders, bounded.templates, bounded.trash);
         if (fp === lastSyncedFpRef.current) return true;
@@ -589,11 +687,23 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           });
         };
 
-        const markSynced = async (res: Response, syncedFp: string, syncedIdx: SyncedWorkspaceIndex) => {
+        const markSynced = async (
+          res: Response,
+          syncedFp: string,
+          syncedIdx: SyncedWorkspaceIndex,
+          clearedUpToDeletedAt?: number,
+        ) => {
           const data = (await res.json().catch(() => null)) as IdeWorkspaceWriteResponse | null;
+          if (!isSameAccount()) return;
           if (data?.ok && typeof data.version === "number") cloudVersionRef.current = data.version;
           lastSyncedFpRef.current = syncedFp;
           lastSyncedIndexRef.current = syncedIdx;
+          const keys = storageKeysRef.current;
+          if (startUserId) writeLastUserId(keys, startUserId);
+          writeLastSyncedFp(keys, syncedFp);
+          if (clearedUpToDeletedAt !== undefined && deletedTombstonesRef.current.length > 0) {
+            saveDeletedTombstones(deletedTombstonesRef.current.filter((t) => t.deletedAt > clearedUpToDeletedAt));
+          }
           const now = Date.now();
           lastSyncAtRef.current = now;
           if (!keepalive) {
@@ -604,9 +714,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         };
 
         try {
+          const tombstonesAtStart = deletedTombstonesRef.current;
+          const maxTombstoneAtStart = tombstonesAtStart.reduce((m, t) => Math.max(m, t.deletedAt), 0);
           const nextIndex = indexSyncedWorkspace(bounded);
           const patchFiles =
-            cloudVersionRef.current !== undefined
+            cloudVersionRef.current !== undefined && tombstonesAtStart.length === 0
               ? computeWorkspacePatch(lastSyncedIndexRef.current, bounded, nextIndex)
               : null;
           const method: "PATCH" | "PUT" = patchFiles ? "PATCH" : "PUT";
@@ -622,11 +734,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 };
 
           const res = await sendEncoded(method, requestPayload, keepalive);
+          if (!isSameAccount()) return false;
           if (res.status === 409) {
             const conflictBody = (await res.json().catch(() => null)) as IdeWorkspaceWriteResponse | null;
+            if (!isSameAccount()) return false;
             if (conflictBody && !conflictBody.ok && conflictBody.conflict && conflictBody.workspace) {
               cloudVersionRef.current = conflictBody.workspace.version;
-              const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace);
+              const merged = mergeWorkspaces(latestWorkspaceRef.current, conflictBody.workspace, Date.now(), {
+                tombstones: deletedTombstonesRef.current,
+                applyLocalDeletions: true,
+                autoSpawnedStarterId: autoSpawnedStarterIdRef.current,
+              });
               setFiles(merged.files);
               setFolders(merged.folders);
               setTemplates(merged.templates);
@@ -645,6 +763,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               lastSyncedFpRef.current = "";
               lastSyncedIndexRef.current = null;
               if (!keepalive) {
+                const retryTombstonesMax = deletedTombstonesRef.current.reduce((m, t) => Math.max(m, t.deletedAt), 0);
                 const retryBounded = pruneWorkspaceToBudget({
                   files: merged.files,
                   folders: merged.folders,
@@ -662,11 +781,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   } satisfies IdeWorkspacePayload,
                   false,
                 );
+                if (!isSameAccount()) return false;
                 if (retryRes.ok) {
                   await markSynced(
                     retryRes,
                     workspaceFingerprint(retryBounded.files, retryBounded.folders, retryBounded.templates, retryBounded.trash),
                     indexSyncedWorkspace(retryBounded),
+                    retryTombstonesMax > 0 ? retryTombstonesMax : undefined,
                   );
                   return true;
                 }
@@ -691,8 +812,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 } satisfies IdeWorkspacePayload,
                 false,
               );
+              if (!isSameAccount()) return false;
               if (fallbackRes.ok) {
-                await markSynced(fallbackRes, fp, nextIndex);
+                await markSynced(fallbackRes, fp, nextIndex, maxTombstoneAtStart > 0 ? maxTombstoneAtStart : undefined);
                 return true;
               }
               setSyncStatus("offline");
@@ -701,7 +823,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             }
           }
           if (res.ok) {
-            await markSynced(res, fp, nextIndex);
+            await markSynced(
+              res,
+              fp,
+              nextIndex,
+              method === "PUT" && maxTombstoneAtStart > 0 ? maxTombstoneAtStart : undefined,
+            );
             return true;
           }
           if (res.status === 403) {
@@ -731,6 +858,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         let ok = await pushOnce(token, snapshot);
         while (pendingPushRef.current) {
           pendingPushRef.current = false;
+          if (!isSameAccount()) break;
           const latestToken = arenaTokenRef.current;
           if (!latestToken) break;
           ok = await pushOnce(latestToken, latestWorkspaceRef.current);
@@ -740,7 +868,55 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         pushInFlightRef.current = false;
       }
     },
-    [markConnectivityLost, markConnectivityOk],
+    [markConnectivityLost, markConnectivityOk, saveDeletedTombstones],
+  );
+
+  // Adopt an incoming account's cloud workspace cleanly without uploading a previous account's local files or tombstones.
+  const adoptCloudWorkspaceCleanly = useCallback(
+    (incomingUser: ArenaUser, cloud: CloudWorkspaceData | null, legacyImported?: number) => {
+      const nextFiles = cloud && cloud.files.length > 0 ? cloud.files : [blank("cpp", "main", TEMPLATES.cpp)];
+      const nextFolders = cloud?.folders ?? [];
+      const nextTemplates = cloud?.templates ?? [];
+      const nextTrash = cloud?.trash ?? [];
+      autoSpawnedStarterIdRef.current = cloud && cloud.files.length > 0 ? null : nextFiles[0]?.id ?? null;
+      saveDeletedTombstones([]);
+      setFiles(nextFiles);
+      setFolders(nextFolders);
+      setTemplates(nextTemplates);
+      setTrash(nextTrash);
+      setOpenTabs(nextFiles[0] ? [nextFiles[0].id] : []);
+      setActiveId(nextFiles[0]?.id ?? null);
+      latestWorkspaceRef.current = {
+        files: nextFiles,
+        folders: nextFolders,
+        templates: nextTemplates,
+        trash: nextTrash,
+      };
+      cloudVersionRef.current = cloud?.version;
+      cloudHydratedForRef.current = incomingUser.id;
+      const adoptedFp = workspaceFingerprint(nextFiles, nextFolders, nextTemplates, nextTrash);
+      lastSyncedFpRef.current = adoptedFp;
+      lastSyncedIndexRef.current = indexSyncedWorkspace({
+        files: nextFiles,
+        folders: nextFolders,
+        templates: nextTemplates,
+        trash: nextTrash,
+      });
+      const keys = storageKeysRef.current;
+      writeLastUserId(keys, incomingUser.id);
+      writeLastSyncedFp(keys, adoptedFp);
+      const doneAt = Date.now();
+      lastSyncAtRef.current = doneAt;
+      setLastSyncedAt(doneAt);
+      setSyncStatus("synced");
+      markConnectivityOk();
+      if (legacyImported && legacyImported > 0) {
+        setNote({
+          text: `Imported ${legacyImported} old file${legacyImported === 1 ? "" : "s"} from Arena IDE into "Arena Archive".`,
+        });
+      }
+    },
+    [markConnectivityOk, saveDeletedTombstones],
   );
 
   // Unified pull/merge/push for initial hydration, manual Sync now (Ctrl/⌘+S), periodic poll, focus, and reconnect.
@@ -752,6 +928,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     }: { announce?: boolean; skipIfRecentMs?: number; initialHydration?: boolean } = {}): Promise<void> => {
       const token = arenaTokenRef.current;
       if (!token || !arenaUser) return;
+      if (pendingAccountSwitchRef.current) return;
       if (syncInFlightRef.current) return;
 
       const wsPolicy = idePolicyRef.current.features["ide.workspaces"];
@@ -840,15 +1017,58 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
 
         const cloud = data.workspace ?? null;
+        const keys = storageKeysRef.current;
+        const latest = latestWorkspaceRef.current;
+        const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
+
+        // Multi-account switch guard on initial hydration: never mix Account A's edits or tombstones into Account B,
+        // even when a sibling tab already updated localStorage `lastUserId` to Account B.
+        if (isInitial) {
+          const prevHydratedUserId = cloudHydratedForRef.current;
+          const prevUserId = prevHydratedUserId ?? readLastUserId(keys);
+          const prevSyncedFp =
+            prevHydratedUserId && prevHydratedUserId !== arenaUser.id ? lastSyncedFpRef.current : readLastSyncedFp(keys);
+          const switchDecision = detectAccountSwitch({
+            incomingUserId: arenaUser.id,
+            lastUserId: prevUserId,
+            localFp: latestFp,
+            lastSyncedFp: prevSyncedFp,
+            localIsBlank: isDefaultBlankWorkspace(
+              latest.files,
+              latest.folders,
+              latest.templates,
+              latest.trash,
+              deletedTombstonesRef.current,
+            ),
+          });
+          if (switchDecision === "clean_switch") {
+            adoptCloudWorkspaceCleanly(arenaUser, cloud, data.legacyImported);
+            if (announce && !(data.legacyImported && data.legacyImported > 0)) {
+              setNote({ text: `Switched workspace cleanly to ${arenaUser.handle ? `@${arenaUser.handle}` : arenaUser.name}.` });
+            }
+            return;
+          }
+          if (switchDecision === "conflict_prompt") {
+            pendingAccountSwitchRef.current = true;
+            setAccountSwitchBackupExported(false);
+            setPendingAccountSwitch({
+              incomingUser: arenaUser,
+              cloud,
+              token,
+              legacyImported: data.legacyImported,
+            });
+            setSyncStatus("idle");
+            return;
+          }
+        }
+
         cloudVersionRef.current = cloud?.version;
         cloudHydratedForRef.current = arenaUser.id;
 
-        const latest = latestWorkspaceRef.current;
-        const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
         const latestHasLocalEdits = !isInitial && lastSyncedFpRef.current !== "" && latestFp !== lastSyncedFpRef.current;
 
         // Clean pull (no local edits since last sync): adopt cloud directly so deletions on another device aren't resurrected.
-        if (!isInitial && lastSyncedFpRef.current !== "" && !latestHasLocalEdits && cloud) {
+        if (!isInitial && lastSyncedFpRef.current !== "" && !latestHasLocalEdits && deletedTombstonesRef.current.length === 0 && cloud) {
           const cloudTrash = cloud.trash ?? [];
           const cloudFp = workspaceFingerprint(cloud.files, cloud.folders, cloud.templates, cloudTrash);
           if (cloudFp !== latestFp) {
@@ -870,6 +1090,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             templates: cloud.templates,
             trash: cloudTrash,
           });
+          writeLastUserId(keys, arenaUser.id);
+          writeLastSyncedFp(keys, cloudFp);
           const doneAt = Date.now();
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);
@@ -885,7 +1107,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           return;
         }
 
-        const merged = mergeWorkspaces(latest, cloud);
+        const merged = mergeWorkspaces(latest, cloud, Date.now(), {
+          tombstones: deletedTombstonesRef.current,
+          applyLocalDeletions: true,
+          autoSpawnedStarterId: autoSpawnedStarterIdRef.current,
+        });
         const mergedFp = workspaceFingerprint(merged.files, merged.folders, merged.templates, merged.trash);
 
         if (mergedFp !== latestFp) {
@@ -930,6 +1156,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             templates: merged.templates,
             trash: merged.trash,
           });
+          writeLastUserId(keys, arenaUser.id);
+          writeLastSyncedFp(keys, mergedFp);
+          if (!cloudReadOnly && deletedTombstonesRef.current.length > 0) {
+            saveDeletedTombstones([]);
+          }
           const doneAt = Date.now();
           lastSyncAtRef.current = doneAt;
           setLastSyncedAt(doneAt);
@@ -957,7 +1188,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         syncInFlightRef.current = false;
       }
     },
-    [arenaUser, pushCloudWorkspace, markConnectivityLost, markConnectivityOk],
+    [adoptCloudWorkspaceCleanly, arenaUser, pushCloudWorkspace, markConnectivityLost, markConnectivityOk, saveDeletedTombstones],
   );
 
   // Pull & merge cloud workspace once per Arena sign-in. Anonymous visitors skip this completely.
@@ -1170,10 +1401,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           }
           if (tok && !isAuthed) {
             if (!isIcpcLabToken) {
+              const keys = storageKeysRef.current;
               try {
-                localStorage.removeItem(storageKeysRef.current.arenaToken);
+                localStorage.removeItem(keys.arenaToken);
               } catch {}
+              writeArenaAuthMeta(keys, null);
               arenaTokenRef.current = null;
+              arenaAuthMetaRef.current = null;
+              arenaUserIdRef.current = null;
               setArenaToken(null);
               setArenaUser(null);
               resetCloudState();
@@ -1188,7 +1423,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             return data;
           }
           if (!isIcpcLabToken) {
-            setArenaUser(data.user);
+            const nextUser = data.user;
+            setArenaUser((prev) =>
+              prev &&
+              nextUser &&
+              prev.id === nextUser.id &&
+              prev.handle === nextUser.handle &&
+              prev.name === nextUser.name
+                ? prev
+                : nextUser,
+            );
           }
           setGlobalContestOpen(Boolean(data.globalContestOpen));
           setActiveContest((prev) => {
@@ -1217,7 +1461,153 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     [enqueueContestEvent, flushContestEvents, markConnectivityOk, resetCloudState, updateIdePolicy],
   );
 
-  // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, check Contest Mode FIRST, then optional share link.
+  const probeArenaSession = useCallback(
+    async (
+      trigger: "mount" | "focus" | "interval",
+      opts?: { skipContestPoll?: boolean },
+    ): Promise<{ token: string | null; user: ArenaUser | null; changed: boolean }> => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        return { token: arenaTokenRef.current, user: null, changed: false };
+      }
+      if (sessionProbeInFlightRef.current) {
+        return { token: arenaTokenRef.current, user: null, changed: false };
+      }
+      const keys = storageKeysRef.current;
+      const curToken = arenaTokenRef.current;
+      const curMeta = arenaAuthMetaRef.current ?? readArenaAuthMeta(keys);
+      arenaAuthMetaRef.current = curMeta;
+      const now = Date.now();
+      const sharedLastProbe = Math.max(lastSessionProbeAtRef.current, readSharedLastProbeAt(keys));
+      const shouldProbe = shouldAutoProbeArenaSession({
+        hasToken: Boolean(curToken),
+        meta: curMeta,
+        paused: isAutoSignInPaused(keys),
+        hasStandaloneIcpc: Boolean(icpcTokenRef.current),
+        now,
+        lastProbeAt: sharedLastProbe,
+        trigger,
+      });
+      if (!shouldProbe) {
+        return { token: curToken, user: null, changed: false };
+      }
+
+      sessionProbeInFlightRef.current = true;
+      lastSessionProbeAtRef.current = now;
+      writeSharedLastProbeAt(keys, now);
+      try {
+        const probe = await requestArenaIdeSession(endpointsRef.current.arenaOrigin);
+        if (!probe.ok) {
+          return { token: arenaTokenRef.current, user: null, changed: false };
+        }
+        // Re-check live pause / ICPC / auth-method state after await to prevent async races.
+        if (isAutoSignInPaused(keys) || icpcTokenRef.current) {
+          return { token: arenaTokenRef.current, user: null, changed: false };
+        }
+        const liveToken = arenaTokenRef.current;
+        const liveMeta = arenaAuthMetaRef.current ?? readArenaAuthMeta(keys);
+        const liveUserId = arenaUserIdRef.current;
+
+        if (probe.authenticated) {
+          // Check multi-account conflict BEFORE writing the incoming user's token to localStorage
+          // or starting Contest Mode polling, so Account A's unsynced code can never leak into Account B.
+          const prevUserId = cloudHydratedForRef.current ?? readLastUserId(keys);
+          if (prevUserId && prevUserId !== probe.user.id) {
+            const latest = latestWorkspaceRef.current;
+            const latestFp = workspaceFingerprint(latest.files, latest.folders, latest.templates, latest.trash);
+            const prevSyncedFp =
+              cloudHydratedForRef.current && cloudHydratedForRef.current !== probe.user.id
+                ? lastSyncedFpRef.current
+                : readLastSyncedFp(keys);
+            const decision = detectAccountSwitch({
+              incomingUserId: probe.user.id,
+              lastUserId: prevUserId,
+              localFp: latestFp,
+              lastSyncedFp: prevSyncedFp,
+              localIsBlank: isDefaultBlankWorkspace(
+                latest.files,
+                latest.folders,
+                latest.templates,
+                latest.trash,
+                deletedTombstonesRef.current,
+              ),
+            });
+            if (decision === "conflict_prompt") {
+              pendingAccountSwitchRef.current = true;
+              setAccountSwitchBackupExported(false);
+              setPendingAccountSwitch({
+                incomingUser: probe.user,
+                cloud: null,
+                token: probe.token,
+                expiresAtMs: probe.expiresAtMs,
+                deferredCloudFetch: true,
+              });
+              return { token: liveToken, user: null, changed: false };
+            }
+          }
+
+          const identityChanged = !liveToken || liveUserId !== probe.user.id;
+          const needsTokenWrite =
+            identityChanged || shouldRefreshArenaToken(liveMeta, Boolean(liveToken), Date.now());
+          const nextToken = needsTokenWrite ? probe.token : liveToken!;
+          if (identityChanged) {
+            cloudHydratedForRef.current = null;
+          }
+          if (needsTokenWrite) {
+            try {
+              localStorage.setItem(keys.arenaToken, nextToken);
+            } catch {}
+            const nextMeta: ArenaAuthMeta = { method: "cookie", expiresAt: probe.expiresAtMs };
+            writeArenaAuthMeta(keys, nextMeta);
+            setAutoSignInPaused(keys, false);
+            arenaAuthMetaRef.current = nextMeta;
+            arenaTokenRef.current = nextToken;
+            setArenaToken(nextToken);
+          }
+          arenaUserIdRef.current = probe.user.id;
+          setArenaUser((prev) =>
+            prev &&
+            prev.id === probe.user.id &&
+            prev.handle === probe.user.handle &&
+            prev.name === probe.user.name
+              ? prev
+              : probe.user,
+          );
+          if (identityChanged && !opts?.skipContestPoll) {
+            void pollContestMode(nextToken);
+          }
+          return { token: nextToken, user: probe.user, changed: identityChanged };
+        }
+
+        // Arena reports no active session cookie:
+        // - If we signed in via cookie, reflect Arena logout automatically.
+        // - If we signed in via explicit redirect (`#arena-auth=`), keep the redirect token
+        //   (verified by `pollContestMode`) so strict cookie-blocking browsers stay signed in.
+        if (liveToken && liveMeta?.method === "cookie") {
+          applySignedOutState({ pauseAutoSignIn: false });
+          return { token: null, user: null, changed: true };
+        }
+        return { token: arenaTokenRef.current, user: null, changed: false };
+      } finally {
+        sessionProbeInFlightRef.current = false;
+      }
+    },
+    [applySignedOutState, pollContestMode],
+  );
+
+  // Allow Escape to dismiss the account-switch modal safely (Stay disconnected) even if focus leaves the dialog.
+  useEffect(() => {
+    if (!pendingAccountSwitch) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        applySignedOutState({ pauseAutoSignIn: true });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingAccountSwitch, applySignedOutState]);
+
+  // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, silent auto sign-in, check Contest Mode FIRST, then optional share link.
   useEffect(() => {
     const t = setTimeout(async () => {
       tabIdRef.current = `tab-${randomId()}`;
@@ -1253,11 +1643,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       let tabs = saved?.openTabs ?? [list[0].id];
       let active = saved?.active ?? tabs[0] ?? null;
 
+      try {
+        deletedTombstonesRef.current = parseStoredTombstones(localStorage.getItem(keys.deletedTombstones));
+      } catch {
+        deletedTombstonesRef.current = [];
+      }
+
       let token: string | null = null;
       let joinCode: string | null = null;
       try {
         token = localStorage.getItem(keys.arenaToken);
       } catch {}
+      let authMeta = readArenaAuthMeta(keys);
       const cleanSearch = stripArenaSearchParam(initialSearch);
       const authHash = parseArenaAuthHash(initialHash);
       const hashOnlyArenaParam = !authHash && parseArenaTargetParam("", initialHash) !== null;
@@ -1270,9 +1667,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (authHash) {
         token = authHash.token;
         joinCode = authHash.joinCode ?? null;
+        authMeta = { method: "redirect", expiresAt: Date.now() + ARENA_REDIRECT_TOKEN_TTL_MS };
         try {
           localStorage.setItem(keys.arenaToken, token);
         } catch {}
+        writeArenaAuthMeta(keys, authMeta);
+        setAutoSignInPaused(keys, false);
       }
       if (authHash || icpcHash || hashOnlyArenaParam) {
         history.replaceState(null, "", window.location.pathname + cleanSearch);
@@ -1289,6 +1689,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setArenaToken(token);
       setIcpcSession(icpcCreds);
       arenaTokenRef.current = token;
+      arenaAuthMetaRef.current = authMeta;
       icpcTokenRef.current = icpcCreds?.token ?? null;
       setReturnOrigin(window.location.origin);
       if (joinCode) pendingJoinCodeRef.current = joinCode;
@@ -1321,8 +1722,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } catch {}
       setReady(true);
 
-      // Refresh public IDE policy snapshot in background (ETag 304) alongside Contest Mode check.
+      // Refresh public IDE policy snapshot in background (ETag 304) alongside silent session check.
       void refreshPublicIdePolicy();
+
+      // Silently bootstrap/refresh Arena session via same-site cookie before Contest Mode check
+      // (skipped on explicit #arena-auth= launch, Disconnect pause, or standalone ICPC lab-PC session).
+      if (!authHash) {
+        if (token && !shouldRefreshArenaToken(authMeta, true)) {
+          // Existing token is fresh: verify/refresh cookie session in background without adding mount RTT.
+          void probeArenaSession("mount");
+        } else {
+          const probed = await probeArenaSession("mount", { skipContestPoll: true });
+          token = probed.token;
+        }
+      }
 
       // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
       const poll = await pollContestMode(token || icpcCreds?.token, joinCode);
@@ -1358,7 +1771,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Poll Arena every 30s when visible for active Contest Mode sessions & IDE policy updates; flush queued telemetry every 15s.
+  // Poll Arena every 30s when visible for active Contest Mode sessions & IDE policy updates; flush queued telemetry every 15s;
+  // silently refresh cookie-backed tokens before expiry, detect Arena logout on tab focus, and sync auth across IDE tabs.
   useEffect(() => {
     if (!ready) return;
     const pollId = setInterval(() => {
@@ -1368,6 +1782,50 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         });
       }
     }, 30_000);
+    const sessionRefreshId = setInterval(() => {
+      if (!document.hidden) {
+        void probeArenaSession("interval");
+      }
+    }, 5 * 60_000);
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void probeArenaSession("focus");
+      }
+    };
+    const onStorageSync = (e: StorageEvent) => {
+      const keys = storageKeysRef.current;
+      const kind = classifyAuthStorageEvent(e.key, keys);
+      if (!kind) return;
+      if (kind === "meta") {
+        arenaAuthMetaRef.current = readArenaAuthMeta(keys);
+        return;
+      }
+      if (kind === "paused") {
+        if (isAutoSignInPaused(keys) && arenaTokenRef.current) {
+          applySignedOutState({ pauseAutoSignIn: false });
+        }
+        return;
+      }
+      // Token added, refreshed, or removed in another tab.
+      let nextToken: string | null = null;
+      try {
+        nextToken = localStorage.getItem(keys.arenaToken);
+      } catch {}
+      arenaAuthMetaRef.current = readArenaAuthMeta(keys);
+      if (!nextToken) {
+        if (arenaTokenRef.current) applySignedOutState({ pauseAutoSignIn: false });
+      } else if (nextToken !== arenaTokenRef.current) {
+        // Never attach a personal Arena account via cross-tab storage while a standalone ICPC lab session is active.
+        if (icpcTokenRef.current && !arenaTokenRef.current) return;
+        // Disarm autosave immediately so Account A's unsynced workspace can never push under Account B's token
+        // while pollContestMode resolves who owns `nextToken`.
+        cloudHydratedForRef.current = null;
+        arenaUserIdRef.current = null;
+        arenaTokenRef.current = nextToken;
+        setArenaToken(nextToken);
+        void pollContestMode(nextToken);
+      }
+    };
     const flushId = setInterval(() => void flushContestEvents(), 15_000);
     const onPageHide = () => void flushContestEvents(true);
     const onAuthHashChange = () => {
@@ -1391,9 +1849,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         icpcTokenRef.current = icpcHash.token;
       }
       if (authHash) {
+        const keys = storageKeysRef.current;
+        const nextMeta: ArenaAuthMeta = { method: "redirect", expiresAt: Date.now() + ARENA_REDIRECT_TOKEN_TTL_MS };
         try {
-          localStorage.setItem(storageKeysRef.current.arenaToken, authHash.token);
+          localStorage.setItem(keys.arenaToken, authHash.token);
         } catch {}
+        writeArenaAuthMeta(keys, nextMeta);
+        setAutoSignInPaused(keys, false);
+        arenaAuthMetaRef.current = nextMeta;
         setArenaToken(authHash.token);
         arenaTokenRef.current = authHash.token;
         if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
@@ -1405,13 +1868,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("hashchange", onAuthHashChange);
+    window.addEventListener("focus", onVisibilityOrFocus);
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("storage", onStorageSync);
     return () => {
       clearInterval(pollId);
+      clearInterval(sessionRefreshId);
       clearInterval(flushId);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("hashchange", onAuthHashChange);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("storage", onStorageSync);
     };
-  }, [ready, pollContestMode, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy]);
+  }, [ready, applySignedOutState, pollContestMode, probeArenaSession, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy]);
 
   // Anti-cheat listeners while Contest Mode is active: tab switches, window blur/focus, DevTools shortcuts.
   useEffect(() => {
@@ -1894,6 +2364,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const update = useCallback(
     (patch: Partial<IdeFile>) => {
       if (!activeId) return;
+      if (autoSpawnedStarterIdRef.current === activeId) {
+        autoSpawnedStarterIdRef.current = null;
+      }
       const now = Date.now();
       setFiles((fs) =>
         fs.map((f) => {
@@ -2046,6 +2519,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const rest = files.filter((f) => !removedIds.has(f.id));
     const fallbackLang = folderFiles[0]?.language ?? file?.language ?? "cpp";
     const next = rest.length ? rest : [blank(fallbackLang, "main", starterFor(fallbackLang))];
+    if (rest.length === 0) autoSpawnedStarterIdRef.current = next[0].id;
     setFiles(next);
     setFolders((prev) => prev.filter((p) => p !== clean && !p.startsWith(`${clean}/`)));
     setOpenTabs((tabs) => {
@@ -2092,9 +2566,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const saveAsTemplate = (name: string, setAsDefault: boolean) => {
     if (ideRestrictions.disableTemplates) return;
     if (!file) return;
-    const tpl: IdeTemplate = { id: newId(), name: name.trim().slice(0, 40) || "Template", language: file.language, code: file.code, isDefault: setAsDefault };
+    const now = Date.now();
+    const tpl: IdeTemplate = {
+      id: newId(),
+      name: name.trim().slice(0, 40) || "Template",
+      language: file.language,
+      code: file.code,
+      isDefault: setAsDefault,
+      updatedAt: now,
+    };
     setTemplates((prev) => {
-      const base = setAsDefault ? prev.map((t) => (t.language === file.language ? { ...t, isDefault: false } : t)) : prev;
+      const base = setAsDefault ? prev.map((t) => (t.language === file.language ? { ...t, isDefault: false, updatedAt: now } : t)) : prev;
       return [tpl, ...base].slice(0, 40);
     });
     setNote({ text: `Saved template "${tpl.name}" (${LANGUAGES[file.language].label}).` });
@@ -2110,17 +2592,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     if (ideRestrictions.disableTemplates) return;
     const targetLang = lang ?? file?.language ?? "cpp";
     let prevDefaultId: string | null = null;
+    const now = Date.now();
     setTemplates((prev) => {
       prevDefaultId = prev.find((t) => t.language === targetLang && t.isDefault)?.id ?? null;
-      return prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false } : t));
+      return prev.map((t) => (t.language === targetLang ? { ...t, isDefault: false, updatedAt: now } : t));
     });
     setNote({
       text: `Restored built-in ${LANGUAGES[targetLang].label} default starter.`,
       onUndo: () => {
         if (!prevDefaultId) return;
         const restoreId = prevDefaultId;
+        const undoNow = Date.now();
         setTemplates((prev) =>
-          prev.map((t) => (t.language === targetLang ? { ...t, isDefault: t.id === restoreId } : t)),
+          prev.map((t) => (t.language === targetLang ? { ...t, isDefault: t.id === restoreId, updatedAt: undoNow } : t)),
         );
         setNote({ text: `Restored previous ${LANGUAGES[targetLang].label} default template.` });
       },
@@ -2157,11 +2641,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const setDefaultTemplate = (id: string) => {
+    const now = Date.now();
     setTemplates((prev) => {
       const target = prev.find((t) => t.id === id);
       if (!target) return prev;
       const nextVal = !target.isDefault;
-      return prev.map((t) => (t.language === target.language ? { ...t, isDefault: t.id === id ? nextVal : false } : t));
+      return prev.map((t) =>
+        t.language === target.language ? { ...t, isDefault: t.id === id ? nextVal : false, updatedAt: now } : t,
+      );
     });
   };
 
@@ -2212,6 +2699,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     setTrash((t) => [trashed, ...t.filter((x) => x.id !== trashed.id)].slice(0, MAX_TRASH));
     const rest = files.filter((f) => f.id !== target.id);
     const next = rest.length ? rest : [blank(target.language, "main", starterFor(target.language))];
+    if (rest.length === 0) autoSpawnedStarterIdRef.current = next[0].id;
     setFiles(next);
     setOpenTabs((tabs) => {
       const filtered = tabs.filter((id) => id !== target.id);
@@ -2229,13 +2717,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const restoreFromTrash = (id: string) => {
     const item = trash.find((t) => t.id === id);
     if (!item) return;
+    const now = Date.now();
 
     if (item.kind === "file") {
       if (files.length >= MAX_FILES) return setNote({ text: `That's ${MAX_FILES} files: delete one first.` });
       const { deletedAt: _d, kind: _k, ...restoredBase } = item;
       void _d;
       void _k;
-      const restored: IdeFile = files.some((f) => f.id === restoredBase.id) ? { ...restoredBase, id: newId() } : restoredBase;
+      const restored: IdeFile = files.some((f) => f.id === restoredBase.id)
+        ? { ...restoredBase, id: newId(), updatedAt: now }
+        : { ...restoredBase, updatedAt: now };
+      saveDeletedTombstones(clearMatchingTombstones(deletedTombstonesRef.current, item));
       setTrash((t) => t.filter((x) => x.id !== id));
       if (restored.folder) {
         const folderPath = normalizeFolder(restored.folder);
@@ -2256,7 +2748,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         ...restoredTpl,
         id: templates.some((t) => t.id === restoredTpl.id) ? newId() : restoredTpl.id,
         isDefault: restoredTpl.isDefault && !hasDefaultForLang,
+        updatedAt: now,
       };
+      saveDeletedTombstones(clearMatchingTombstones(deletedTombstonesRef.current, item));
       setTrash((t) => t.filter((x) => x.id !== id));
       setTemplates((prev) => [nextTpl, ...prev].slice(0, 40));
       setNote({ text: `Restored template "${nextTpl.name}".` });
@@ -2271,9 +2765,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const restoredFiles: IdeFile[] = item.files.map((f) => {
         const fid = existingIds.has(f.id) ? newId() : f.id;
         existingIds.add(fid);
-        return { ...f, id: fid, folder: normalizeFolder(f.folder) ?? item.path };
+        return { ...f, id: fid, folder: normalizeFolder(f.folder) ?? item.path, updatedAt: now };
       });
       const restoredFolders = [item.path, ...(item.subfolders ?? [])];
+      saveDeletedTombstones(clearMatchingTombstones(deletedTombstonesRef.current, item));
       setTrash((t) => t.filter((x) => x.id !== id));
       setFolders((prev) => Array.from(new Set([...prev, ...restoredFolders])));
       if (restoredFiles.length > 0) {
@@ -2295,8 +2790,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const importedFiles: IdeFile[] = item.files.map((f) => {
         const fid = existingIds.has(f.id) ? newId() : f.id;
         existingIds.add(fid);
-        return { ...f, id: fid, folder: targetFolder };
+        return { ...f, id: fid, folder: targetFolder, updatedAt: now };
       });
+      saveDeletedTombstones(clearMatchingTombstones(deletedTombstonesRef.current, item));
       setTrash((t) => t.filter((x) => x.id !== id));
       setFolders((prev) => (prev.includes(targetFolder) ? prev : [...prev, targetFolder]));
       if (importedFiles.length > 0) {
@@ -2366,6 +2862,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       message: `Permanently delete "${label}" from Trash? This cannot be undone.`,
       confirmLabel: "Delete forever",
       onConfirm: () => {
+        const tomb = tombstoneFromTrashItem(target, Date.now());
+        saveDeletedTombstones([tomb, ...deletedTombstonesRef.current]);
         setTrash((t) => t.filter((x) => x.id !== id));
         setPendingConfirm(null);
         setNote({ text: `Permanently deleted "${label}".` });
@@ -2375,15 +2873,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const emptyTrash = () => {
     if (trash.length === 0) return;
-    const count = trash.length;
+    const snapshotTrash = [...trash];
+    const count = snapshotTrash.length;
     setPendingConfirm({
       title: "EMPTY TRASH?",
-      message: `Permanently delete all ${count} file${count === 1 ? "" : "s"} in Trash? This cannot be undone.`,
+      message: `Permanently delete all ${count} item${count === 1 ? "" : "s"} in Trash? This cannot be undone.`,
       confirmLabel: "Empty trash",
       onConfirm: () => {
+        const now = Date.now();
+        const newTombs = snapshotTrash.map((item) => tombstoneFromTrashItem(item, now));
+        saveDeletedTombstones([...newTombs, ...deletedTombstonesRef.current]);
         setTrash([]);
         setPendingConfirm(null);
-        setNote({ text: `Emptied Trash (${count} file${count === 1 ? "" : "s"} permanently deleted).` });
+        setNote({ text: `Emptied Trash (${count} item${count === 1 ? "" : "s"} permanently deleted).` });
       },
     });
   };
@@ -2830,6 +3332,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const merged = mergeWorkspaces(
       { files: parsed.data.files, folders: parsed.data.folders, templates: parsed.data.templates, trash: parsed.data.trash },
       { files, folders, templates, trash, version: cloudVersionRef.current ?? 0 },
+      Date.now(),
+      { applyLocalDeletions: false },
     );
     const cappedFiles = merged.files.slice(0, MAX_FILES);
     setFiles(cappedFiles);
@@ -3196,28 +3700,12 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const confirmDisconnectArena = () => {
     setPendingConfirm({
       title: "DISCONNECT ARENA ACCOUNT?",
-      message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, but cloud sync will pause until you sign in again.",
+      message: "Disconnect your PXL Arena account from this browser? Your local files stay intact, while cloud sync and automatic sign-in will pause until you sign in again.",
       confirmLabel: "Disconnect",
       onConfirm: () => {
-        pollSeqRef.current += 1;
-        try {
-          localStorage.removeItem(storageKeysRef.current.arenaToken);
-        } catch {}
-        arenaTokenRef.current = null;
-        activeContestRef.current = null;
-        joinedSessionRef.current = null;
-        pendingJoinCodeRef.current = null;
-        resetCloudState();
-        setArenaToken(null);
-        setArenaUser(null);
-        setActiveContest(null);
+        applySignedOutState({ pauseAutoSignIn: true });
         setPendingConfirm(null);
-        const cachedPub = readCachedIdePolicy(endpointsRef.current.target);
-        updateIdePolicy(
-          cachedPub
-            ? evaluateIdePublicSnapshot(cachedPub.snapshot, { version: cachedPub.version, source: "cached" })
-            : DEFAULT_IDE_POLICY_STATE,
-        );
+        setNote({ text: "Disconnected from PXL Arena. Your local files stay saved in this browser." });
       },
     });
   };
@@ -3302,6 +3790,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   void pollContestMode(arenaToken, code);
                 }}
                 onDisconnectArena={confirmDisconnectArena}
+                onBeforeSignIn={() => setAutoSignInPaused(storageKeysRef.current, false)}
               />
             </div>
 
@@ -3587,6 +4076,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       void pollContestMode(arenaToken, code);
                     }}
                     onDisconnectArena={confirmDisconnectArena}
+                    onBeforeSignIn={() => setAutoSignInPaused(storageKeysRef.current, false)}
                   />
                   {file && (
                     <IdeTimer
@@ -4084,6 +4574,99 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         </div>
       )}
 
+      {pendingAccountSwitch && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pxl-account-switch-title"
+          className="fixed inset-0 z-[65] grid place-items-center bg-navy/70 p-4"
+        >
+          <div className="w-full max-w-md border-[3px] border-line bg-panel p-5 text-ink shadow-[6px_6px_0_0_var(--color-shadow)]">
+            <h2 id="pxl-account-switch-title" className="font-pixel text-[10px] tracking-widest text-title">
+              SWITCH ARENA ACCOUNT?
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed">
+              This browser has unsynced local edits from another Arena account. Switching to{" "}
+              <strong>
+                {pendingAccountSwitch.incomingUser.handle
+                  ? `@${pendingAccountSwitch.incomingUser.handle}`
+                  : pendingAccountSwitch.incomingUser.name}
+              </strong>{" "}
+              will replace these unsynced local edits with their cloud workspace. Export a backup first if you want to keep them.
+            </p>
+            {accountSwitchBackupExported && (
+              <p role="status" className="mt-2 font-mono text-xs font-semibold text-phosphor">
+                Backup exported ✓
+              </p>
+            )}
+            <div className="mt-4 flex flex-col-reverse gap-2 font-mono text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  exportWorkspace();
+                  if (!ideRestrictions.disableDownload) setAccountSwitchBackupExported(true);
+                }}
+                className="border-2 border-line bg-surface px-3 py-1.5 text-ink hover:bg-subtle focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                Export backup (.json)
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => applySignedOutState({ pauseAutoSignIn: true })}
+                className="border-2 border-line bg-surface px-3 py-1.5 text-ink hover:bg-subtle focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                Stay disconnected
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = pendingAccountSwitch;
+                  pendingAccountSwitchRef.current = false;
+                  setPendingAccountSwitch(null);
+                  setAccountSwitchBackupExported(false);
+                  if (target.deferredCloudFetch) {
+                    const keys = storageKeysRef.current;
+                    try {
+                      localStorage.setItem(keys.arenaToken, target.token);
+                    } catch {}
+                    const nextMeta: ArenaAuthMeta = {
+                      method: "cookie",
+                      ...(target.expiresAtMs ? { expiresAt: target.expiresAtMs } : {}),
+                    };
+                    writeArenaAuthMeta(keys, nextMeta);
+                    setAutoSignInPaused(keys, false);
+                    arenaAuthMetaRef.current = nextMeta;
+                    arenaTokenRef.current = target.token;
+                    arenaUserIdRef.current = target.incomingUser.id;
+                    // Clear Account A's local state before pulling Account B's cloud workspace.
+                    adoptCloudWorkspaceCleanly(target.incomingUser, null);
+                    cloudHydratedForRef.current = null;
+                    setArenaToken(target.token);
+                    setArenaUser(target.incomingUser);
+                    void pollContestMode(target.token);
+                    setNote({
+                      text: `Switched workspace cleanly to ${target.incomingUser.handle ? `@${target.incomingUser.handle}` : target.incomingUser.name}.`,
+                    });
+                    return;
+                  }
+                  adoptCloudWorkspaceCleanly(target.incomingUser, target.cloud, target.legacyImported);
+                  setNote({
+                    text: `Switched workspace cleanly to ${target.incomingUser.handle ? `@${target.incomingUser.handle}` : target.incomingUser.name}.`,
+                  });
+                }}
+                className="max-w-full truncate border-2 border-line bg-signal px-3 py-1.5 font-semibold text-white hover:brightness-110 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                Switch to{" "}
+                {pendingAccountSwitch.incomingUser.handle
+                  ? `@${pendingAccountSwitch.incomingUser.handle}`
+                  : pendingAccountSwitch.incomingUser.name}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {globalContestOpen && !arenaUser && (
         <div
           role="dialog"
@@ -4105,6 +4688,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               <a
                 href={arenaLaunchUrl(arenaOrigin, returnOrigin)}
+                onClick={() => setAutoSignInPaused(storageKeysRef.current, false)}
                 className="inline-flex items-center gap-2 border-2 border-line bg-acm px-4 py-2 font-mono text-xs font-bold text-white shadow-[3px_3px_0_0_var(--color-shadow)] hover:brightness-110"
               >
                 <span>Sign in with Arena to continue</span>
