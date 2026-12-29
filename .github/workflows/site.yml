@@ -11,6 +11,7 @@ on:
     paths:
       - "apps/site/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-auth/**"
       - "packages/pxl-analytics/**"
       - ".dockerignore"
       - ".github/workflows/site.yml"
@@ -20,6 +21,7 @@ on:
     paths:
       - "apps/site/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-auth/**"
       - "packages/pxl-analytics/**"
       - ".dockerignore"
       - ".github/workflows/site.yml"

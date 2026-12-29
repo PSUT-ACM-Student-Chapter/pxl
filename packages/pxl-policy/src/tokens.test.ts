@@ -1,101 +1,16 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import {
   derivePolicyPullAuthToken,
   derivePolicyPushAuthToken,
-  isValidSsoState,
-  mintAnalyticsSsoToken,
-  mintJudgeSsoToken,
   mintPolicySnapshotToken,
-  mintReviewsSsoToken,
-  mintStateBoundSsoToken,
-  resolveAllowedSsoOrigin,
   snapshotContentEtag,
-  verifyAnalyticsSsoToken,
-  verifyJudgeSsoToken,
   verifyPolicySnapshotToken,
-  verifyReviewsSsoToken,
-  verifyStateBoundSsoToken,
 } from "./tokens";
 
 const SECRET = "test-pxl-policy-secret-at-least-32-chars";
 const OTHER_SECRET = "another-secret-with-enough-length-32";
-
-test("Reviews, Judge, and Analytics SSO tokens round-trip with strict audience & secret isolation", () => {
-  const now = Date.parse("2026-12-24T12:00:00.000Z");
-
-  const reviewsToken = mintReviewsSsoToken(
-    {
-      portal: "admin",
-      sub: "u-1",
-      email: "Admin@std.psut.edu.jo",
-      name: "Alice",
-      handle: "alice",
-      roles: ["admin", "committee", "admin"],
-      isSuper: true,
-    },
-    { secret: SECRET, nowMs: now },
-  );
-  assert.ok(reviewsToken);
-
-  const verifiedReviews = verifyReviewsSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 30_000 });
-  assert.ok(verifiedReviews);
-  assert.equal(verifiedReviews.email, "admin@std.psut.edu.jo");
-  assert.deepEqual(verifiedReviews.roles, ["admin", "committee"]);
-  assert.equal(verifiedReviews.isSuper, true);
-
-  // Expiry, wrong secret, tampering, cross-audience
-  assert.equal(verifyReviewsSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 61_000 }), null);
-  assert.equal(verifyReviewsSsoToken(reviewsToken, { secret: OTHER_SECRET, nowMs: now + 1000 }), null);
-  assert.equal(verifyJudgeSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 1000 }), null);
-  assert.equal(verifyAnalyticsSsoToken(reviewsToken, { secret: SECRET, nowMs: now + 1000 }), null);
-  assert.equal(verifyPolicySnapshotToken(reviewsToken, { secret: SECRET, expectedAud: "reviews" }), null);
-
-  // Judge token enforces CSRF state
-  const state = "csrf-state-token-123456";
-  assert.equal(
-    mintJudgeSsoToken(
-      { sub: "u-2", email: "judge@std.psut.edu.jo", name: "Bob", handle: null, roles: ["icpc-judge"], isSuper: false, state: "short" },
-      { secret: SECRET, nowMs: now },
-    ),
-    null,
-  );
-  const judgeToken = mintJudgeSsoToken(
-    { sub: "u-2", email: "Judge@std.psut.edu.jo", name: "Bob", handle: null, roles: ["icpc-judge"], isSuper: false, state },
-    { secret: SECRET, nowMs: now },
-  );
-  assert.ok(judgeToken);
-  const verifiedJudge = verifyJudgeSsoToken(judgeToken, { secret: SECRET, nowMs: now + 10_000 });
-  assert.ok(verifiedJudge);
-  assert.equal(verifiedJudge.aud, "judge");
-  assert.equal(verifiedJudge.state, state);
-  assert.equal(verifyReviewsSsoToken(judgeToken, { secret: SECRET, nowMs: now + 10_000 }), null);
-  assert.equal(verifyAnalyticsSsoToken(judgeToken, { secret: SECRET, nowMs: now + 10_000 }), null);
-
-  // Analytics token enforces CSRF state and strict aud: "analytics" isolation
-  assert.equal(
-    mintAnalyticsSsoToken(
-      { sub: "u-3", email: "staff@std.psut.edu.jo", name: "Carol", handle: "carol", roles: ["committee"], isSuper: false, state: "tiny" },
-      { secret: SECRET, nowMs: now },
-    ),
-    null,
-  );
-  const analyticsToken = mintAnalyticsSsoToken(
-    { sub: "u-3", email: "Staff@std.psut.edu.jo", name: "Carol", handle: "carol", roles: ["committee", "committee"], isSuper: false, state },
-    { secret: SECRET, nowMs: now },
-  );
-  assert.ok(analyticsToken);
-  const verifiedAnalytics = verifyAnalyticsSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 10_000 });
-  assert.ok(verifiedAnalytics);
-  assert.equal(verifiedAnalytics.aud, "analytics");
-  assert.equal(verifiedAnalytics.email, "staff@std.psut.edu.jo");
-  assert.deepEqual(verifiedAnalytics.roles, ["committee"]);
-  assert.equal(verifiedAnalytics.state, state);
-  assert.equal(verifyAnalyticsSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 61_000 }), null);
-  assert.equal(verifyAnalyticsSsoToken(analyticsToken, { secret: OTHER_SECRET, nowMs: now + 10_000 }), null);
-  assert.equal(verifyJudgeSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 10_000 }), null);
-  assert.equal(verifyReviewsSsoToken(analyticsToken, { secret: SECRET, nowMs: now + 10_000 }), null);
-});
 
 test("PolicySnapshot tokens enforce signature, audience, anti-rollback version, maxAge, and deterministic ETag", () => {
   const issuedAt = Date.parse("2026-12-24T12:00:00.000Z");
@@ -203,8 +118,11 @@ test("PolicySnapshot tokens enforce signature, audience, anti-rollback version, 
     mintPolicySnapshotToken({ aud: "reviews", version: 1, snapshot: { roles: [], features: {} } }, { secret: "too-short" }),
     null,
   );
-  // Cross-protocol rejection: snapshot token cannot verify as SSO token
-  assert.equal(verifyReviewsSsoToken(signed.token, { secret: SECRET, nowMs: issuedAt }), null);
+  // Cross-domain rejection: token signed under pxl-sso:v1 cannot verify as policy snapshot
+  const fakeSsoEncoded = Buffer.from(JSON.stringify({ v: 1, aud: "reviews", version: 1, issuedAt, snapshot: { roles: [], features: {} } }), "utf8").toString("base64url");
+  const fakeSsoSig = createHmac("sha256", SECRET).update(`pxl-sso:v1:${fakeSsoEncoded}`).digest("base64url");
+  assert.equal(verifyPolicySnapshotToken(`${fakeSsoEncoded}.${fakeSsoSig}`, { secret: SECRET, expectedAud: "reviews" }), null);
+
   // Future-dated issuedAt beyond clock skew is rejected when maxAgeMs is set
   assert.equal(
     verifyPolicySnapshotToken(signed.token, {
@@ -225,11 +143,10 @@ test("PolicySnapshot tokens enforce signature, audience, anti-rollback version, 
   );
 });
 
-test("tokens reject oversized/malformed strings, strip prototype keys, and fail closed on invalid feature modes", () => {
-  // Oversized & malformed SSO tokens rejected immediately
-  assert.equal(verifyReviewsSsoToken("a".repeat(9_000) + "." + "b".repeat(43), { secret: SECRET }), null);
-  assert.equal(verifyReviewsSsoToken("a.b.c", { secret: SECRET }), null);
-  assert.equal(verifyReviewsSsoToken("onlyonepart", { secret: SECRET }), null);
+test("PolicySnapshot tokens reject oversized/malformed strings, strip prototype keys, and fail closed on invalid feature modes", () => {
+  // Malformed tokens rejected immediately
+  assert.equal(verifyPolicySnapshotToken("a.b.c", { secret: SECRET, expectedAud: "reviews" }), null);
+  assert.equal(verifyPolicySnapshotToken("onlyonepart", { secret: SECRET, expectedAud: "reviews" }), null);
 
   // Build a signed snapshot containing __proto__ keys and an invalid feature mode
   const rawFeatures = JSON.parse(
@@ -320,95 +237,4 @@ test("tokens reject oversized/malformed strings, strip prototype keys, and fail 
   assert.equal(verifyPolicySnapshotToken(badPrincipal.token, { secret: SECRET, expectedAud: "reviews" }), null);
 });
 
-test("mintStateBoundSsoToken, isValidSsoState, and resolveAllowedSsoOrigin enforce canonical allowlists", () => {
-  const now = Date.parse("2026-12-28T12:00:00.000Z");
-  const state = "valid-csrf-state-123456";
-  assert.equal(isValidSsoState(state), true);
-  assert.equal(isValidSsoState("short"), false);
-  assert.equal(isValidSsoState("invalid chars!@#123456"), false);
-
-  const tok = mintStateBoundSsoToken(
-    "analytics",
-    { sub: "u-9", email: "Staff@psut.edu.jo", name: "Dana", handle: null, roles: ["committee"], isSuper: false, state },
-    { secret: SECRET, nowMs: now },
-  );
-  assert.ok(tok);
-  const verified = verifyStateBoundSsoToken("analytics", tok, { secret: SECRET, nowMs: now + 5_000 });
-  assert.ok(verified);
-  assert.equal(verified.aud, "analytics");
-  assert.equal(verifyStateBoundSsoToken("judge", tok, { secret: SECRET, nowMs: now + 5_000 }), null);
-
-  // Canonical allowlist matching
-  assert.equal(
-    resolveAllowedSsoOrigin(null, { defaultOrigin: "https://reviews.psutacm.com", nodeEnv: "production" }),
-    "https://reviews.psutacm.com",
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("https://reviews.psutacm.com/admin?foo=1", {
-      defaultOrigin: "https://reviews.psutacm.com",
-      nodeEnv: "production",
-    }),
-    "https://reviews.psutacm.com",
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("https://user:pass@reviews.psutacm.com/admin", {
-      defaultOrigin: "https://reviews.psutacm.com",
-      nodeEnv: "production",
-    }),
-    null,
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("https://evil.example.com", {
-      defaultOrigin: "https://reviews.psutacm.com",
-      nodeEnv: "production",
-    }),
-    null,
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("https://judge2.psutacm.com:443/judge", {
-      defaultOrigin: "https://judge.psutacm.com",
-      extraHosts: "judge2.psutacm.com:443, bad host",
-      nodeEnv: "production",
-    }),
-    "https://judge2.psutacm.com",
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("http://localhost:3004/login", {
-      defaultOrigin: "https://analytics.psutacm.com",
-      nodeEnv: "development",
-    }),
-    "http://localhost:3004",
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("http://localhost:3004/login", {
-      defaultOrigin: "https://analytics.psutacm.com",
-      nodeEnv: "production",
-    }),
-    null,
-  );
-  // Reject plaintext http envUrl in production, credentialed envUrl, and port 0 in dev
-  assert.equal(
-    resolveAllowedSsoOrigin(null, {
-      defaultOrigin: "https://reviews.psutacm.com",
-      envUrl: "http://reviews.psutacm.com",
-      nodeEnv: "production",
-    }),
-    "https://reviews.psutacm.com",
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin(null, {
-      defaultOrigin: "https://reviews.psutacm.com",
-      envUrl: "https://user:pass@custom.psutacm.com",
-      nodeEnv: "production",
-    }),
-    "https://reviews.psutacm.com",
-  );
-  assert.equal(
-    resolveAllowedSsoOrigin("http://localhost:0/login", {
-      defaultOrigin: "https://analytics.psutacm.com",
-      nodeEnv: "development",
-    }),
-    null,
-  );
-});
 

@@ -12,6 +12,7 @@ on:
     paths:
       - "apps/arena/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-auth/**"
       - "packages/pxl-policy/**"
       - "packages/pxl-ide-protocol/**"
       - "packages/pxl-rating/**"
@@ -26,6 +27,7 @@ on:
     paths:
       - "apps/arena/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-auth/**"
       - "packages/pxl-policy/**"
       - "packages/pxl-ide-protocol/**"
       - "packages/pxl-rating/**"

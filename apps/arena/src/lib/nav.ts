@@ -38,13 +38,24 @@ export type Viewer = {
   hiit?: { name: string; dayNumber: number; title: string | null; startsOn: string; dot: boolean } | null;
   /** Non-null only when an admin has set an annual PXL Rewind edition to LIVE. */
   wrappedYear?: number | null;
+  /** True when the signed-in account is an ephemeral test account (excluded from Staff Portals). */
+  isTestUser?: boolean;
+  /** True for super-admins or staff holding synced `reviews.*` capabilities. */
+  reviewsAdminAccess?: boolean;
+  /** True for track trainers or head of training. */
+  reviewsTrainerAccess?: boolean;
   reviewsUrl: string;
   ideUrl: string;
+  judgeUrl?: string;
+  siteUrl?: string;
 };
 
+/** Optional collapsible sub-drawer inside a nav group (e.g. Staff Portals at the bottom of `manage`). */
+export type NavDrawer = { label: string; items: NavItem[] };
+
 /** A top-bar section; `match`: the paths that mark it current (also the phone tab's), besides its items. */
-export type NavGroup = { label: string; icon: string; items: NavItem[]; match: string[] };
-export type SearchEntry = { href: string; label: string; hint: string };
+export type NavGroup = { label: string; icon: string; items: NavItem[]; match: string[]; drawer?: NavDrawer };
+export type SearchEntry = { href: string; label: string; hint: string; external?: boolean };
 
 const enc = encodeURIComponent;
 const featOn = (v: Viewer, key: ArenaFeatureKey) => v.features?.[key] !== false;
@@ -205,12 +216,49 @@ export function staffGroup(v: Viewer): NavGroup | null {
         ]
       : []),
   ];
-  if (items.length === 0) return null;
+
+  // Role-gated cross-platform Staff Portals drawer at the bottom of `⚙ manage`.
+  // Hidden from regular students and omitted for ephemeral test accounts.
+  const portalItems: NavItem[] = [];
+  if (!v.isTestUser) {
+    const reviewsBase = v.reviewsUrl.replace(/\/+$/, "");
+    const judgeBase = (v.judgeUrl || "https://judge.psutacm.com").replace(/\/+$/, "");
+    if (v.reviewsAdminAccess) {
+      portalItems.push({
+        href: `${reviewsBase}/admin`,
+        label: "Reviews Admin ↗",
+        hint: "committee lecture reviews & moderation",
+        icon: "📋",
+        external: true,
+      });
+    }
+    if (v.reviewsTrainerAccess) {
+      portalItems.push({
+        href: `${reviewsBase}/trainer`,
+        label: "Reviews Trainer ↗",
+        hint: "your lecture feedback & QR codes",
+        icon: "🎓",
+        external: true,
+      });
+    }
+    if (v.judgeAccess || v.icpcStaff) {
+      portalItems.push({
+        href: `${judgeBase}/login?next=%2Fjudge`,
+        label: "PXL Judge ↗",
+        hint: "contest judging & balloon portal",
+        icon: "⚖",
+        external: true,
+      });
+    }
+  }
+
+  if (items.length === 0 && portalItems.length === 0) return null;
   return {
     label: "manage",
     icon: "⚙",
     match: [...STAFF_ROUTE_PREFIXES, ...(v.icpcStaff ? ["/icpc"] : [])],
     items,
+    ...(portalItems.length > 0 ? { drawer: { label: "Staff Portals", items: portalItems } } : {}),
   };
 }
 
@@ -268,14 +316,34 @@ export function searchEntries(v: Viewer): SearchEntry[] {
   // Each tab by its own ?tab= (even the default one), so it's listed beside the page's own menu entry.
   const tab = (base: string, label: string, list: Record<string, { label: string; hint: string }>) =>
     Object.entries(list).map(([id, t]) => ({ href: `${base}?tab=${id}`, label: `${label} · ${t.label}`, hint: t.hint }));
+  const groups = navGroups(v);
   const staff = staffGroup(v);
-  const menu = [...navGroups(v).flatMap((g) => g.items), ...(staff?.items ?? []), ...accountItems(v)]
+  const menu = [...groups.flatMap((g) => g.items), ...(staff?.items ?? []), ...accountItems(v)]
     .filter((i) => !i.external)
     .map((i) => ({ href: i.href, label: i.label, hint: i.hint ?? "" }));
+  const externalApps: SearchEntry[] = [
+    ...groups
+      .flatMap((g) => g.items)
+      .filter((i) => i.external)
+      .map((i) => ({ href: i.href, label: i.label, hint: i.hint ?? "", external: true })),
+    {
+      href: v.siteUrl || "https://psutacm.com/",
+      label: "PSUT ACM Site ↗",
+      hint: "chapter home, hall of fame & events",
+      external: true,
+    },
+    ...(staff?.drawer?.items ?? []).map((i) => ({
+      href: i.href,
+      label: i.label,
+      hint: i.hint ?? "",
+      external: true,
+    })),
+  ];
   const unread = v.unreadNotifications ?? 0;
   const list: SearchEntry[] = [
     { href: "/", label: "Home", hint: "today in the arena" },
     ...menu,
+    ...externalApps,
     ...(v.signedIn && featOn(v, "notifications")
       ? [{ href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread · your inbox and updates` : "your inbox and updates" }]
       : []),

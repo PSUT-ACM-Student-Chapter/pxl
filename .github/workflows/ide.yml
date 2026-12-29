@@ -11,6 +11,7 @@ on:
     paths:
       - "apps/ide/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-auth/**"
       - "packages/pxl-policy/**"
       - "packages/pxl-ide-protocol/**"
       - "packages/pxl-analytics/**"
@@ -23,6 +24,7 @@ on:
     paths:
       - "apps/ide/**"
       - "packages/pxl-ui/**"
+      - "packages/pxl-auth/**"
       - "packages/pxl-policy/**"
       - "packages/pxl-ide-protocol/**"
       - "packages/pxl-analytics/**"

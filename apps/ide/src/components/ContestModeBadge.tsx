@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { CloudSyncStatus } from "@/lib/cloud-sync";
 import { arenaLaunchUrl, formatRemaining, type ActiveContestSession, type ArenaUser } from "@/lib/contest-mode";
 
@@ -64,6 +64,8 @@ export function ContestModeBadge({
   const [codeDraft, setCodeDraft] = useState("");
   const [nowMs, setNowMs] = useState(0);
   const box = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverId = useId();
 
   useEffect(() => {
     if (!activeSession) return;
@@ -78,7 +80,12 @@ export function ContestModeBadge({
   useEffect(() => {
     if (!open) return;
     const outside = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", esc);
     return () => {
@@ -94,6 +101,12 @@ export function ContestModeBadge({
       : workspaceAccess === "read_only"
         ? { cls: "text-amber", title: workspaceMessage || "Cloud sync read-only — edits stay saved locally" }
         : SYNC_META[syncStatus];
+  const arenaProfileHref = user?.handle
+    ? `${arenaOrigin.replace(/\/+$/, "")}/u/${encodeURIComponent(user.handle)}`
+    : `${arenaOrigin.replace(/\/+$/, "")}/me`;
+  const syncButtonLabel = syncBadge
+    ? `Arena cloud sync and account options — ${syncBadge.title}`
+    : "Arena cloud sync and account options";
 
   return (
     <div ref={box} className="relative flex shrink-0 items-center gap-1.5">
@@ -102,7 +115,7 @@ export function ContestModeBadge({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="inline-flex h-8 items-center gap-1.5 border-2 border-signal bg-signal/25 px-2 font-mono text-xs font-bold text-paper hover:bg-signal/40"
+          className="inline-flex h-8 items-center gap-1.5 border-2 border-signal bg-signal/25 px-2 font-mono text-xs font-bold text-paper hover:bg-signal/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
           title={`Contest Mode active: ${activeSession.title}`}
         >
           <span className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-signal ring-2 ring-white/60" aria-hidden />
@@ -124,24 +137,62 @@ export function ContestModeBadge({
 
       {/* Verified Arena identity pill */}
       {user ? (
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          className="inline-flex h-8 items-center gap-1.5 border-2 border-phosphor/60 bg-phosphor/10 px-2 font-mono text-xs text-paper hover:border-phosphor"
-          title={syncBadge ? `${user.handle ?? user.name} — ${syncBadge.title}` : `Verified Arena account: ${user.handle ?? user.name}`}
-        >
-          <span className="inline-block h-2 w-2 rounded-full bg-phosphor" aria-hidden />
-          <span className="max-w-28 truncate">{user.handle ? `@${user.handle}` : user.name}</span>
-          {syncBadge && (
-            <>
-              <CloudSyncIcon
-                status={workspaceAccess === "full" ? syncStatus : "idle"}
-                className={`h-4 w-4 shrink-0 ${syncBadge.cls}${workspaceAccess === "full" && "pulse" in syncBadge && syncBadge.pulse ? " motion-safe:animate-pulse" : ""}`}
-              />
-              <span className="sr-only"> ({syncBadge.title})</span>
-            </>
-          )}
-        </button>
+        activeSession ? (
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-expanded={open}
+            aria-controls={open ? popoverId : undefined}
+            onClick={() => setOpen((v) => !v)}
+            className="inline-flex h-8 items-center gap-1.5 border-2 border-phosphor/60 bg-phosphor/10 px-2 font-mono text-xs text-paper hover:border-phosphor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            title={syncBadge ? `${user.handle ?? user.name} — ${syncBadge.title}` : `Verified Arena account: ${user.handle ?? user.name}`}
+          >
+            <span className="inline-block h-2 w-2 rounded-full bg-phosphor" aria-hidden />
+            <span className="max-w-20 truncate sm:max-w-28">{user.handle ? `@${user.handle}` : user.name}</span>
+            {syncBadge && (
+              <>
+                <CloudSyncIcon
+                  status={workspaceAccess === "full" ? syncStatus : "idle"}
+                  className={`h-4 w-4 shrink-0 ${syncBadge.cls}${workspaceAccess === "full" && "pulse" in syncBadge && syncBadge.pulse ? " motion-safe:animate-pulse" : ""}`}
+                />
+                <span className="sr-only"> ({syncBadge.title})</span>
+              </>
+            )}
+          </button>
+        ) : (
+          <div className="inline-flex h-8 items-stretch border-2 border-phosphor/60 bg-phosphor/10 font-mono text-xs text-paper hover:border-phosphor">
+            <a
+              href={arenaProfileHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open ${user.handle ? `@${user.handle}` : user.name} on PXL Arena (opens in new tab)`}
+              className="inline-flex items-center gap-1.5 px-2 hover:text-phosphor focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber"
+              title={`Open ${user.handle ? `@${user.handle}` : user.name} on PXL Arena`}
+            >
+              <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-phosphor" aria-hidden />
+              <span className="max-w-20 truncate sm:max-w-28">{user.handle ? `@${user.handle}` : user.name}</span>
+              <span aria-hidden className="text-[10px] opacity-75">↗</span>
+            </a>
+            <button
+              ref={triggerRef}
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={open}
+              aria-controls={open ? popoverId : undefined}
+              aria-label={syncButtonLabel}
+              className="inline-flex min-w-7 items-center justify-center gap-1 border-l border-phosphor/40 px-1.5 hover:bg-phosphor/20 pointer-coarse:min-w-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber"
+              title={syncBadge ? syncBadge.title : "Cloud sync & Arena account options"}
+            >
+              {syncBadge && (
+                <CloudSyncIcon
+                  status={workspaceAccess === "full" ? syncStatus : "idle"}
+                  className={`h-4 w-4 shrink-0 ${syncBadge.cls}${workspaceAccess === "full" && "pulse" in syncBadge && syncBadge.pulse ? " motion-safe:animate-pulse" : ""}`}
+                />
+              )}
+              <span aria-hidden className="text-[10px] leading-none opacity-80">▾</span>
+            </button>
+          </div>
+        )
       ) : (
         <a
           href={launchUrl}
@@ -155,7 +206,10 @@ export function ContestModeBadge({
       )}
 
       {open && (
-        <div className="absolute top-full right-0 z-50 mt-1 w-72 border-[3px] border-line bg-panel p-3 font-mono text-xs text-ink shadow-[4px_4px_0_0_var(--color-shadow)]">
+        <div
+          id={popoverId}
+          className="absolute top-full right-0 z-50 mt-1 w-72 max-w-[calc(100vw-1.5rem)] border-[3px] border-line bg-panel p-3 font-mono text-xs text-ink shadow-[4px_4px_0_0_var(--color-shadow)]"
+        >
           {user && onSyncNow && (
             <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-line/20 pb-2.5">
               <div className="min-w-0">
@@ -221,9 +275,20 @@ export function ContestModeBadge({
             </div>
           ) : (
             <div className="space-y-2">
-              <p className="font-semibold text-title">
-                Connected as {user?.handle ? `@${user.handle}` : user?.name}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate font-semibold text-title">
+                  Connected as {user?.handle ? `@${user.handle}` : user?.name}
+                </p>
+                <a
+                  href={arenaProfileHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open PXL Arena profile (opens in new tab)"
+                  className="shrink-0 text-[11px] font-semibold text-acm-dark hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                >
+                  Arena ↗
+                </a>
+              </div>
               <p className="text-[11px] text-ink/75">
                 No active Contest Mode session is targeting your account right now. Have a proctor join code?
               </p>

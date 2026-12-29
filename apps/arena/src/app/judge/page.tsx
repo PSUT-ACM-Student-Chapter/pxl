@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { and, count, desc, eq, gt, inArray, ne } from "drizzle-orm";
 import { db, icpcContests, icpcJudgeRequests, icpcStaff, kv } from "@/db";
@@ -12,6 +13,7 @@ import {
   resolveStaffCapabilities,
   type IcpcStaffRole,
 } from "@/lib/icpc-roles";
+import { isJudgePortalProfile } from "@/lib/lan-profile";
 import { policyForUser } from "@/lib/policy";
 
 export const metadata: Metadata = {
@@ -60,7 +62,8 @@ function statusBadge(status: string, isFrozen: boolean): { label: string; classN
 }
 
 export default async function JudgeHubPage() {
-  const [user, nowMs] = await Promise.all([currentUser(), serverNow()]);
+  const [user, nowMs, reqHeaders] = await Promise.all([currentUser(), serverNow(), headers()]);
+  const isJudgePortal = reqHeaders.get("x-pxl-portal") === "judge" || isJudgePortalProfile();
 
   let canManagePolicy = false;
   let globalJudge = false;
@@ -248,10 +251,10 @@ export default async function JudgeHubPage() {
             </h2>
             {!user && (
               <a
-                href="/auth/google?next=/judge"
+                href={isJudgePortal ? "/api/sso/judge/start?next=%2Fjudge" : "/auth/google?next=/judge"}
                 className="font-mono text-xs font-bold text-acm-dark dark:text-acm hover:underline"
               >
-                Sign in with Google →
+                {isJudgePortal ? "Sign in with PXL Arena →" : "Sign in with Google →"}
               </a>
             )}
           </div>

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@pxl/analytics": "file:../../packages/pxl-analytics",
+    "@pxl/auth": "file:../../packages/pxl-auth",
     "@pxl/ui": "file:../../packages/pxl-ui",
     "next": "16.5.0",
     "posthog-js": "^1.458.3",

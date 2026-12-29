@@ -3,6 +3,12 @@ import { cache } from "react";
 import { and, count, eq, isNull } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import {
+  signVersionedSessionCookie,
+  SSO_PAUSE_COOKIE,
+  SSO_PAUSE_MAX_AGE_SEC,
+  verifyVersionedSessionCookie,
+} from "@pxl/auth/server";
 import { admins, db, trainers } from "@/db";
 import { cookieOptions } from "./cookie-options";
 import { hmac, safeEqual } from "./crypto";
@@ -24,17 +30,11 @@ const SESSION = {
 const ADMIN_RETURN_COOKIE = "acm_admin_return";
 
 function sign(role: Role, id: string, version: number, expires: number) {
-  return `${id}.${version}.${expires}.${hmac(`${role}:${id}:${version}:${expires}`)}`;
+  return signVersionedSessionCookie({ prefix: role, id, version, expires }, hmac);
 }
 
 function verify(role: Role, value: string | undefined) {
-  if (!value) return null;
-  const [id, v, exp] = value.split(".");
-  const version = Number(v);
-  const expires = Number(exp);
-  if (!id || !Number.isInteger(version) || !Number.isFinite(expires) || expires < Date.now()) return null;
-  if (!safeEqual(value, sign(role, id, version, expires))) return null;
-  return { id, version, expires };
+  return verifyVersionedSessionCookie(value, { prefix: role, signFn: hmac });
 }
 
 /** True when the trainer or admin account is an ephemeral test account. */
@@ -51,7 +51,9 @@ async function startSession(role: Role, who: { id: string; sessionVersion: numbe
   const { cookie, maxAge: defaultMaxAge } = SESSION[role];
   const maxAge = maxAgeOverride ? Math.max(60, Math.min(defaultMaxAge, maxAgeOverride)) : defaultMaxAge;
   const expires = Date.now() + maxAge * 1000;
-  (await cookies()).set(cookie, sign(role, who.id, who.sessionVersion, expires), cookieOptions(maxAge));
+  const jar = await cookies();
+  jar.set(cookie, sign(role, who.id, who.sessionVersion, expires), cookieOptions(maxAge));
+  jar.delete({ name: SSO_PAUSE_COOKIE, path: "/" });
 }
 
 /** A session only counts while the account is active, has a password, isn't expired, and wasn't logged out everywhere. */
@@ -134,6 +136,8 @@ export async function endAdminSession() {
   const jar = await cookies();
   jar.delete(SESSION.admin.cookie);
   jar.delete(ADMIN_RETURN_COOKIE);
+  // Pause silent auto-SSO so explicit logout doesn't bounce staff straight back in.
+  jar.set(SSO_PAUSE_COOKIE, "1", cookieOptions(SSO_PAUSE_MAX_AGE_SEC));
 }
 
 // ---------------------------------------------------------------------------
@@ -165,5 +169,8 @@ export async function startTestTrainerSession(trainer: { id: string; sessionVers
 }
 
 export async function endTrainerSession() {
-  (await cookies()).delete(SESSION.trainer.cookie);
+  const jar = await cookies();
+  jar.delete(SESSION.trainer.cookie);
+  // Pause silent auto-SSO so explicit logout doesn't bounce trainers straight back in.
+  jar.set(SSO_PAUSE_COOKIE, "1", cookieOptions(SSO_PAUSE_MAX_AGE_SEC));
 }

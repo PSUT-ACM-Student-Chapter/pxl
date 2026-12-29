@@ -5,6 +5,7 @@ import {
   mintAnalyticsSsoToken as mintAnalyticsTokenShared,
   mintJudgeSsoToken as mintJudgeTokenShared,
   mintReviewsSsoToken,
+  normalizeOrigin,
   normalizeSecret,
   resolveAllowedSsoOrigin,
   verifyAnalyticsSsoToken as verifyAnalyticsTokenShared,
@@ -14,13 +15,13 @@ import {
   type JudgeSsoPayload,
   type SsoPayload,
   type SsoPortal,
-} from "@pxl/policy/tokens";
+} from "@pxl/auth/server";
 
 // ---------------------------------------------------------------------------
 // Cross-app SSO handoff tokens (Arena -> Reviews, Judge Portal, & Analytics).
 //
 // Core HMAC-SHA256 minting, verification & canonical origin allowlisting live
-// in `@pxl/policy/tokens`. This module binds Arena's per-app environment
+// in `@pxl/auth/server`. This module binds Arena's per-app environment
 // secrets and default origins.
 //
 // Why one-time signed handoff tokens instead of a wildcard `.psutacm.com` cookie:
@@ -151,6 +152,21 @@ export function resolveTrustedJudgeOrigin(
     if (matched) return matched;
   }
   return resolveJudgeSsoOrigin(null, opts);
+}
+
+/**
+ * Resolve the canonical public origin of PXL Arena, safely avoiding self-links
+ * on Mode 2 Judge Portal containers where `NEXT_PUBLIC_APP_URL` is `judge.psutacm.com`.
+ */
+export function resolveArenaPublicOrigin(excludeOrigin?: string | null): string {
+  const allowHttp = process.env.NODE_ENV !== "production";
+  const configuredApp = normalizeOrigin(process.env["NEXT_PUBLIC_APP_URL"], { allowHttp });
+  return (
+    normalizeOrigin(process.env["ARENA_URL"], { allowHttp }) ??
+    normalizeOrigin(process.env["NEXT_PUBLIC_ARENA_URL"], { allowHttp }) ??
+    (configuredApp && configuredApp !== excludeOrigin ? configuredApp : null) ??
+    "https://arena.psutacm.com"
+  );
 }
 
 // ---------------------------------------------------------------------------

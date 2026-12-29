@@ -3,6 +3,7 @@ import { TestModeBanner } from "@/components/TestModeBanner";
 import { Window } from "@/components/Window";
 import { isTestAccount, requireTrainer } from "@/lib/auth";
 import { currentTrainerPolicy } from "@/lib/policy";
+import { arenaPublicUrl } from "@/lib/sso";
 import { openTestLectureCodes, recentTestReactions } from "@/lib/test-accounts";
 import { trainerLogout } from "../actions";
 
@@ -32,6 +33,7 @@ export default async function TrainerLayout({ children }: LayoutProps<"/trainer"
     ? await Promise.all([openTestLectureCodes(me.id), recentTestReactions(me.testGroupId ?? me.id, 30)])
     : [[], []];
   const nowMs = isTest ? new Date().getTime() : 0;
+  const arenaUrl = arenaPublicUrl();
   return (
     <div className="space-y-6">
       {isTest && me.testExpiresAt && (
@@ -52,12 +54,22 @@ export default async function TrainerLayout({ children }: LayoutProps<"/trainer"
           }))}
         />
       )}
-      <nav className="flex items-center gap-3">
+      <nav aria-label="Trainer navigation" className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Link href="/trainer" className="font-pixel text-xs text-navy hover:underline">▣ MY LECTURES</Link>
-        <span className="ml-auto font-term text-lg">&gt; {me.name}</span>
-        <form action={trainerLogout}>
-          <button className="btn btn-ghost !px-3 !py-2 !text-[10px]">LOGOUT</button>
-        </form>
+        <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
+          <a
+            href={arenaUrl}
+            rel="noopener noreferrer"
+            className="inline-flex min-h-8 items-center px-1.5 font-pixel text-[10px] text-ink/75 hover:text-navy hover:underline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-amber"
+          >
+            ← ARENA
+          </a>
+          <span aria-hidden="true" className="text-ink/30">|</span>
+          <span className="font-term text-lg">&gt; {me.name}</span>
+          <form action={trainerLogout}>
+            <button className="btn btn-ghost !px-3 !py-2 !text-[10px]">LOGOUT</button>
+          </form>
+        </div>
       </nav>
       {gate.access === "read_only" && (
         <div role="status" className="border-2 border-ink bg-amber px-4 py-2">

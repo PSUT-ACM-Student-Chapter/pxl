@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import {
   isFeatureMode,
   isPxlApp,
@@ -12,23 +12,19 @@ import {
 } from "./engine";
 
 // ---------------------------------------------------------------------------
-// Shared HMAC-SHA256 Token & Snapshot Envelope Primitives (Node-only).
+// Shared HMAC-SHA256 Policy Snapshot Envelope Primitives (Node-only).
 //
 // Security design:
-// - Domain separation prefix per protocol (`pxl-sso:v1:` vs `pxl-policy-snapshot:v1:`).
-// - Secrets are ALWAYS passed by the caller (per-app isolation: a leaked Reviews
-//   secret can never mint Judge Portal or IDE tokens).
+// - Domain separation prefix `pxl-policy-snapshot:v1:` isolates policy snapshot
+//   envelopes from SSO tokens (`@pxl/auth/server`) and session cookies.
+// - Secrets are ALWAYS passed by the caller (per-app isolation).
 // - Constant-time signature verification via `timingSafeEqual`.
 // ---------------------------------------------------------------------------
 
 export const MIN_HMAC_SECRET_LENGTH = 16;
-export const SSO_TTL_MS = 60_000; // 60 seconds
-export const MAX_SSO_TOKEN_BYTES = 8_192;
 export const MAX_SNAPSHOT_TOKEN_BYTES = 512_000;
 const SHA256_BASE64URL_LEN = 43;
-const SSO_DOMAIN = "pxl-sso:v1";
 const SNAPSHOT_DOMAIN = "pxl-policy-snapshot:v1";
-const STATE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export function normalizeSecret(secret: string | null | undefined): string | null {
@@ -77,297 +73,9 @@ function verifyAndDecode(
 }
 
 // ---------------------------------------------------------------------------
-// Cross-app SSO Handoff Tokens: Arena -> Reviews (`aud: "reviews"`)
-// ---------------------------------------------------------------------------
-
-export type SsoPortal = "admin" | "trainer";
-
-export type SsoPayload = {
-  v: 1;
-  aud: "reviews";
-  portal: SsoPortal;
-  sub: string;
-  email: string;
-  name: string;
-  handle: string | null;
-  roles: string[];
-  isSuper: boolean;
-  exp: number;
-  nonce: string;
-};
-
-/** Mint a 60-second HMAC-signed SSO handoff token for PXL Reviews. */
-export function mintReviewsSsoToken(
-  input: Omit<SsoPayload, "v" | "aud" | "exp" | "nonce">,
-  opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
-): string | null {
-  const secret = normalizeSecret(opts.secret);
-  if (!secret) return null;
-  const nowMs = opts.nowMs ?? Date.now();
-  const payload: SsoPayload = {
-    v: 1,
-    aud: "reviews",
-    portal: input.portal,
-    sub: input.sub,
-    email: input.email.trim().toLowerCase(),
-    name: input.name.trim().slice(0, 80),
-    handle: input.handle,
-    roles: [...new Set(input.roles)],
-    isSuper: Boolean(input.isSuper),
-    exp: nowMs + (opts.ttlMs ?? SSO_TTL_MS),
-    nonce: randomBytes(12).toString("base64url"),
-  };
-  return encodeAndSign(SSO_DOMAIN, payload, secret, MAX_SSO_TOKEN_BYTES);
-}
-
-/** Verify a signed Reviews SSO handoff token and return its payload, or null if invalid/expired. */
-export function verifyReviewsSsoToken(
-  token: string | null | undefined,
-  opts: { secret: string | null | undefined; nowMs?: number },
-): SsoPayload | null {
-  const raw = verifyAndDecode(SSO_DOMAIN, token, opts.secret, MAX_SSO_TOKEN_BYTES);
-  if (!raw || typeof raw !== "object") return null;
-  const parsed = raw as Partial<SsoPayload>;
-  const nowMs = opts.nowMs ?? Date.now();
-  if (
-    parsed.v !== 1 ||
-    parsed.aud !== "reviews" ||
-    (parsed.portal !== "admin" && parsed.portal !== "trainer") ||
-    typeof parsed.sub !== "string" ||
-    !parsed.sub ||
-    typeof parsed.email !== "string" ||
-    !parsed.email.includes("@") ||
-    typeof parsed.name !== "string" ||
-    typeof parsed.exp !== "number" ||
-    !Number.isFinite(parsed.exp) ||
-    parsed.exp <= nowMs
-  ) {
-    return null;
-  }
-  return {
-    v: 1,
-    aud: "reviews",
-    portal: parsed.portal,
-    sub: parsed.sub,
-    email: parsed.email.trim().toLowerCase(),
-    name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
-    handle: typeof parsed.handle === "string" ? parsed.handle : null,
-    roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
-    isSuper: Boolean(parsed.isSuper),
-    exp: parsed.exp,
-    nonce: typeof parsed.nonce === "string" ? parsed.nonce : "",
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Cross-domain State-Bound SSO Handoff Tokens (Arena -> Judge Portal / Analytics)
-// Each target app passes its own dedicated HMAC secret and audience (`aud`)
-// plus a CSRF `state` bound to a host-only HttpOnly cookie.
-// ---------------------------------------------------------------------------
-
-export type StateBoundSsoPayload<TAud extends string = string> = {
-  v: 1;
-  aud: TAud;
-  sub: string;
-  email: string;
-  name: string;
-  handle: string | null;
-  roles: string[];
-  isSuper: boolean;
-  state: string;
-  exp: number;
-  nonce: string;
-};
-
-export type JudgeSsoPayload = StateBoundSsoPayload<"judge">;
-export type AnalyticsSsoPayload = StateBoundSsoPayload<"analytics">;
-
-export function isValidSsoState(state: string | null | undefined): state is string {
-  return typeof state === "string" && STATE_RE.test(state);
-}
-
-/** @deprecated Prefer `isValidSsoState` (retained for backward compatibility). */
-export const isValidJudgeSsoState = isValidSsoState;
-
-/** Mint a 60-second HMAC-signed, CSRF-state-bound SSO handoff token for `aud`. */
-export function mintStateBoundSsoToken<TAud extends string>(
-  aud: TAud,
-  input: Omit<StateBoundSsoPayload<TAud>, "v" | "aud" | "exp" | "nonce">,
-  opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
-): string | null {
-  const secret = normalizeSecret(opts.secret);
-  if (!secret || typeof aud !== "string" || !aud.trim() || !isValidSsoState(input.state)) return null;
-  const nowMs = opts.nowMs ?? Date.now();
-  const payload: StateBoundSsoPayload<TAud> = {
-    v: 1,
-    aud,
-    sub: input.sub,
-    email: input.email.trim().toLowerCase(),
-    name: input.name.trim().slice(0, 80),
-    handle: input.handle,
-    roles: [...new Set(input.roles)],
-    isSuper: Boolean(input.isSuper),
-    state: input.state,
-    exp: nowMs + (opts.ttlMs ?? SSO_TTL_MS),
-    nonce: randomBytes(12).toString("base64url"),
-  };
-  return encodeAndSign(SSO_DOMAIN, payload, secret, MAX_SSO_TOKEN_BYTES);
-}
-
-/** Verify a signed, CSRF-state-bound SSO handoff token for `aud` and return its payload, or null if invalid/expired. */
-export function verifyStateBoundSsoToken<TAud extends string>(
-  aud: TAud,
-  token: string | null | undefined,
-  opts: { secret: string | null | undefined; nowMs?: number },
-): StateBoundSsoPayload<TAud> | null {
-  if (typeof aud !== "string" || !aud.trim()) return null;
-  const raw = verifyAndDecode(SSO_DOMAIN, token, opts.secret, MAX_SSO_TOKEN_BYTES);
-  if (!raw || typeof raw !== "object") return null;
-  const parsed = raw as Partial<StateBoundSsoPayload<TAud>>;
-  const nowMs = opts.nowMs ?? Date.now();
-  if (
-    parsed.v !== 1 ||
-    parsed.aud !== aud ||
-    typeof parsed.sub !== "string" ||
-    !parsed.sub ||
-    typeof parsed.email !== "string" ||
-    !parsed.email.includes("@") ||
-    typeof parsed.name !== "string" ||
-    !isValidSsoState(parsed.state) ||
-    typeof parsed.exp !== "number" ||
-    !Number.isFinite(parsed.exp) ||
-    parsed.exp <= nowMs ||
-    typeof parsed.nonce !== "string" ||
-    parsed.nonce.length < 8
-  ) {
-    return null;
-  }
-  return {
-    v: 1,
-    aud,
-    sub: parsed.sub,
-    email: parsed.email.trim().toLowerCase(),
-    name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
-    handle: typeof parsed.handle === "string" ? parsed.handle : null,
-    roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
-    isSuper: Boolean(parsed.isSuper),
-    state: parsed.state,
-    exp: parsed.exp,
-    nonce: parsed.nonce,
-  };
-}
-
-/** Mint a 60-second HMAC-signed SSO handoff token for `judge.psutacm.com`. */
-export function mintJudgeSsoToken(
-  input: Omit<JudgeSsoPayload, "v" | "aud" | "exp" | "nonce">,
-  opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
-): string | null {
-  return mintStateBoundSsoToken("judge", input, opts);
-}
-
-/** Verify a signed Judge Portal SSO handoff token and return its payload, or null if invalid/expired. */
-export function verifyJudgeSsoToken(
-  token: string | null | undefined,
-  opts: { secret: string | null | undefined; nowMs?: number },
-): JudgeSsoPayload | null {
-  return verifyStateBoundSsoToken("judge", token, opts);
-}
-
-/** Mint a 60-second HMAC-signed SSO handoff token for `analytics.psutacm.com`. */
-export function mintAnalyticsSsoToken(
-  input: Omit<AnalyticsSsoPayload, "v" | "aud" | "exp" | "nonce">,
-  opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
-): string | null {
-  return mintStateBoundSsoToken("analytics", input, opts);
-}
-
-/** Verify a signed Analytics SSO handoff token and return its payload, or null if invalid/expired. */
-export function verifyAnalyticsSsoToken(
-  token: string | null | undefined,
-  opts: { secret: string | null | undefined; nowMs?: number },
-): AnalyticsSsoPayload | null {
-  return verifyStateBoundSsoToken("analytics", token, opts);
-}
-
-const HOST_PORT_RE = /^[a-z0-9.-]+(?::\d+)?$/i;
-const PORT_RE = /^\d{1,5}$/;
-
-/**
- * Resolve a canonical, allowlisted SSO redirect origin (CodeQL-safe: always returns
- * an untainted allowlist entry or reconstructed localhost literal, never raw `parsed.origin`).
- */
-export function resolveAllowedSsoOrigin(
-  rawReturnTo: string | null | undefined,
-  opts: {
-    defaultOrigin: string;
-    envUrl?: string | null;
-    extraHosts?: string | null;
-    nodeEnv?: string;
-  },
-): string | null {
-  const nodeEnv = opts.nodeEnv ?? process.env.NODE_ENV;
-  const canonicalFallback = new URL(opts.defaultOrigin).origin;
-  const resolvedDefault = (() => {
-    const rawEnv = opts.envUrl?.trim();
-    if (!rawEnv) return canonicalFallback;
-    try {
-      const parsedEnv = new URL(rawEnv);
-      if (parsedEnv.username || parsedEnv.password) return canonicalFallback;
-      if (parsedEnv.protocol === "https:") return parsedEnv.origin;
-      if (nodeEnv !== "production" && parsedEnv.protocol === "http:") return parsedEnv.origin;
-      return canonicalFallback;
-    } catch {
-      return canonicalFallback;
-    }
-  })();
-
-  if (!rawReturnTo) return resolvedDefault;
-
-  try {
-    const parsed = new URL(rawReturnTo);
-    if (parsed.username || parsed.password) return null;
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-
-    const allowed = new Set<string>([resolvedDefault, canonicalFallback]);
-    if (opts.extraHosts) {
-      for (const part of opts.extraHosts.split(",")) {
-        const h = part.trim().toLowerCase();
-        if (h && HOST_PORT_RE.test(h)) {
-          try {
-            allowed.add(new URL(`https://${h}`).origin);
-          } catch {
-            // Skip malformed host entry.
-          }
-        }
-      }
-    }
-
-    // Return canonical allowlisted entry rather than tainted parsed.origin.
-    for (const candidate of allowed) {
-      if (candidate === parsed.origin) return candidate;
-    }
-
-    if (nodeEnv !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
-      const rawPort = parsed.port;
-      if (rawPort) {
-        const portNum = Number(rawPort);
-        if (!PORT_RE.test(rawPort) || portNum < 1 || portNum > 65535) return null;
-      }
-      const port = rawPort ? `:${Number(rawPort)}` : "";
-      const proto = parsed.protocol === "https:" ? "https:" : "http:";
-      const host = parsed.hostname === "127.0.0.1" ? "127.0.0.1" : "localhost";
-      return `${proto}//${host}${port}`;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Signed Policy Snapshot Envelopes (`pxl-policy-snapshot:v1`)
 // Used to distribute cached, verifiable, monotonically versioned PolicySnapshots
-// from Arena (control plane) to subscriber apps (Reviews, IDE, future apps).
+// from Arena (control plane) to subscriber apps (Reviews, IDE, Analytics).
 // ---------------------------------------------------------------------------
 
 export type PolicySnapshotPayload = {

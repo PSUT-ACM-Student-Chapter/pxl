@@ -111,6 +111,7 @@ export const viewport: Viewport = {
 // The chapter's sibling sites (separate Next.js apps; Reviews stays strictly anonymous).
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://psutacm.com/";
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
+const JUDGE_URL = (process.env.NEXT_PUBLIC_JUDGE_URL?.trim() || process.env.JUDGE_URL?.trim() || "https://judge.psutacm.com").replace(/\/+$/, "");
 const IDE_BASE_URL = (process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com").replace(/\/+$/, "");
 const IDE_URL = isDevSite() ? `${IDE_BASE_URL}/?arena=dev` : IDE_BASE_URL;
 
@@ -165,7 +166,7 @@ import { ArenaRouteMain } from "@/components/RouteChromeShell";
 import { isChromelessArenaRoute } from "@/lib/route-chrome";
 import { JudgePortalChrome } from "@/components/JudgePortalChrome";
 import { isJudgePortalProfile } from "@/lib/lan-profile";
-import { isJudgeSsoConfigured } from "@/lib/sso";
+import { isJudgeSsoConfigured, resolveArenaPublicOrigin, resolveTrustedJudgeOrigin } from "@/lib/sso";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -174,7 +175,6 @@ const TOURNAMENT_TONE: Record<string, string> = {
   champion: "bg-phosphor",
 };
 const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
-const ARENA_ORIGIN = (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://arena.psutacm.com").replace(/\/+$/, "");
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const reqHeaders = await headers();
@@ -221,8 +221,23 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   // Dedicated Judge Portal (`judge.psutacm.com`): skip all community nav/banner DB queries.
   if (isJudgePortal) {
     const [theme, user] = await Promise.all([currentTheme(), currentUser()]);
+    let isJudgeStaff = Boolean(user?.isAdmin);
+    if (user && !isJudgeStaff) {
+      const judgePolicy = await currentPolicy();
+      isJudgeStaff = Boolean(
+        judgePolicy.isSuper ||
+          judgePolicy.can("icpc.manage") ||
+          judgePolicy.can("icpc.judge") ||
+          judgePolicy.can("icpc.problems.edit") ||
+          judgePolicy.can("icpc.balloons.run") ||
+          judgePolicy.can("icpc.balloons.manage") ||
+          judgePolicy.can("judge.access") ||
+          judgePolicy.can("policy.manage"),
+      );
+    }
     const ssoSignInUrl = isJudgeSsoConfigured() ? "/api/sso/judge/start?next=%2Fjudge" : null;
     const portalIdeUrl = `${IDE_BASE_URL}/?arena=judge`;
+    const portalArenaUrl = resolveArenaPublicOrigin(resolveTrustedJudgeOrigin(reqHeaders));
     return (
       <html
         lang="en"
@@ -235,10 +250,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </a>
           <JudgePortalChrome
             theme={theme}
-            arenaUrl={ARENA_ORIGIN}
+            arenaUrl={portalArenaUrl}
             ideUrl={portalIdeUrl}
             ssoSignInUrl={ssoSignInUrl}
-            user={user ? { name: user.name, email: user.email, isStaff: Boolean(user.isAdmin) } : null}
+            user={user ? { name: user.name, email: user.email, isStaff: isJudgeStaff } : null}
           >
             {children}
           </JudgePortalChrome>
@@ -376,8 +391,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           dot: hiitDot,
         }
       : null,
+    isTestUser: isTest,
+    reviewsAdminAccess: Boolean(
+      policy.isSuper || policy.roles.some((r) => r.capabilities.some((c) => c.startsWith("reviews."))),
+    ),
+    reviewsTrainerAccess: isTrainerOrHead,
     reviewsUrl: REVIEWS_URL,
     ideUrl: IDE_URL,
+    judgeUrl: JUDGE_URL,
+    siteUrl: SITE_URL,
   };
   const discordInviteUrl = member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null;
   const bellDiscordHref = discordOAuthReady ? "/auth/discord?src=bell" : (discordInviteUrl ?? "/me?src=bell#discord");

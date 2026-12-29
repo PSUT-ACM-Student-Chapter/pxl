@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
-import type { AccountSections, NavGroup } from "@/lib/nav";
+import { useEffect, useId, useRef, useState } from "react";
+import type { AccountSections, NavDrawer, NavGroup } from "@/lib/nav";
 import { MenuEntry } from "./Dropdown";
 import { ThemeToggle } from "./ThemeToggle";
 import { IdleScreensaverMenuToggle } from "@/components/screensaver/IdleScreensaverProvider";
@@ -39,6 +39,13 @@ export function MoreSheet({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pathname = usePathname();
+  const drawerPrefix = useId();
+  const [openDrawers, setOpenDrawers] = useState<Record<string, boolean>>({});
+
+  const closeSheet = () => {
+    setOpenDrawers({});
+    dialog.current?.close();
+  };
 
   useEffect(() => {
     const onOpen = () => dialog.current?.showModal();
@@ -63,29 +70,33 @@ export function MoreSheet({
       ]
     : [];
   const staffItemsList = staff?.items ?? [];
-  const sections = [
-    ...groups.map((g) => ({ icon: g.icon, label: g.label, items: g.items })),
+  const staffDrawer: NavDrawer | undefined = staff?.drawer;
+  const sections: { icon: string; label: string; items: NavGroup["items"]; drawer?: NavDrawer }[] = [
+    ...groups.map((g) => ({ icon: g.icon, label: g.label, items: g.items, drawer: g.drawer })),
     ...(account ? [{ icon: "☺", label: "you", items: personalWithProfile }] : []),
-    ...(staffItemsList.length > 0 ? [{ icon: "⚙", label: "manage", items: staffItemsList }] : []),
+    ...(staffItemsList.length > 0 || (staffDrawer && staffDrawer.items.length > 0)
+      ? [{ icon: "⚙", label: "manage", items: staffItemsList, drawer: staffDrawer }]
+      : []),
   ];
   return (
     <dialog
       ref={dialog}
       aria-label="Every page"
+      onClose={() => setOpenDrawers({})}
       className="m-0 h-dvh max-h-none w-full max-w-none overflow-auto border-0 bg-panel p-0 text-ink backdrop:bg-console/60"
     >
       <div className="sticky top-0 z-10 flex items-center gap-2 border-b-2 border-line bg-navy px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 text-paper">
         <button
           type="button"
           onClick={() => {
-            dialog.current?.close();
+            closeSheet();
             document.dispatchEvent(new Event("pxl:search"));
           }}
           className="flex min-h-11 flex-1 items-center gap-2 border-2 border-current/35 px-3 text-left font-sans text-sm"
         >
           <span aria-hidden>⌕</span> Search pages, players, problems…
         </button>
-        <button type="button" onClick={() => dialog.current?.close()} aria-label="Close" className="grid min-h-11 min-w-11 place-items-center font-sans text-xl">
+        <button type="button" onClick={closeSheet} aria-label="Close" className="grid min-h-11 min-w-11 place-items-center font-sans text-xl">
           ✕
         </button>
       </div>
@@ -100,7 +111,7 @@ export function MoreSheet({
                   <Link
                     key={q.href}
                     href={q.href}
-                    onClick={() => dialog.current?.close()}
+                    onClick={closeSheet}
                     className="relative flex min-h-14 flex-col items-center justify-center gap-1 border-2 border-line/25 bg-surface px-2 py-2 text-center text-xs font-semibold hover:border-line"
                   >
                     <span aria-hidden className="text-base leading-none">{q.icon}</span>
@@ -122,21 +133,61 @@ export function MoreSheet({
           <IdleScreensaverMenuToggle />
         </div>
 
-        {sections.map((s) => (
-          <section key={s.label}>
-            <h2 className="mb-1.5 flex items-center gap-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">
-              <span aria-hidden>{s.icon}</span>
-              <span>{s.label}</span>
-            </h2>
-            <ul className="divide-y divide-ink/10 border-2 border-line/25 bg-surface">
-              {s.items.map((i) => (
-                <li key={`${i.href}-${i.label}`}>
-                  <MenuEntry item={i} className="block min-h-12 px-3 py-2.5 hover:bg-sky/40" onPick={() => dialog.current?.close()} />
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
+        {sections.map((s) => {
+          const isDrawerOpen = Boolean(openDrawers[s.label]);
+          const drawerId = `${drawerPrefix}-${s.label}`;
+          return (
+            <section key={s.label}>
+              <h2 className="mb-1.5 flex items-center gap-1.5 px-1 font-pixel text-[8px] tracking-widest text-ink/60 uppercase">
+                <span aria-hidden>{s.icon}</span>
+                <span>{s.label}</span>
+              </h2>
+              <div className="border-2 border-line-soft bg-surface">
+                {s.items.length > 0 && (
+                  <ul className="divide-y divide-ink/10">
+                    {s.items.map((i) => (
+                      <li key={`${i.href}-${i.label}`}>
+                        <MenuEntry item={i} className="block min-h-12 px-3 py-2.5 hover:bg-sky/40" onPick={closeSheet} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {s.drawer && s.drawer.items.length > 0 && (
+                  <div className={s.items.length > 0 ? "border-t-2 border-line-soft" : ""}>
+                    <button
+                      type="button"
+                      aria-expanded={isDrawerOpen}
+                      aria-controls={isDrawerOpen ? drawerId : undefined}
+                      onClick={() =>
+                        setOpenDrawers((prev) => ({ ...prev, [s.label]: !prev[s.label] }))
+                      }
+                      className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left font-mono text-xs font-bold tracking-wider text-ink/75 uppercase hover:bg-sky/40 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>{s.drawer.label}</span>
+                        <span className="border border-line-soft bg-panel px-1.5 font-mono text-[10px] font-semibold text-ink/75">
+                          {s.drawer.items.length}
+                        </span>
+                      </span>
+                      <span aria-hidden="true" className="text-sm leading-none">
+                        {isDrawerOpen ? "▾" : "▸"}
+                      </span>
+                    </button>
+                    {isDrawerOpen && (
+                      <ul id={drawerId} className="divide-y divide-ink/10 border-t border-line-soft bg-panel/60">
+                        {s.drawer.items.map((i) => (
+                          <li key={`${i.href}-${i.label}`}>
+                            <MenuEntry item={i} className="block min-h-12 px-3 py-2.5 hover:bg-sky/40" onPick={closeSheet} />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+          );
+        })}
       </div>
     </dialog>
   );
