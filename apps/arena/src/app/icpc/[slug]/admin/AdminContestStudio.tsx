@@ -95,39 +95,15 @@ import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
 import { TopologyCanvasPanel } from "./TopologyCanvasPanel";
 import { ScalingLimitsPanel } from "./ScalingLimitsPanel";
+import { BalloonPaletteBulkEditor } from "./BalloonPaletteBulkEditor";
+import { DEFAULT_BALLOON_PALETTE, isLightBalloonHex } from "@/lib/icpc-balloon-palette";
 import {
   DEFAULT_ICPC_SCALING_SETTINGS,
   type IcpcScalingSettings,
 } from "@/lib/icpc-scaling-settings-core";
 
-const BALLOON_COLOR_PRESETS: ReadonlyArray<readonly [string, string]> = [
-  ["#EF4444", "Red"],
-  ["#3B82F6", "Blue"],
-  ["#10B981", "Green"],
-  ["#F59E0B", "Amber"],
-  ["#FACC15", "Yellow"],
-  ["#8B5CF6", "Purple"],
-  ["#EC4899", "Pink"],
-  ["#06B6D4", "Cyan"],
-  ["#F97316", "Orange"],
-  ["#84CC16", "Lime"],
-  ["#6366F1", "Indigo"],
-  ["#14B8A6", "Teal"],
-  ["#E11D48", "Rose"],
-  ["#92400E", "Brown"],
-  ["#FFFFFF", "White"],
-  ["#111827", "Black"],
-];
-
-function isLightHex(hex: string): boolean {
-  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return false;
-  const n = Number.parseInt(m[1], 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return (r * 299 + g * 587 + b * 114) / 1000 >= 165;
-}
+const BALLOON_COLOR_PRESETS = DEFAULT_BALLOON_PALETTE;
+const isLightHex = isLightBalloonHex;
 
 const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
   draft: "border-line/50 bg-ink/10 text-ink/75",
@@ -3771,6 +3747,12 @@ export function AdminContestStudio({
                 )}
             </div>
           </div>
+
+          <BalloonPaletteBulkEditor
+            slug={contest.slug}
+            problems={problems}
+            onNotify={notify}
+          />
 
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
           {problemDrawer === "polygon" && (() => {

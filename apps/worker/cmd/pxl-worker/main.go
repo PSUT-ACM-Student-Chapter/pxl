@@ -282,11 +282,11 @@ func runJoin(args []string) error {
 		}
 	}()
 
-	// Periodic LRU disk quota cleanup in background.
+	// Periodic LRU disk quota & 5-minute student compile-cache cleanup in background.
 	bgWg.Add(1)
 	go func() {
 		defer bgWg.Done()
-		ticker := time.NewTicker(10 * time.Minute)
+		ticker := time.NewTicker(2 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
@@ -498,6 +498,16 @@ func runPrewarmPass(ctx context.Context, cli *client.MultiArenaClient, store *ca
 		return
 	}
 	applyPeerDiscovery(peerPool, resp.Peers, resp.PeerAuthTokens)
+
+	// Pin all active-contest manifests and testcase blobs so PruneLRU never evicts them mid-contest (#728).
+	activeHashes := make([]string, 0, len(resp.Targets)*16)
+	for _, target := range resp.Targets {
+		if cas.ValidHash(target.ManifestSha256) {
+			activeHashes = append(activeHashes, target.ManifestSha256)
+		}
+		activeHashes = append(activeHashes, target.OrderedHashes...)
+	}
+	store.SetPinnedHashes(activeHashes)
 
 	warmedNow := 0
 	blobsFetched := 0

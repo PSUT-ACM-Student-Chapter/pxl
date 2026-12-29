@@ -209,7 +209,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	var pySources []string
 	for _, f := range cleaned {
 		base := strings.ToLower(path.Base(f.Path))
-		if base == "build" || base == "run" || strings.HasPrefix(base, ".pxl-checker-") {
+		if base == "build" || base == "run" || strings.HasPrefix(base, ".pxl-checker-") || base == cas.CompileCachePinnedMarker {
 			continue
 		}
 		if isCppSourceExt(f.Path) {
@@ -243,7 +243,7 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	stageFiles := make([]CheckerFile, 0, len(cleaned))
 	for _, f := range cleaned {
 		base := path.Base(f.Path)
-		if strings.HasPrefix(base, ".pxl-checker-") {
+		if strings.HasPrefix(base, ".pxl-checker-") || base == cas.CompileCachePinnedMarker {
 			continue
 		}
 		if runtime == "cpp" && f.Path == entryName {
@@ -304,6 +304,11 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 	if err := os.WriteFile(filepath.Join(stageDir, markerName), []byte(compileOut), 0o600); err != nil {
 		return nil, fmt.Errorf("write checker compile marker: %w", err)
 	}
+	if !isCE {
+		if err := cas.PinCompileCacheDir(stageDir); err != nil {
+			return nil, fmt.Errorf("pin compiled checker cache dir: %w", err)
+		}
+	}
 
 	_ = removeAllWritable(cacheDir)
 	if renameErr := os.Rename(stageDir, cacheDir); renameErr != nil {
@@ -331,6 +336,10 @@ func (e *Engine) CompileCustomChecker(ctx context.Context, spec CustomCheckerSpe
 func readCachedChecker(protocol, runtime string, flags []string, compileKey, cacheDir, entryName string) *CompiledChecker {
 	okMarker := filepath.Join(cacheDir, ".pxl-checker-ok")
 	if out, err := os.ReadFile(okMarker); err == nil {
+		// Self-heal pin marker on pre-existing cached checkers so PruneLRU keeps them warm all contest.
+		if _, pinErr := os.Lstat(filepath.Join(cacheDir, cas.CompileCachePinnedMarker)); os.IsNotExist(pinErr) {
+			_ = cas.PinCompileCacheDir(cacheDir)
+		}
 		now := time.Now()
 		_ = os.Chtimes(okMarker, now, now)
 		_ = os.Chtimes(cacheDir, now, now)

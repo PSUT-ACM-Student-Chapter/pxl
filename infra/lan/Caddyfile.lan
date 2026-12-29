@@ -14,9 +14,9 @@
 		-Server
 	}
 
-	# Keep SSE streams unbuffered for instant submission verdicts & judge live updates.
+	# Keep SSE streams unbuffered for instant submission verdicts, judge updates & balloon runner alerts.
 	@sse {
-		path /api/icpc/*/stream /api/icpc/*/judge/stream /api/ide/contest/events
+		path /api/icpc/*/stream /api/icpc/*/judge/stream /api/icpc/*/balloons/stream /api/ide/contest/events
 	}
 	handle @sse {
 		reverse_proxy arena-lan:3000 {

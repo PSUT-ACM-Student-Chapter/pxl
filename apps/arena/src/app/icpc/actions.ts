@@ -7,6 +7,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
 import { closeIcpcBalloonStreams, publishIcpcBalloonEvent } from "@/lib/icpc-balloon-events";
+import { normalizeBalloonHex, VALID_BALLOON_HEX_RE } from "@/lib/icpc-balloon-palette";
 import { clearJudgeSeatCache, judgeInviteKvKey } from "@/lib/icpc-judge-invite";
 import {
   reindexContestPackagesToCas,
@@ -1633,6 +1634,88 @@ export async function updateIcpcProblemBalloonAction(
     ok: true,
     message: `Updated Problem ${problem.letter} color to ${balloonLabel} (${normalizedHex}).`,
     data: { balloonColor: normalizedHex, balloonLabel },
+  };
+}
+
+export async function bulkUpdateIcpcProblemBalloonsAction(
+  slug: string,
+  items: ReadonlyArray<{ problemId: string; balloonColor: string; balloonLabel: string }>,
+): Promise<ActionResult<{ updatedCount: number }>> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: false, error: "No balloon updates provided." };
+  }
+  if (items.length > 64) {
+    return { ok: false, error: "Too many problems in one batch (max 64)." };
+  }
+
+  const deduped = new Map<string, { problemId: string; balloonColor: string; balloonLabel: string }>();
+  for (const item of items) {
+    if (!item || typeof item.problemId !== "string" || !UUID_RE.test(item.problemId)) {
+      return { ok: false, error: "Invalid problem ID in batch." };
+    }
+    const hex = typeof item.balloonColor === "string" ? normalizeBalloonHex(item.balloonColor) : "";
+    if (!VALID_BALLOON_HEX_RE.test(hex)) {
+      return {
+        ok: false,
+        error: `Invalid hex color "${hex.slice(0, 24)}" — use 6-digit hex like #EF4444.`,
+      };
+    }
+    const label =
+      typeof item.balloonLabel === "string"
+        ? item.balloonLabel.trim().replace(/[\r\n]+/g, " ").slice(0, 40)
+        : "";
+    if (!label) {
+      return { ok: false, error: "Every balloon must have a non-empty color name." };
+    }
+    deduped.set(item.problemId, { problemId: item.problemId, balloonColor: hex, balloonLabel: label });
+  }
+  // Sort deterministically by problemId so concurrent admin saves acquire row locks in the same order.
+  const normalized = Array.from(deduped.values()).sort((a, b) =>
+    a.problemId.localeCompare(b.problemId),
+  );
+
+  const now = new Date();
+  let updatedCount = 0;
+  await db.transaction(async (tx) => {
+    for (const item of normalized) {
+      const updated = await tx
+        .update(icpcProblems)
+        .set({
+          balloonColor: item.balloonColor,
+          balloonLabel: item.balloonLabel,
+          updatedAt: now,
+        })
+        .where(and(eq(icpcProblems.id, item.problemId), eq(icpcProblems.contestId, contest.id)))
+        .returning({ id: icpcProblems.id });
+      if (updated.length > 0) updatedCount += 1;
+    }
+  });
+
+  if (updatedCount === 0) {
+    return { ok: false, error: "No matching problems found in this contest." };
+  }
+
+  invalidateIcpcCache();
+  invalidateContestScoreboardCache(contest.id);
+  invalidateBalloonQueueCache(contest.id, { eventType: "updated" });
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  revalidatePath(`/icpc/${slug}/judge`);
+  revalidatePath(`/icpc/${slug}`);
+  revalidatePath(`/icpc/${slug}/scoreboard`);
+  revalidatePath(`/icpc/${slug}/balloons`);
+  revalidatePath(`/icpc/${slug}/print`);
+  revalidatePath(`/icpc/${slug}/seat-map`);
+  revalidatePath(`/icpc/${slug}/resolver`);
+  return {
+    ok: true,
+    message: `Saved balloon colors & names for ${updatedCount} problem${updatedCount === 1 ? "" : "s"}.`,
+    data: { updatedCount },
   };
 }
 
