@@ -99,17 +99,17 @@ export function SideMenu({
 export function WithSideMenu({ menu, right, children }: { menu: React.ReactNode; right?: React.ReactNode; children: React.ReactNode }) {
   if (!right) {
     return (
-      <div className="grid gap-6 lg:grid-cols-[14.5rem_minmax(0,1fr)] lg:items-start">
-        <aside className="space-y-4 lg:sticky lg:top-20">{menu}</aside>
+      <div data-focus-grid="true" className="grid gap-6 lg:grid-cols-[14.5rem_minmax(0,1fr)] lg:items-start">
+        <aside data-focus-hide="true" className="space-y-4 lg:sticky lg:top-20">{menu}</aside>
         <div className="min-w-0 space-y-6">{children}</div>
       </div>
     );
   }
   return (
-    <div className="grid gap-6 lg:grid-cols-[13rem_minmax(0,1fr)_13rem] lg:items-start">
-      <aside className="order-1 space-y-4 lg:sticky lg:top-20">{menu}</aside>
+    <div data-focus-grid="true" className="grid gap-6 lg:grid-cols-[13rem_minmax(0,1fr)_13rem] lg:items-start">
+      <aside data-focus-hide="true" className="order-1 space-y-4 lg:sticky lg:top-20">{menu}</aside>
       <div className="order-3 min-w-0 space-y-6 lg:order-2">{children}</div>
-      <aside className="order-2 space-y-4 lg:sticky lg:top-20 lg:order-3">{right}</aside>
+      <aside data-focus-hide="true" className="order-2 space-y-4 lg:sticky lg:top-20 lg:order-3">{right}</aside>
     </div>
   );
 }

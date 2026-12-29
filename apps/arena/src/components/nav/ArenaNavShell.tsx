@@ -26,9 +26,10 @@ import {
   type NavMruVariant,
   type StoredNavPrefs,
 } from "@/lib/nav-quick-access";
-import { isChromelessArenaRoute } from "@/lib/route-chrome";
+import { FOCUS_MODE_DATA_KEY, isChromelessArenaRoute } from "@/lib/route-chrome";
 import { Dropdown, isCurrent, type NavItem } from "./Dropdown";
 import { LoadingBar } from "./LoadingBar";
+import { setHtmlData } from "./prefs";
 import {
   trackNavAbandoned,
   trackNavClicked,
@@ -573,6 +574,18 @@ export function ArenaNavShell({
   const pathname = usePathname() || initialPathname;
   const chromeless = isChromelessArenaRoute(pathname);
   const railFlyoutId = useId();
+
+  // Safety guard: if SSR set data-focus-mode="on" for Zen Practice on a route that
+  // fell back to 404, a feature gate, or an empty state with no active FocusModeShell,
+  // clear the attribute immediately after hydration so navigation is never hidden.
+  useEffect(() => {
+    if (
+      document.documentElement.dataset[FOCUS_MODE_DATA_KEY] === "on" &&
+      !document.querySelector("[data-focus-shell='active']")
+    ) {
+      setHtmlData(FOCUS_MODE_DATA_KEY, null);
+    }
+  }, [pathname]);
 
   // During contest lockdown, always keep the minimal locked top header regardless of experiment arm.
   const activeLayout: NavLayoutVariant = isContestLockedForUser ? "control" : layoutVariant;
@@ -1346,6 +1359,7 @@ export function ArenaNavShell({
     <>
       <header
         ref={headerRef}
+        data-focus-hide="true"
         className={`site-header print:hidden sticky top-0 z-40 border-b-[3px] border-line bg-navy pt-[env(safe-area-inset-top)] text-paper${
           dev ? " border-t-4 border-t-amber" : ""
         }`}
@@ -1428,7 +1442,7 @@ export function ArenaNavShell({
         </Suspense>
       </header>
 
-      {banners}
+      <div data-focus-hide="true">{banners}</div>
 
       {/* Main workspace row (left rail/sidebar on desktop for `rail` & `sidebar` variants) */}
       <div className="relative flex min-h-0 flex-1">
@@ -1438,6 +1452,7 @@ export function ArenaNavShell({
             <aside
               aria-label="Arena navigation rail"
               data-tour="nav"
+              data-focus-hide="true"
               className="print:hidden hidden w-16 shrink-0 border-r-2 border-line bg-console text-paper md:block"
             >
               <nav style={stickyRailStyle} className="sticky flex flex-col items-stretch gap-0.5 overflow-y-auto py-1.5">
@@ -1606,6 +1621,7 @@ export function ArenaNavShell({
           <aside
             aria-label="Arena sidebar navigation"
             data-tour="nav"
+            data-focus-hide="true"
             className={`print:hidden hidden shrink-0 border-r-2 border-line bg-panel text-ink md:block ${
               effectiveSidebarCollapsed ? "w-14" : "w-14 lg:w-60"
             }`}
@@ -1707,7 +1723,7 @@ export function ArenaNavShell({
         {/* Primary content column */}
         <div className="flex min-w-0 flex-1 flex-col">
           {children}
-          {footerChrome}
+          <div data-focus-hide="true">{footerChrome}</div>
         </div>
       </div>
     </>

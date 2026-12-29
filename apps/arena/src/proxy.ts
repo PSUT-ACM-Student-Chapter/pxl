@@ -95,6 +95,7 @@ export async function proxy(request: NextRequest) {
 
   baseHeaders.set("x-nonce", nonce);
   baseHeaders.set("x-pathname", pathname);
+  baseHeaders.set("x-search", request.nextUrl.search);
   baseHeaders.set("Content-Security-Policy", csp);
 
   const response =

@@ -35,7 +35,7 @@ import { serverNow } from "@/lib/clock";
 import { dailyWindow } from "@/lib/scoring";
 import { outfitCss } from "@/lib/look-fx";
 import { LOOKS } from "@/lib/looks";
-import { currentLook, currentTheme } from "@/lib/theme";
+import { currentLook, currentTheme, currentZenPractice } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";
 import { cachedLiveContests } from "@/lib/live";
 import { recentTestReactions } from "@/lib/test-accounts";
@@ -171,7 +171,7 @@ import { getActiveLockedIcpcContest, logIcpcLockoutAttempt } from "@/lib/icpc";
 import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
 import { IcpcContestLockoutCard, IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
 import { ArenaRouteMain } from "@/components/RouteChromeShell";
-import { isChromelessArenaRoute } from "@/lib/route-chrome";
+import { isChromelessArenaRoute, shouldPreApplyPracticeFocus } from "@/lib/route-chrome";
 import { JudgePortalChrome } from "@/components/JudgePortalChrome";
 import { isJudgePortalProfile } from "@/lib/lan-profile";
 import { isJudgeSsoConfigured, resolveArenaPublicOrigin, resolveTrustedJudgeOrigin } from "@/lib/sso";
@@ -221,6 +221,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const reqHeaders = await headers();
   const nonce = CF_BEACON_TOKEN ? (reqHeaders.get("x-nonce") ?? undefined) : undefined;
   const reqPathname = reqHeaders.get("x-pathname") || "/";
+  const reqSearch = reqHeaders.get("x-search") || "";
   const isJudgePortal = reqHeaders.get("x-pxl-portal") === "judge" || isJudgePortalProfile();
 
   // Skip ~15 chrome-only DB/cache queries and RSC nav payload on focused chromeless workspaces (e.g. Judge Console).
@@ -309,10 +310,11 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
-  const [policy, theme, look, contestLockdown, contestDayMode, lockedIcpcContest] = await Promise.all([
+  const [policy, theme, look, zenPractice, contestLockdown, contestDayMode, lockedIcpcContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
+    currentZenPractice(),
     getContestLockdown().catch(() => false),
     getContestDayMode().catch(() => ({ ...DEFAULT_CONTEST_DAY_MODE })),
     getActiveLockedIcpcContest(user).catch(() => null),
@@ -882,11 +884,23 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     </>
   );
 
+  const ssrFocusMode = Boolean(
+    zenPractice &&
+      !contestLockdown &&
+      !isContestLockedForUser &&
+      shouldPreApplyPracticeFocus({
+        pathname: reqPathname,
+        search: reqSearch,
+        hasCfHandle: Boolean(member),
+      }),
+  );
+
   return (
     <html
       lang="en"
       data-theme={theme}
       data-look={look.on && !contestLockdown && !isContestLockedForUser ? look.look : undefined}
+      data-focus-mode={ssrFocusMode ? "on" : undefined}
       className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
     >
       <body className="flex min-h-full flex-col overflow-x-clip font-sans antialiased">
@@ -931,7 +945,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             </ArenaRouteMain>
           </ArenaNavShell>
         </ExperimentProvider>
-        <UndoToastHost />
+        <div data-focus-hide="true">
+          <UndoToastHost />
+        </div>
         {!contestLockdown && !isContestLockedForUser && <SolveCelebrationHost />}
         {posthog && (
           <PostHogAnalytics

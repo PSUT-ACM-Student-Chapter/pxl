@@ -17,3 +17,8 @@ export async function currentTheme(): Promise<Theme> {
 export async function currentLook() {
   return pickLook((await cookies()).get("pxl-season")?.value, Date.now());
 }
+
+/** Whether the member opted into "Calm / Zen Practice" (auto-start practice pages in Focus Mode). */
+export async function currentZenPractice(): Promise<boolean> {
+  return (await cookies()).get("pxl-zen")?.value === "1";
+}

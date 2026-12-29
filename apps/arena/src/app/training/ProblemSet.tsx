@@ -50,7 +50,7 @@ function ProblemRow({
                   : "Auto-checked via Codeforces — click Check Solves after submitting"
             }
             className={`grid h-6 w-6 shrink-0 place-items-center border-2 border-line font-pixel text-[9px] ${
-              solved ? "bg-phosphor" : tried ? "bg-amber" : "bg-surface text-ink/40"
+              solved ? "bg-phosphor text-console" : tried ? "bg-amber text-console" : "bg-surface text-ink/40"
             }`}
           >
             {solved ? "✓" : tried ? "!" : "○"}
@@ -64,7 +64,7 @@ function ProblemRow({
               type="submit"
               title={solved ? "Marked solved manually (click to undo)" : "Mark as solved manually"}
               className={`grid h-6 w-6 shrink-0 cursor-pointer place-items-center border-2 border-line font-pixel text-[9px] ${
-                solved ? "bg-phosphor" : tried ? "bg-amber" : "bg-surface hover:bg-beige"
+                solved ? "bg-phosphor text-console" : tried ? "bg-amber text-console" : "bg-surface hover:bg-subtle"
               }`}
             >
               {solved ? "✓" : tried ? "!" : ""}
@@ -85,7 +85,7 @@ function ProblemRow({
           {problem.title} ↗
         </a>
 
-        <span className={`border border-line/60 px-1.5 py-0.5 font-pixel text-[7px] ${solved ? "bg-phosphor" : "bg-beige/60 text-ink/75"}`}>
+        <span className={`border border-line/60 px-1.5 py-0.5 font-pixel text-[7px] ${solved ? "bg-phosphor text-console" : "bg-panel text-ink/75"}`}>
           +{xp} XP
         </span>
 
@@ -148,14 +148,18 @@ export function ProblemSet({
   problems,
   statuses,
   hasCfHandle,
+  blindSolve,
 }: {
   track: string;
   itemId: string;
   problems: TrackProblem[];
   statuses: Record<string, ProblemStatus>;
   hasCfHandle: boolean;
+  /** Controlled by FocusModeShell's Blind Solve toggle when present. */
+  blindSolve?: boolean;
 }) {
-  const [hideRatings, setHideRatings] = useState(false);
+  const [localHideRatings, setLocalHideRatings] = useState(false);
+  const hideRatings = blindSolve ?? localHideRatings;
   const [state, action, pending] = useActionState<TrainingState, FormData>(syncLectureSolves, undefined);
 
   const solvedCount = problems.filter((p) => statuses[p.id]?.status === "solved").length;
@@ -210,9 +214,11 @@ export function ProblemSet({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setHideRatings((v) => !v)} className="chip cursor-pointer">
-            {hideRatings ? "👁 SHOW RATINGS" : "🙈 HIDE RATINGS"}
-          </button>
+          {blindSolve === undefined && (
+            <button type="button" onClick={() => setLocalHideRatings((v) => !v)} className="chip cursor-pointer">
+              {hideRatings ? "👁 SHOW RATINGS" : "🙈 HIDE RATINGS"}
+            </button>
+          )}
           {hasCfHandle && (
             <form onSubmit={onSync}>
               <input type="hidden" name="track" value={track} />

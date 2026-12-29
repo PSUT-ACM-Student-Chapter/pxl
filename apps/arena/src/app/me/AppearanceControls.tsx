@@ -12,23 +12,32 @@ const THEME_OPTIONS: { id: Theme; icon: string; label: string }[] = [
   { id: "dark", icon: "☾", label: "Dark" },
 ];
 
+function readZenCookie(): boolean | null {
+  const match = document.cookie.match(/(?:^|;\s*)pxl-zen=([^;]+)/);
+  if (!match) return null;
+  return match[1] === "1";
+}
+
 /**
- * Interactive Theme (System / Light / Dark) and Seasonal Effects controls for
- * `/me` Appearance & Privacy, staying synced with navbar `ThemeToggle`, `LookFx`, and `FallingGifts`.
+ * Interactive Theme (System / Light / Dark), Seasonal Effects, and Calm / Zen Practice
+ * controls for `/me` Appearance & Privacy, staying synced with navbar `ThemeToggle`, `LookFx`, and `FallingGifts`.
  */
 export function AppearanceControls({
   initialTheme,
   initialLook,
   initialLookOn,
   lookLabel,
+  initialZenPractice = false,
 }: {
   initialTheme: Theme;
   initialLook: Look;
   initialLookOn: boolean;
   lookLabel: string;
+  initialZenPractice?: boolean;
 }) {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [seasonOn, setSeasonOn] = useState<boolean>(initialLookOn);
+  const [zenOn, setZenOn] = useState<boolean>(initialZenPractice);
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
@@ -38,6 +47,8 @@ export function AppearanceControls({
         setTheme(domTheme);
       }
       setSeasonOn(Boolean(document.documentElement.dataset.look));
+      const zenCookie = readZenCookie();
+      if (zenCookie !== null) setZenOn(zenCookie);
     }, 0);
     const onThemeSync = (e: Event) => {
       const next = (e as CustomEvent<Theme>).detail;
@@ -85,6 +96,12 @@ export function AppearanceControls({
     window.dispatchEvent(new CustomEvent<boolean>("pxl:fx", { detail: next }));
   };
 
+  const toggleZen = () => {
+    const next = !zenOn;
+    setZenOn(next);
+    savePref("pxl-zen", next ? "1" : "0");
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -123,6 +140,29 @@ export function AppearanceControls({
             );
           })}
         </div>
+      </div>
+
+      <div id="zen" className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-3 scroll-mt-20">
+        <div>
+          <p id="zen-practice-label" className="text-sm font-semibold text-title">
+            Calm / Zen Practice
+          </p>
+          <p className="text-xs text-ink/70">
+            Start Daily Gud, HIIT, Git Gud, and Training lectures in distraction-free Focus Mode automatically.
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={zenOn}
+          aria-labelledby="zen-practice-label"
+          onClick={toggleZen}
+          className={`inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-[2px] border-2 px-3 py-1 text-xs font-semibold transition-colors pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber sm:min-h-8 ${
+            zenOn ? "border-line bg-phosphor/30 text-title" : "border-line-soft bg-panel text-ink/75 hover:border-line"
+          }`}
+        >
+          <span>{zenOn ? "ON" : "OFF"}</span>
+        </button>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-3">

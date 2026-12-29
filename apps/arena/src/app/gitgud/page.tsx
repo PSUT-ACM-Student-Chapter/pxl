@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { GitGud } from "@/components/GitGud";
 import { Pxl } from "@/components/Pxl";
 import { Window } from "@/components/Window";
-import { Badge, type BadgeTone, ButtonLink, PageHeader, ProblemRow } from "@/components/ui";
+import { Badge, type BadgeTone, ButtonLink, FocusModeShell, PageHeader, ProblemRow } from "@/components/ui";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
@@ -16,6 +16,7 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { activeQuest, recentQuests, versionsOf, weekGp } from "@/lib/quests";
 import { comboMultiplier, isDoubleWeek, PROBLEM_RATINGS } from "@/lib/scoring";
+import { currentZenPractice } from "@/lib/theme";
 import { Suspense } from "react";
 import { Gimme, Retry, RetryLoading, Upsolve } from "./practice-tabs";
 import { Sheet } from "./sheet-tab";
@@ -39,9 +40,8 @@ const STATUS_TONE: Record<string, BadgeTone> = {
 };
 
 export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">) {
-  const sp = await searchParams;
+  const [sp, me, zenPractice] = await Promise.all([searchParams, requireUser(), currentZenPractice()]);
   if (typeof sp.tab === "string" && MOVED[sp.tab]) redirect(MOVED[sp.tab]);
-  const me = await requireUser();
   const tab = (GIT_GUD_SECTIONS.find((t) => t.id === sp.tab)?.id ?? "quest") as Tab;
   const myRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
   // ?rating=1400&topic=dp: preset the picker (PROGRESS links here).
@@ -55,11 +55,13 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        icon={<Pxl mood="wow" size={56} />}
-        title="Git Gud"
-        subtitle="Roll a quest at your rating, filter with Gimme, clear Upsolve leftovers, or work through the CP-31 sheet."
-      />
+      <div data-focus-hide="true">
+        <PageHeader
+          icon={<Pxl mood="wow" size={56} />}
+          title="Git Gud"
+          subtitle="Roll a quest at your rating, filter with Gimme, clear Upsolve leftovers, or work through the CP-31 sheet."
+        />
+      </div>
 
       <WithSideMenu
         menu={
@@ -89,20 +91,51 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
                 </p>
               </Window>
             ) : tab === "quest" ? (
-              <QuestTab userId={me.id} active={quest} combo={me.questCombo} defaultRating={presetRating} defaultTag={presetTag} />
+              <QuestTab
+                userId={me.id}
+                active={quest}
+                combo={me.questCombo}
+                defaultRating={presetRating}
+                defaultTag={presetTag}
+                defaultFocused={zenPractice}
+              />
             ) : tab === "sheet" ? (
-              <Sheet sp={sp} userId={me.id} cfRating={me.cfRating} />
+              <FocusModeShell
+                key="sheet"
+                title="CP-31 Sheet"
+                subtitle="Structured problem ladder"
+                mode="practice"
+                defaultFocused={false}
+              >
+                <Sheet sp={sp} userId={me.id} cfRating={me.cfRating} />
+              </FocusModeShell>
             ) : tab === "gimme" ? (
-              <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
+              <FocusModeShell
+                key="gimme"
+                title="Gimme"
+                subtitle="Filtered problem picker"
+                mode="practice"
+                defaultFocused={false}
+              >
+                <Gimme sp={sp} userId={me.id} myRating={Math.min(3500, Math.max(800, Math.round((me.cfRating || 800) / 100) * 100))} />
+              </FocusModeShell>
             ) : (
               // Contest leftovers, then problems you tried and never got accepted.
-              <>
-                <Upsolve userId={me.id} />
-                {/* Codeforces can be slow: show the rest of the page first, then stream this in. */}
-                <Suspense fallback={<RetryLoading />}>
-                  <Retry userId={me.id} handle={me.cfHandle!} />
-                </Suspense>
-              </>
+              <FocusModeShell
+                key="upsolve"
+                title="Upsolve & Retry"
+                subtitle="Contest leftovers & unfinished attempts"
+                mode="practice"
+                defaultFocused={false}
+              >
+                <div className="space-y-6">
+                  <Upsolve userId={me.id} />
+                  {/* Codeforces can be slow: show the rest of the page first, then stream this in. */}
+                  <Suspense fallback={<RetryLoading />}>
+                    <Retry userId={me.id} handle={me.cfHandle!} />
+                  </Suspense>
+                </div>
+              </FocusModeShell>
             )}
         </section>
       </WithSideMenu>
@@ -148,12 +181,14 @@ async function QuestTab({
   combo,
   defaultRating,
   defaultTag,
+  defaultFocused,
 }: {
   userId: string;
   active: Awaited<ReturnType<typeof activeQuest>> | null;
   combo: number;
   defaultRating: number;
   defaultTag: string;
+  defaultFocused: boolean;
 }) {
   const [recent, now, me, versions] = await Promise.all([
     recentQuests(userId, 8),
@@ -167,7 +202,7 @@ async function QuestTab({
     <div className="space-y-6">
       {wake && (
         // A gentle nudge, not a whole window: one line and a warm-up problem.
-        <div className="flex flex-wrap items-center gap-3 border-2 border-line bg-amber/25 px-3 py-2">
+        <div data-focus-hide="true" className="flex flex-wrap items-center gap-3 border-2 border-line bg-amber/25 px-3 py-2">
           <Pxl mood="sleep" size={36} animate={false} />
           <p className="min-w-0 flex-1 font-term text-lg leading-snug">
             zzz… {wake.days == null ? "you haven't solved anything yet." : `${wake.days} days since your last solve.`} PXL missed you.
@@ -184,54 +219,56 @@ async function QuestTab({
           {wake.problem && <QuestThis problemKey={wake.problem.key} compact />}
         </div>
       )}
-      <Window title="Gitgud Quest" tour="gg-roll">
-        <GitGud
-          quest={
-            active && {
-              problemKey: active.problemKey,
-              problemName: active.problemName,
-              problemRating: active.problemRating,
-              tags: active.tags,
-              rolledAt: active.rolledAt.getTime(),
-              rerolls: active.rerolls,
-              comboBefore: active.comboBefore,
-              ratingAtRoll: active.ratingAtRoll,
-              position: parsePositions(active.chosenTag) ? positionsLabel(matchingPositions(parsePositions(active.chosenTag)!, active.problemKey.split("-")[1])) : null,
-              ratingRange: active.chosenRatingTo ? ratingLabel(active.chosenRating, active.chosenRatingTo) : null,
-              versions: versions.map((v) => ({ key: v.key, index: v.index, rating: v.rating })),
-            }
+      <GitGud
+        quest={
+          active && {
+            problemKey: active.problemKey,
+            problemName: active.problemName,
+            problemRating: active.problemRating,
+            tags: active.tags,
+            rolledAt: active.rolledAt.getTime(),
+            rerolls: active.rerolls,
+            comboBefore: active.comboBefore,
+            ratingAtRoll: active.ratingAtRoll,
+            position: parsePositions(active.chosenTag) ? positionsLabel(matchingPositions(parsePositions(active.chosenTag)!, active.problemKey.split("-")[1])) : null,
+            ratingRange: active.chosenRatingTo ? ratingLabel(active.chosenRating, active.chosenRatingTo) : null,
+            versions: versions.map((v) => ({ key: v.key, index: v.index, rating: v.rating })),
           }
-          combo={combo}
-          defaultRating={defaultRating}
-          defaultTag={defaultTag}
-          serverNow={now}
-        />
-      </Window>
-      <Window title="Recent Gitguds" tour="gg-log">
-        {recent.length === 0 ? (
-          <Empty>no finished gitguds yet. roll one above and solve it on Codeforces.</Empty>
-        ) : (
-          <ul className="divide-y divide-line-soft">
-            {recent.map((q) => (
-              <ProblemRow
-                key={q.id}
-                code={q.problemKey.replace("-", "")}
-                name={q.problemName}
-                href={problemUrl(q.problemKey)}
-                rating={q.problemRating}
-                leading={
-                  <Badge tone={STATUS_TONE[q.status] ?? "neutral"} className="w-20 justify-center">
-                    {q.status}
-                  </Badge>
-                }
-                actions={
-                  q.gp ? <span className="font-pixel text-[9px] text-acm-dark">+{q.gp} GP</span> : undefined
-                }
-              />
-            ))}
-          </ul>
-        )}
-      </Window>
+        }
+        combo={combo}
+        defaultRating={defaultRating}
+        defaultTag={defaultTag}
+        serverNow={now}
+        focusEnabled
+        defaultFocused={defaultFocused}
+      />
+      <div data-focus-hide="true">
+        <Window title="Recent Gitguds" tour="gg-log">
+          {recent.length === 0 ? (
+            <Empty>no finished gitguds yet. roll one above and solve it on Codeforces.</Empty>
+          ) : (
+            <ul className="divide-y divide-line-soft">
+              {recent.map((q) => (
+                <ProblemRow
+                  key={q.id}
+                  code={q.problemKey.replace("-", "")}
+                  name={q.problemName}
+                  href={problemUrl(q.problemKey)}
+                  rating={q.problemRating}
+                  leading={
+                    <Badge tone={STATUS_TONE[q.status] ?? "neutral"} className="w-20 justify-center">
+                      {q.status}
+                    </Badge>
+                  }
+                  actions={
+                    q.gp ? <span className="font-pixel text-[9px] text-acm-dark">+{q.gp} GP</span> : undefined
+                  }
+                />
+              ))}
+            </ul>
+          )}
+        </Window>
+      </div>
     </div>
   );
 }
