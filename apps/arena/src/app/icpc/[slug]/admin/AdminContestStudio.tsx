@@ -18,8 +18,10 @@ import {
 } from "@/lib/icpc-blind-hour";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
+import type { StudioSectionKey } from "@/lib/icpc-studio-sections";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
+import { useStudioLazySections } from "./_hooks/useStudioLazySections";
 import type { NativeEngineSummaryData } from "./NativeEnginePanel";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
@@ -146,6 +148,7 @@ export function AdminContestStudio({
   initialTab = "overview",
   initialInfraSub = "engine",
   initialAnchor = null,
+  initialLoadedSections = [],
   arrivedFromFlow = false,
   ceremonyConfig = DEFAULT_CEREMONY_CONFIG,
   contest,
@@ -153,10 +156,10 @@ export function AdminContestStudio({
   teams,
   serverNowMs,
   balloonSummary,
-  availableForms,
+  availableForms: ssrAvailableForms,
   linkedForm = null,
   canManageForms = false,
-  domjudge,
+  domjudge: ssrDomjudge,
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
   initialStaff = [],
   initialRolePolicy = DEFAULT_ICPC_ROLE_POLICY,
@@ -164,22 +167,22 @@ export function AdminContestStudio({
   initialRunnerShareRef = null,
   initialJudgeInvite = null,
   initialJudgeRequests = { pending: [], activeLabPasses: [], activeDomjudgeGrants: [] },
-  pastJudgeContests = [],
+  pastJudgeContests: ssrPastJudgeContests = [],
   canGrantDomjudge = false,
   baseUrl = "https://arena.psutacm.com",
-  globalPolicyRoles = [],
+  globalPolicyRoles: ssrGlobalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
   codeArchivePolicy = DEFAULT_CODE_ARCHIVE_POLICY,
-  codeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
+  codeArchiveStats: ssrCodeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
   nativeEngine = null,
   workerFleet = null,
-  casPrewarmStatus = null,
-  testcasePreviews = [],
+  casPrewarmStatus: ssrCasPrewarmStatus = null,
+  testcasePreviews: ssrTestcasePreviews = [],
   shadowDiff = null,
-  clusterTopology = null,
+  clusterTopology: ssrClusterTopology = null,
   initialProtectionMode = false,
-  auditLog = [],
+  auditLog: ssrAuditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
@@ -187,13 +190,14 @@ export function AdminContestStudio({
   initialContestLockdown = false,
   initialProdDeployPaused = false,
   canPauseProdDeploys = false,
-  initialScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
+  initialScalingSettings: ssrScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
   initialContestDayMode = DEFAULT_CONTEST_DAY_MODE,
   isNonProd = false,
 }: {
   initialTab?: StudioTab;
   initialInfraSub?: InfraSubTab;
   initialAnchor?: string | null;
+  initialLoadedSections?: StudioSectionKey[];
   arrivedFromFlow?: boolean;
   ceremonyConfig?: IcpcCeremonyConfig;
   contest: StudioContest;
@@ -247,6 +251,47 @@ export function AdminContestStudio({
   initialContestDayMode?: ContestDayModeConfig;
   isNonProd?: boolean;
 }) {
+  const lazySections = useStudioLazySections({
+    slug: contest.slug,
+    refreshEpoch: serverNowMs,
+    initialLoadedSections,
+    availableForms: ssrAvailableForms,
+    auditLog: ssrAuditLog,
+    codeArchiveStats: ssrCodeArchiveStats,
+    pastJudgeContests: ssrPastJudgeContests,
+    globalPolicyRoles: ssrGlobalPolicyRoles,
+    casPrewarmStatus: ssrCasPrewarmStatus,
+    testcasePreviews: ssrTestcasePreviews,
+    clusterTopology: ssrClusterTopology,
+    initialScalingSettings: ssrScalingSettings,
+    domjudge: ssrDomjudge,
+  });
+  const {
+    availableForms,
+    auditLog,
+    codeArchiveStats,
+    pastJudgeContests,
+    globalPolicyRoles,
+    casPrewarmStatus,
+    testcasePreviews,
+    clusterTopology,
+    scalingSettings: initialScalingSettings,
+    domjudge,
+    ensureSection,
+  } = lazySections;
+
+  const [announcements, setAnnouncements] = useState(contest.announcements);
+  useEffect(() => {
+    const t = setTimeout(() => setAnnouncements(contest.announcements), 0);
+    return () => clearTimeout(t);
+  }, [contest.announcements]);
+
+  const [projectorKey, setProjectorKey] = useState<string | null>(contest.projectorKey);
+  useEffect(() => {
+    const t = setTimeout(() => setProjectorKey(contest.projectorKey), 0);
+    return () => clearTimeout(t);
+  }, [contest.projectorKey]);
+
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
@@ -282,6 +327,14 @@ export function AdminContestStudio({
     const t = setTimeout(() => setStudioStaff(initialStaff), 0);
     return () => clearTimeout(t);
   }, [initialStaff]);
+  const studioStaffWithPush = useMemo(() => {
+    const counts = lazySections.staffPushCounts;
+    if (!counts) return studioStaff;
+    return studioStaff.map((s) => ({
+      ...s,
+      pushDeviceCount: counts[s.userId] ?? s.pushDeviceCount ?? 0,
+    }));
+  }, [studioStaff, lazySections.staffPushCounts]);
 
   const handleJudgeRequestDecided = useCallback(
     (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => {
@@ -373,6 +426,54 @@ export function AdminContestStudio({
           domjudge.contestLinkStatus === "not_found" ||
           domjudge.pressure !== "ok")),
   );
+
+  // Lazily hydrate heavy non-active Studio sections on demand (cached until router.refresh()).
+  useEffect(() => {
+    if (
+      tab === "teams" &&
+      teamsView === "import" &&
+      canManageForms &&
+      !lazySections.loaded.forms &&
+      !lazySections.errors.forms
+    ) {
+      void ensureSection("forms");
+    } else if (tab === "settings") {
+      if (!linkedForm && canManageForms && !lazySections.loaded.forms && !lazySections.errors.forms) {
+        void ensureSection("forms");
+      }
+      if (settingsView === "audit" && !lazySections.loaded.audit && !lazySections.errors.audit) {
+        void ensureSection("audit");
+      }
+    } else if (tab === "ceremony" && !lazySections.loaded.ceremony && !lazySections.errors.ceremony) {
+      void ensureSection("ceremony");
+    } else if (tab === "roles" && !lazySections.loaded.roles && !lazySections.errors.roles) {
+      void ensureSection("roles");
+    } else if (tab === "infra") {
+      if (!lazySections.loaded.infra && !lazySections.errors.infra) void ensureSection("infra");
+      if (
+        domjudgeOpsOpen &&
+        domjudge.configured &&
+        domjudge.skipped &&
+        !lazySections.loaded.domjudge &&
+        !lazySections.errors.domjudge
+      ) {
+        void ensureSection("domjudge");
+      }
+    }
+  }, [
+    tab,
+    teamsView,
+    settingsView,
+    domjudgeOpsOpen,
+    canManageForms,
+    linkedForm,
+    domjudge.configured,
+    domjudge.skipped,
+    lazySections.loaded,
+    lazySections.errors,
+    ensureSection,
+  ]);
+
   const { manualChecks } = useStudioFlowPrefs(contest.id);
   const [launchGateOpen, setLaunchGateOpen] = useState(false);
   const clockBaseMs = Math.max(serverNowMs, runnerServerNowMs);
@@ -415,7 +516,7 @@ export function AdminContestStudio({
   const flowReport = useMemo(
     () =>
       evaluateStudioFlow({
-        contest,
+        contest: { ...contest, projectorKey },
         problems,
         teams,
         balloonSummary,
@@ -423,7 +524,7 @@ export function AdminContestStudio({
         serverNowMs: effectiveNowMs,
         manualChecks,
       }),
-    [contest, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
+    [contest, projectorKey, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
   );
 
   const [pendingJump, setPendingJump] = useState<{ anchorId: string | null; nonce: number }>({
@@ -1222,11 +1323,14 @@ export function AdminContestStudio({
 
   // Teams & Forms state
   const [selectedFormId, setSelectedFormId] = useState(availableForms[0]?.id ?? "");
+  const effectiveSelectedFormId = availableForms.some((f) => f.id === selectedFormId)
+    ? selectedFormId
+    : (availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
   const [revealPasscodes, setRevealPasscodes] = useState(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
 
-  const selectedForm = availableForms.find((f) => f.id === selectedFormId);
+  const selectedForm = availableForms.find((f) => f.id === effectiveSelectedFormId);
   const filteredTeams = teamQuery.trim()
     ? teams.filter((t) => {
         const q = teamQuery.toLowerCase();
@@ -1468,6 +1572,7 @@ export function AdminContestStudio({
       const MAX_CHUNKED_BYTES = 250 * 1024 * 1024;
       let okCount = 0;
       let errCount = preErrors.length;
+      let sawAmbiguousOutcome = false;
       const failedSourceFiles = new Set<File>();
       const singleEndpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload`;
       const chunkEndpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload/chunk`;
@@ -1492,6 +1597,7 @@ export function AdminContestStudio({
 
         setUploadLog((prev) => prev.map((x) => (x.id === job.id ? { ...x, status: "uploading" } : x)));
 
+        let sawAmbiguousInJob = false;
         if (job.blob.size <= CHUNK_SIZE) {
           const fd = new FormData();
           fd.set("letter", job.letter);
@@ -1509,7 +1615,6 @@ export function AdminContestStudio({
               setUploadLog((prev) =>
                 prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
               );
-              router.refresh();
             } else {
               errCount++;
               failedSourceFiles.add(job.sourceFile);
@@ -1518,7 +1623,7 @@ export function AdminContestStudio({
                   x.id === job.id ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
                 ),
               );
-              if (res.status === 502 || res.status === 504) router.refresh();
+              if (res.status === 502 || res.status === 504) sawAmbiguousInJob = true;
             }
           } catch {
             errCount++;
@@ -1530,8 +1635,9 @@ export function AdminContestStudio({
                   : x,
               ),
             );
-            router.refresh();
+            sawAmbiguousInJob = true;
           }
+          if (sawAmbiguousInJob) sawAmbiguousOutcome = true;
           continue;
         }
 
@@ -1592,13 +1698,12 @@ export function AdminContestStudio({
                   setUploadLog((prev) =>
                     prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
                   );
-                  router.refresh();
                 }
                 break;
               }
               lastErr = data?.error ?? `HTTP ${res.status}`;
               if (isFinalChunk && (res.status === 502 || res.status === 504)) {
-                router.refresh();
+                sawAmbiguousOutcome = true;
               }
               // Do not retry 4xx validation errors
               if (res.status >= 400 && res.status < 500) break;
@@ -1606,7 +1711,7 @@ export function AdminContestStudio({
               lastErr = isFinalChunk
                 ? "Final sync timed out — check if problem already appeared below."
                 : "Network error while sending chunk.";
-              if (isFinalChunk) router.refresh();
+              if (isFinalChunk) sawAmbiguousOutcome = true;
             }
             if (attempt < maxAttempts - 1) {
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
@@ -1625,7 +1730,7 @@ export function AdminContestStudio({
         }
       }
 
-      if (okCount > 0) router.refresh();
+      if (okCount > 0 || sawAmbiguousOutcome) router.refresh();
       // Keep only files that failed so retrying does not duplicate already-imported problems.
       setUploadFiles((prev) => prev.filter((f) => failedSourceFiles.has(f)));
 
@@ -2381,6 +2486,13 @@ export function AdminContestStudio({
           domjudge={domjudge}
           domjudgeOpsOpen={domjudgeOpsOpen}
           onToggleDomjudgeOps={() => setDomjudgeOpsOpen((v) => !v)}
+          infraLoaded={Boolean(lazySections.loaded.infra)}
+          infraLoading={Boolean(lazySections.loading.infra)}
+          infraError={lazySections.errors.infra ?? null}
+          onRetryInfra={() => void ensureSection("infra", { force: true })}
+          domjudgeLoading={Boolean(lazySections.loading.domjudge)}
+          domjudgeError={lazySections.errors.domjudge ?? null}
+          onRetryDomjudge={() => void ensureSection("domjudge", { force: true })}
           liveTelemetry={liveTelemetry}
           pending={pending}
           confirmDangerAction={confirmDangerAction}
@@ -2427,11 +2539,15 @@ export function AdminContestStudio({
           teamCount={teams.length}
           contestantMemberCount={teams.reduce((sum, t) => sum + t.members.length, 0)}
           showSubmissionDetails={contest.showSubmissionDetails}
-          initialStaff={studioStaff}
+          initialStaff={studioStaffWithPush}
           onStaffChange={setStudioStaff}
           initialRolePolicy={initialRolePolicy}
           globalPolicyRoles={globalPolicyRoles}
           canManagePolicy={canManageJudgePolicy}
+          rolesLoading={Boolean(lazySections.loading.roles)}
+          rolesLoaded={Boolean(lazySections.loaded.roles)}
+          rolesError={lazySections.errors.roles ?? null}
+          onRetryRoles={() => void ensureSection("roles", { force: true })}
           onOpenTeamsTab={() => selectTab("teams")}
         />
       )}
@@ -3109,7 +3225,9 @@ export function AdminContestStudio({
                         notify(res);
                         if (res.ok) {
                           setAnnText("");
-                          router.refresh();
+                          if (res.data?.announcements) {
+                            setAnnouncements(res.data.announcements);
+                          }
                         }
                       })
                     }
@@ -3118,13 +3236,13 @@ export function AdminContestStudio({
                     PIN
                   </button>
                 </div>
-                {contest.announcements.length === 0 ? (
+                {announcements.length === 0 ? (
                   <p className="border border-dashed border-line/35 bg-surface px-3 py-2.5 font-term text-sm text-ink/60">
                     No active announcements pinned.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {contest.announcements.map((a) => (
+                    {announcements.map((a) => (
                       <div
                         key={a.id}
                         className={`flex items-center justify-between gap-2 border px-3 py-2 text-sm ${
@@ -3146,7 +3264,9 @@ export function AdminContestStudio({
                             start(async () => {
                               const res = await removeIcpcAnnouncementAction(contest.slug, a.id);
                               notify(res);
-                              if (res.ok) router.refresh();
+                              if (res.ok && res.data?.announcements) {
+                                setAnnouncements(res.data.announcements);
+                              }
                             })
                           }
                           className="font-mono text-xs text-signal underline shrink-0"
@@ -3168,7 +3288,7 @@ export function AdminContestStudio({
                     </p>
                   </div>
                   <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
-                    {contest.projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
+                    {projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
                   </span>
                 </div>
 
@@ -3177,18 +3297,24 @@ export function AdminContestStudio({
                     type="button"
                     disabled={pending}
                     onClick={() =>
-                      runAction(() => setProjectorKeyAction(contest.slug, "rotate"))
+                      start(async () => {
+                        const res = await setProjectorKeyAction(contest.slug, "rotate");
+                        notify(res);
+                        if (res.ok && res.data) {
+                          setProjectorKey(res.data.projectorKey);
+                        }
+                      })
                     }
                     className="btn btn-primary text-xs"
                   >
-                    {contest.projectorKey ? "ROTATE PROJECTOR KEY" : "GENERATE PROJECTOR LINK"}
+                    {projectorKey ? "ROTATE PROJECTOR KEY" : "GENERATE PROJECTOR LINK"}
                   </button>
-                  {contest.projectorKey && (
+                  {projectorKey && (
                     <>
                       <button
                         type="button"
                         onClick={async () => {
-                          const url = `${window.location.origin}/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
+                          const url = `${window.location.origin}/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(projectorKey)}`;
                           try {
                             if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
                             await navigator.clipboard.writeText(url);
@@ -3202,7 +3328,7 @@ export function AdminContestStudio({
                         COPY LINK
                       </button>
                       <Link
-                        href={`/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
+                        href={`/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(projectorKey)}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="btn btn-ghost text-xs"
@@ -3212,7 +3338,15 @@ export function AdminContestStudio({
                       <button
                         type="button"
                         disabled={pending}
-                        onClick={() => runAction(() => setProjectorKeyAction(contest.slug, "revoke"))}
+                        onClick={() =>
+                          start(async () => {
+                            const res = await setProjectorKeyAction(contest.slug, "revoke");
+                            notify(res);
+                            if (res.ok && res.data) {
+                              setProjectorKey(res.data.projectorKey);
+                            }
+                          })
+                        }
                         className="font-mono text-xs text-signal underline"
                       >
                         Revoke
@@ -4569,13 +4703,32 @@ export function AdminContestStudio({
               className="border-2 border-line bg-panel p-5 space-y-3"
             >
               <h3 className="font-pixel text-xs text-title">IMPORT TEAMS FROM ARENA FORM</h3>
-              {availableForms.length === 0 ? (
+              {lazySections.errors.forms ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{lazySections.errors.forms}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("forms", { force: true })}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : lazySections.loading.forms || (canManageForms && !lazySections.loaded.forms) ? (
+                <p role="status" aria-live="polite" className="font-mono text-xs text-ink/65">
+                  Loading Arena forms…
+                </p>
+              ) : availableForms.length === 0 ? (
                 <p className="font-term text-base text-ink/70">No Arena forms found yet.</p>
               ) : (
                 <>
                   <select
                     name="formId"
-                    value={selectedFormId}
+                    value={effectiveSelectedFormId}
                     onChange={(e) => setSelectedFormId(e.target.value)}
                     className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                   >
@@ -4935,10 +5088,12 @@ export function AdminContestStudio({
           {/* Roster Table */}
           {teamsView === "roster" && (
           <div id="studio-teams-roster" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
-            {(!domjudge.configured ||
-              !domjudge.ok ||
-              !contest.domjudgeContestId ||
-              domjudge.contestLinkStatus === "not_found") && (
+            {(nativeEngine?.judgeBackend ?? contest.judgeBackend) !== "native" &&
+              !domjudge.skipped &&
+              (!domjudge.configured ||
+                !domjudge.ok ||
+                !contest.domjudgeContestId ||
+                domjudge.contestLinkStatus === "not_found") && (
               <div
                 role="status"
                 className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3 py-2 font-term text-sm text-ink"
@@ -4988,13 +5143,15 @@ export function AdminContestStudio({
                   title={
                     !domjudge.configured
                       ? "DOMjudge env vars are not configured on this server"
-                      : !domjudge.ok
-                        ? "DOMjudge backend is currently unreachable"
-                        : !contest.domjudgeContestId
-                          ? "Link or create a DOMjudge Contest ID in Settings first"
-                          : domjudge.contestLinkStatus === "not_found"
-                            ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
-                            : undefined
+                      : domjudge.skipped
+                        ? "Sync roster to optional backup DOMjudge contest"
+                        : !domjudge.ok
+                          ? "DOMjudge backend is currently unreachable"
+                          : !contest.domjudgeContestId
+                            ? "Link or create a DOMjudge Contest ID in Settings first"
+                            : domjudge.contestLinkStatus === "not_found"
+                              ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
+                              : undefined
                   }
                   onClick={() =>
                     runAction(
@@ -5183,6 +5340,10 @@ export function AdminContestStudio({
           upsolvingPolicy={upsolvingPolicy}
           codeArchivePolicy={codeArchivePolicy}
           codeArchiveStats={codeArchiveStats}
+          ceremonyLoading={Boolean(lazySections.loading.ceremony)}
+          ceremonyLoaded={Boolean(lazySections.loaded.ceremony)}
+          ceremonyError={lazySections.errors.ceremony ?? null}
+          onRetryCeremony={() => void ensureSection("ceremony", { force: true })}
           pending={pending}
           onRunAction={runAction}
           onNotify={notify}
@@ -5206,7 +5367,7 @@ export function AdminContestStudio({
                 ["schedule", "Schedule & Details"],
                 ["policy", "Judge & IDE Policy"],
                 ["adjustments", "Penalty Adjustments"],
-                ["audit", `Audit Log (${auditLog.length})`],
+                ["audit", lazySections.loaded.audit ? `Audit Log (${auditLog.length})` : "Audit Log"],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -5227,12 +5388,37 @@ export function AdminContestStudio({
           {settingsView === "audit" && (
             <section id="studio-audit-log" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
               <div>
-                <h2 className="font-pixel text-sm text-title">CONTEST AUDIT LOG (LATEST {auditLog.length})</h2>
+                <h2 className="font-pixel text-sm text-title">
+                  CONTEST AUDIT LOG{lazySections.loaded.audit ? ` (LATEST ${auditLog.length})` : ""}
+                </h2>
                 <p className="font-term text-base text-ink/70">
                   Append-only record of manual verdicts, overrides, freeze/unfreeze actions, clock shifts, status changes, and team penalty/DQ adjustments.
                 </p>
               </div>
-              {auditLog.length === 0 ? (
+              {lazySections.errors.audit ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{lazySections.errors.audit}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("audit", { force: true })}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : lazySections.loading.audit || !lazySections.loaded.audit ? (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="border border-line/25 bg-surface px-4 py-6 text-center font-mono text-xs text-ink/65"
+                >
+                  Loading contest audit log…
+                </p>
+              ) : auditLog.length === 0 ? (
                 <p className="border border-line/25 bg-surface px-4 py-6 text-center font-mono text-xs text-ink/65">
                   No critical judge or admin actions recorded yet for this contest.
                 </p>
@@ -5506,7 +5692,25 @@ export function AdminContestStudio({
                   >
                     {pending ? "Creating…" : "+ Create & link registration form"}
                   </Button>
-                  {availableForms.length > 0 && (
+                  {lazySections.errors.forms ? (
+                    <span
+                      role="alert"
+                      className="inline-flex items-center gap-2 border border-signal/50 bg-signal/10 px-2.5 py-1.5 font-mono text-xs text-rose-800 dark:text-rose-200"
+                    >
+                      <span>{lazySections.errors.forms}</span>
+                      <button
+                        type="button"
+                        onClick={() => void ensureSection("forms", { force: true })}
+                        className="font-bold underline"
+                      >
+                        Retry
+                      </button>
+                    </span>
+                  ) : lazySections.loading.forms || !lazySections.loaded.forms ? (
+                    <span role="status" aria-live="polite" className="font-mono text-xs text-ink/65">
+                      Loading existing forms…
+                    </span>
+                  ) : availableForms.length > 0 ? (
                     <select
                       aria-label="Link existing Arena Form"
                       defaultValue=""
@@ -5526,7 +5730,7 @@ export function AdminContestStudio({
                         </option>
                       ))}
                     </select>
-                  )}
+                  ) : null}
                 </div>
               )}
             </div>
@@ -6085,6 +6289,38 @@ export function AdminContestStudio({
 
             <div id="studio-domjudge-link" className="scroll-mt-24 space-y-2">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
+              {lazySections.errors.domjudge ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{lazySections.errors.domjudge}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("domjudge", { force: true })}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : lazySections.loading.domjudge ? (
+                <p role="status" aria-live="polite" className="font-mono text-xs text-ink/70">
+                  Checking DOMjudge status &amp; contests…
+                </p>
+              ) : domjudge.configured && domjudge.skipped && canGlobalManage ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-line/35 bg-surface px-3 py-2 font-mono text-xs text-ink/75">
+                  <span>Native PXL is active — DOMjudge backup is on standby.</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("domjudge", { force: true })}
+                  >
+                    Check DOMjudge &amp; list contests
+                  </Button>
+                </div>
+              ) : null}
               {!canGlobalManage ? (
                 <p className="font-mono text-sm text-ink/80">
                   {contest.domjudgeContestId ?? "Not linked (requires global ICPC manager)"}
@@ -6135,7 +6371,15 @@ export function AdminContestStudio({
                       <button
                         type="button"
                         disabled={pending || !domjudge.ok}
-                        title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
+                        title={
+                          lazySections.loading.domjudge
+                            ? "Checking DOMjudge status…"
+                            : domjudge.skipped
+                              ? "Click 'Check DOMjudge & list contests' above first"
+                              : !domjudge.ok
+                                ? "DOMjudge backend must be online first"
+                                : undefined
+                        }
                         onClick={() => setConfirmCreateDj(true)}
                         className="btn btn-ghost text-xs"
                       >

@@ -118,6 +118,10 @@ export function RolesAndNotificationsPanel({
   initialRolePolicy,
   globalPolicyRoles,
   canManagePolicy,
+  rolesLoading = false,
+  rolesLoaded = true,
+  rolesError = null,
+  onRetryRoles,
   onOpenTeamsTab,
 }: {
   contestSlug: string;
@@ -156,6 +160,10 @@ export function RolesAndNotificationsPanel({
   initialRolePolicy: IcpcContestRolePolicy;
   globalPolicyRoles: GlobalIcpcPolicyRoleSummary[];
   canManagePolicy: boolean;
+  rolesLoading?: boolean;
+  rolesLoaded?: boolean;
+  rolesError?: string | null;
+  onRetryRoles?: () => void;
   onOpenTeamsTab: () => void;
 }) {
   const [staff, setStaff] = useState<ContestStaffEntry[]>(initialStaff);
@@ -163,6 +171,10 @@ export function RolesAndNotificationsPanel({
   const [savedSnapshot, setSavedSnapshot] = useState(() => JSON.stringify(initialRolePolicy));
   const [roleFilter, setRoleFilter] = useState<"all" | IcpcStaffRole>("all");
   const [copySourceId, setCopySourceId] = useState<string>(pastJudgeContests[0]?.id ?? "");
+  const effectiveCopySourceId =
+    pastJudgeContests.some((c) => c.id === copySourceId)
+      ? copySourceId
+      : (pastJudgeContests[0]?.id ?? "");
   const [copyingJudges, setCopyingJudges] = useState(false);
 
   // Sync staff when parent updates it (e.g. judge approved in AdminLiveBar while Roles tab is open).
@@ -416,11 +428,11 @@ export function RolesAndNotificationsPanel({
   }
 
   async function handleCopyJudges() {
-    if (!copySourceId || copyingJudges) return;
+    if (!effectiveCopySourceId || copyingJudges) return;
     setCopyingJudges(true);
     setFlash(null);
     try {
-      const res = await copyJudgesFromContestAction(contestSlug, copySourceId);
+      const res = await copyJudgesFromContestAction(contestSlug, effectiveCopySourceId);
       if (!res.ok) {
         setFlash({ ok: false, text: res.error });
         return;
@@ -626,7 +638,7 @@ export function RolesAndNotificationsPanel({
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <select
                 aria-label="Choose a past contest to copy judges from"
-                value={copySourceId}
+                value={effectiveCopySourceId}
                 onChange={(e) => setCopySourceId(e.target.value)}
                 className="min-w-0 max-w-full border-2 border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink focus:border-acm focus:outline-none"
               >
@@ -638,7 +650,7 @@ export function RolesAndNotificationsPanel({
               </select>
               <button
                 type="button"
-                disabled={copyingJudges || !copySourceId}
+                disabled={copyingJudges || !effectiveCopySourceId}
                 onClick={() => void handleCopyJudges()}
                 className="min-h-9 shrink-0 border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white hover:opacity-90 disabled:opacity-50"
               >
@@ -780,17 +792,38 @@ export function RolesAndNotificationsPanel({
                 );
               })}
             </div>
-            {groupedStaff.length > 0 && (
-              <span
-                className={`border px-2.5 py-1 font-mono text-xs font-bold ${
-                  pushReadyCount === groupedStaff.length
-                    ? "border-emerald-600/60 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
-                    : "border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                }`}
-              >
-                🔔 Push Ready: {pushReadyCount} / {groupedStaff.length}
-              </span>
-            )}
+            {groupedStaff.length > 0 &&
+              (rolesError ? (
+                <div
+                  role="alert"
+                  className="inline-flex items-center gap-2 border border-signal/50 bg-signal/10 px-2.5 py-1 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{rolesError}</span>
+                  {onRetryRoles && (
+                    <button type="button" onClick={onRetryRoles} className="font-bold underline">
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ) : rolesLoading || !rolesLoaded ? (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className="border border-line/35 bg-surface px-2.5 py-1 font-mono text-xs text-ink/70"
+                >
+                  Checking push…
+                </span>
+              ) : (
+                <span
+                  className={`border px-2.5 py-1 font-mono text-xs font-bold ${
+                    pushReadyCount === groupedStaff.length
+                      ? "border-emerald-600/60 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                      : "border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                  }`}
+                >
+                  🔔 Push Ready: {pushReadyCount} / {groupedStaff.length}
+                </span>
+              ))}
           </div>
 
           {filteredStaff.length === 0 ? (
@@ -812,7 +845,11 @@ export function RolesAndNotificationsPanel({
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-term text-base font-bold text-title truncate">{person.name}</p>
-                      {person.pushDeviceCount > 0 ? (
+                      {!rolesLoaded && !rolesError ? (
+                        <span className="border border-line/30 bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink/65">
+                          Checking push…
+                        </span>
+                      ) : person.pushDeviceCount > 0 ? (
                         <span
                           className="border border-emerald-600/50 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-300"
                           title={`${person.pushDeviceCount} active push device${person.pushDeviceCount === 1 ? "" : "s"}`}

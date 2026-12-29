@@ -426,5 +426,63 @@ describe("studio deep-link helpers", () => {
       anchorId: "studio-domjudge-ops",
     });
   });
+
+  it("does not raise DOMjudge launch blockers on pure native contests with skipped DOMjudge health", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "native",
+        domjudgeContestId: null,
+      },
+      domjudge: {
+        ...base.domjudge,
+        configured: true,
+        ok: false,
+        skipped: true,
+        activeJudgehosts: 0,
+        totalJudgehosts: 0,
+        contestLinkStatus: "unlinked",
+        languages: [],
+        state: null,
+      },
+    });
+    assert.equal(report.steps.find((s) => s.id === "domjudge-health")?.status, "done");
+    assert.equal(report.steps.find((s) => s.id === "domjudge-link")?.status, "done");
+    assert.equal(
+      report.launchBlockers.some((b) => b.id === "domjudge-health" || b.id === "domjudge-link"),
+      false,
+    );
+  });
+
+  it("still avoids DOMjudge launch blockers on pure native contests after on-demand DOMjudge probe fails", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "native",
+        domjudgeContestId: null,
+      },
+      domjudge: {
+        ...base.domjudge,
+        configured: true,
+        ok: false,
+        skipped: false,
+        activeJudgehosts: 0,
+        totalJudgehosts: 0,
+        contestLinkStatus: "unlinked",
+        languages: [],
+        state: null,
+      },
+    });
+    assert.equal(report.steps.find((s) => s.id === "domjudge-health")?.status, "done");
+    assert.equal(report.steps.find((s) => s.id === "domjudge-link")?.status, "done");
+    assert.equal(
+      report.launchBlockers.some((b) => b.id === "domjudge-health" || b.id === "domjudge-link"),
+      false,
+    );
+  });
 });
 
