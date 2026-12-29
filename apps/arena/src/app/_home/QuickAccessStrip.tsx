@@ -11,34 +11,22 @@ import {
 import {
   EMPTY_NAV_PREFS,
   MAX_PINNED_FAVORITES,
-  NAV_PREFS_STORAGE_KEY,
-  readScopedNavPrefs,
-  serializeScopedNavPrefs,
   type StoredNavPrefs,
 } from "@/lib/nav-quick-access";
 
-const HIDDEN_COOKIE_NAME = "pxl_home_quick_hidden";
-const HIDDEN_COOKIE_MAX_AGE = 60 * 60 * 24 * 180;
-const FOCUS_RING = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber";
-
-function writeHiddenCookie(viewerScope: string, hidden: boolean) {
-  try {
-    const secure = window.location.protocol === "https:" ? "; Secure" : "";
-    if (hidden) {
-      document.cookie = `${HIDDEN_COOKIE_NAME}=${encodeURIComponent(viewerScope)}; Path=/; Max-Age=${HIDDEN_COOKIE_MAX_AGE}; SameSite=Lax${secure}`;
-    } else {
-      document.cookie = `${HIDDEN_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
-    }
-  } catch {
-    // ignore restricted cookie environments
-  }
-}
+import {
+  HOME_FOCUS_RING as FOCUS_RING,
+  QUICK_ACCESS_VISIBILITY_EVENT,
+  readScopedNavPrefsFromStorage,
+  setQuickAccessVisibility,
+  writeScopedNavPrefsAndNotify,
+} from "./home-customize-events";
 
 /**
  * Calm, zero-DB-write Home Quick-Access Strip (`#651`):
  * - Row 1 (signed-in / returning): Pinned & Recently visited pages from localStorage (policy-filtered)
  * - Row 2: 5-minute cached "Popular Right Now" live club highlights
- * - Dismissible with a quiet 1-click restore chip (cookie-backed for zero CLS).
+ * - Dismissible with a quiet 1-click restore chip (cookie-backed for zero CLS) and synced with Customize home screen.
  */
 export function QuickAccessStrip({
   viewerScope,
@@ -64,27 +52,22 @@ export function QuickAccessStrip({
   }, [initialPrefs]);
 
   useEffect(() => {
+    const onVisibility = (e: Event) => {
+      const detail = (e as CustomEvent<{ viewerScope?: string; hidden?: boolean }>).detail;
+      if (!detail || detail.viewerScope !== viewerScope || typeof detail.hidden !== "boolean") return;
+      setHidden(detail.hidden);
+    };
+    window.addEventListener(QUICK_ACCESS_VISIBILITY_EVENT, onVisibility);
+    return () => window.removeEventListener(QUICK_ACCESS_VISIBILITY_EVENT, onVisibility);
+  }, [viewerScope]);
+
+  useEffect(() => {
     const syncFromStorage = () => {
       if (selfDispatchRef.current) return;
-      try {
-        const raw = window.localStorage.getItem(NAV_PREFS_STORAGE_KEY);
-        if (raw && raw === lastSerializedRef.current) return;
-        if (!raw) {
-          lastSerializedRef.current = null;
-          setPrefs(fallbackRef.current);
-          return;
-        }
-        const { prefs: stored, mismatch } = readScopedNavPrefs(raw, viewerScope);
-        if (mismatch) {
-          lastSerializedRef.current = null;
-          setPrefs(fallbackRef.current);
-          return;
-        }
-        lastSerializedRef.current = raw;
-        setPrefs(stored);
-      } catch {
-        setPrefs(fallbackRef.current);
-      }
+      const { prefs: stored, raw } = readScopedNavPrefsFromStorage(viewerScope, fallbackRef.current);
+      if (raw && raw === lastSerializedRef.current) return;
+      lastSerializedRef.current = raw;
+      setPrefs(stored);
     };
     const t = window.setTimeout(syncFromStorage, 0);
     window.addEventListener("pxl:nav-prefs-updated", syncFromStorage);
@@ -111,17 +94,10 @@ export function QuickAccessStrip({
     const nextPins = toggleQuickPin(prefs.pins, href, allowedSet, MAX_PINNED_FAVORITES);
     if (nextPins.length === prefs.pins.length && nextPins.every((p, i) => p === prefs.pins[i])) return;
     const next: StoredNavPrefs = { ...prefs, pins: nextPins };
+    const result = writeScopedNavPrefsAndNotify(viewerScope, next, selfDispatchRef);
+    if (!result.ok) return;
+    lastSerializedRef.current = result.serialized;
     setPrefs(next);
-    try {
-      const serialized = serializeScopedNavPrefs(viewerScope, next);
-      lastSerializedRef.current = serialized;
-      window.localStorage.setItem(NAV_PREFS_STORAGE_KEY, serialized);
-      selfDispatchRef.current = true;
-      window.dispatchEvent(new Event("pxl:nav-prefs-updated"));
-      selfDispatchRef.current = false;
-    } catch {
-      selfDispatchRef.current = false;
-    }
   };
 
   if (jumpItems.length === 0 && popular.length === 0) {
@@ -135,7 +111,7 @@ export function QuickAccessStrip({
           type="button"
           onClick={() => {
             setHidden(false);
-            writeHiddenCookie(viewerScope, false);
+            setQuickAccessVisibility(viewerScope, false);
           }}
           className={`inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-[2px] border border-line-soft bg-surface px-2.5 py-1 font-mono text-xs text-ink/75 transition-colors hover:border-line hover:text-title pointer-coarse:min-h-11 ${FOCUS_RING}`}
         >
@@ -168,7 +144,7 @@ export function QuickAccessStrip({
           type="button"
           onClick={() => {
             setHidden(true);
-            writeHiddenCookie(viewerScope, true);
+            setQuickAccessVisibility(viewerScope, true);
           }}
           aria-label="Hide Quick Access strip"
           className={`inline-flex min-h-7 cursor-pointer items-center rounded-[2px] px-1.5 font-mono text-[11px] text-ink/65 transition-colors hover:bg-surface hover:text-title pointer-coarse:min-h-11 ${FOCUS_RING}`}

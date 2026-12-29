@@ -171,3 +171,74 @@ export function sameHomeLayout(a: HomeLayoutConfig, b: HomeLayoutConfig): boolea
   const setB = new Set(b.hidden);
   return a.hidden.every((id) => setB.has(id));
 }
+
+export const HOME_LAYOUT_PRESETS = [
+  {
+    id: "calm",
+    label: "Calm",
+    layout: DEFAULT_HOME_LAYOUT,
+  },
+  {
+    id: "compete",
+    label: "Compete",
+    layout: {
+      order: [
+        "hiit",
+        "daily",
+        "gitgud",
+        "duels",
+        "next-round",
+        "week",
+        "training",
+        "todo",
+        "updates",
+        "live-feed",
+      ] as HomeBlockId[],
+      hidden: ["training", "todo", "updates", "live-feed"] as HomeBlockId[],
+    },
+  },
+  {
+    id: "all",
+    label: "All cards",
+    layout: {
+      order: [...HOME_BLOCK_IDS] as HomeBlockId[],
+      hidden: [] as HomeBlockId[],
+    },
+  },
+] as const;
+
+export type HomePresetId = (typeof HOME_LAYOUT_PRESETS)[number]["id"];
+
+/** Return a fresh HomeLayoutConfig copy for a named preset. */
+export function presetHomeLayout(presetId: HomePresetId): HomeLayoutConfig {
+  const preset = HOME_LAYOUT_PRESETS.find((p) => p.id === presetId) ?? HOME_LAYOUT_PRESETS[0];
+  return { order: [...preset.layout.order], hidden: [...preset.layout.hidden] };
+}
+
+/**
+ * Return the matching preset ID when `layout` has the same visible/hidden state and order
+ * across `availableIds` (defaults to all block IDs).
+ */
+export function matchHomePreset(
+  layout: HomeLayoutConfig,
+  availableIds: readonly HomeBlockId[] = HOME_BLOCK_IDS,
+): HomePresetId | null {
+  const avail = new Set<HomeBlockId>(availableIds);
+  const layoutOrder = layout.order.filter((id) => avail.has(id));
+  const layoutHidden = new Set(layout.hidden.filter((id) => avail.has(id)));
+  for (const preset of HOME_LAYOUT_PRESETS) {
+    const presetOrder = preset.layout.order.filter((id) => avail.has(id));
+    if (!sameHomeOrder(layoutOrder, presetOrder)) continue;
+    const presetHidden = new Set(preset.layout.hidden.filter((id) => avail.has(id)));
+    if (layoutHidden.size !== presetHidden.size) continue;
+    let allMatch = true;
+    for (const id of layoutHidden) {
+      if (!presetHidden.has(id)) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return preset.id;
+  }
+  return null;
+}

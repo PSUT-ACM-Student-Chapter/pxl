@@ -150,11 +150,18 @@ export default async function Home() {
     wrappedYear,
     tracks: today?.training.tracks.map((tr) => ({ slug: tr.slug, name: tr.name })) ?? [],
   });
+  const sanitizedNavPrefs = user?.navPrefs ? sanitizeNavPrefs(user.navPrefs) : null;
+  const quickAccessConfig = {
+    viewerScope,
+    initialPrefs: sanitizedNavPrefs,
+    initialHidden: quickAccessHidden,
+    allowedPages: quickAccessPages.map(({ href, label }) => ({ href, label })),
+  };
   const quickAccessNode = (
     <QuickAccessStrip
       key={viewerScope}
       viewerScope={viewerScope}
-      initialPrefs={user?.navPrefs ? sanitizeNavPrefs(user.navPrefs) : null}
+      initialPrefs={sanitizedNavPrefs}
       initialHidden={quickAccessHidden}
       allowedPages={quickAccessPages}
       popular={popularHighlights}
@@ -204,6 +211,7 @@ export default async function Home() {
           userLayout={user.homeLayout}
           isAdmin={policy.can("club.home_layout")}
           quickAccess={quickAccessNode}
+          quickAccessConfig={quickAccessConfig}
           todoBlock={
             todoGate?.visible
               ? {
