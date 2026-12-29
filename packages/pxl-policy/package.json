@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./engine": "./src/engine.ts",
     "./catalog": "./src/catalog.ts",
-    "./tokens": "./src/tokens.ts"
+    "./tokens": "./src/tokens.ts",
+    "./sync": "./src/sync.ts"
   }
 }

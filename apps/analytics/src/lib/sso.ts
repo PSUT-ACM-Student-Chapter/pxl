@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import {
-  isValidJudgeSsoState,
+  isValidSsoState as isValidSsoStateShared,
   normalizeSecret,
   verifyAnalyticsSsoToken as verifyTokenShared,
   type AnalyticsSsoPayload,
@@ -23,7 +23,7 @@ export function generateSsoState(): string {
 }
 
 export function isValidSsoState(state: string | null | undefined): state is string {
-  return isValidJudgeSsoState(state);
+  return isValidSsoStateShared(state);
 }
 
 export function verifyAnalyticsSsoToken(token: string | null | undefined): AnalyticsSsoPayload | null {

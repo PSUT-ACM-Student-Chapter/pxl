@@ -160,12 +160,14 @@ export function verifyReviewsSsoToken(
 }
 
 // ---------------------------------------------------------------------------
-// Cross-domain SSO Handoff Tokens: Arena -> Judge Portal (`aud: "judge"`)
+// Cross-domain State-Bound SSO Handoff Tokens (Arena -> Judge Portal / Analytics)
+// Each target app passes its own dedicated HMAC secret and audience (`aud`)
+// plus a CSRF `state` bound to a host-only HttpOnly cookie.
 // ---------------------------------------------------------------------------
 
-export type JudgeSsoPayload = {
+export type StateBoundSsoPayload<TAud extends string = string> = {
   v: 1;
-  aud: "judge";
+  aud: TAud;
   sub: string;
   email: string;
   name: string;
@@ -177,8 +179,82 @@ export type JudgeSsoPayload = {
   nonce: string;
 };
 
-export function isValidJudgeSsoState(state: string | null | undefined): state is string {
+export type JudgeSsoPayload = StateBoundSsoPayload<"judge">;
+export type AnalyticsSsoPayload = StateBoundSsoPayload<"analytics">;
+
+export function isValidSsoState(state: string | null | undefined): state is string {
   return typeof state === "string" && STATE_RE.test(state);
+}
+
+/** @deprecated Prefer `isValidSsoState` (retained for backward compatibility). */
+export const isValidJudgeSsoState = isValidSsoState;
+
+/** Mint a 60-second HMAC-signed, CSRF-state-bound SSO handoff token for `aud`. */
+export function mintStateBoundSsoToken<TAud extends string>(
+  aud: TAud,
+  input: Omit<StateBoundSsoPayload<TAud>, "v" | "aud" | "exp" | "nonce">,
+  opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
+): string | null {
+  const secret = normalizeSecret(opts.secret);
+  if (!secret || typeof aud !== "string" || !aud.trim() || !isValidSsoState(input.state)) return null;
+  const nowMs = opts.nowMs ?? Date.now();
+  const payload: StateBoundSsoPayload<TAud> = {
+    v: 1,
+    aud,
+    sub: input.sub,
+    email: input.email.trim().toLowerCase(),
+    name: input.name.trim().slice(0, 80),
+    handle: input.handle,
+    roles: [...new Set(input.roles)],
+    isSuper: Boolean(input.isSuper),
+    state: input.state,
+    exp: nowMs + (opts.ttlMs ?? SSO_TTL_MS),
+    nonce: randomBytes(12).toString("base64url"),
+  };
+  return encodeAndSign(SSO_DOMAIN, payload, secret, MAX_SSO_TOKEN_BYTES);
+}
+
+/** Verify a signed, CSRF-state-bound SSO handoff token for `aud` and return its payload, or null if invalid/expired. */
+export function verifyStateBoundSsoToken<TAud extends string>(
+  aud: TAud,
+  token: string | null | undefined,
+  opts: { secret: string | null | undefined; nowMs?: number },
+): StateBoundSsoPayload<TAud> | null {
+  if (typeof aud !== "string" || !aud.trim()) return null;
+  const raw = verifyAndDecode(SSO_DOMAIN, token, opts.secret, MAX_SSO_TOKEN_BYTES);
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = raw as Partial<StateBoundSsoPayload<TAud>>;
+  const nowMs = opts.nowMs ?? Date.now();
+  if (
+    parsed.v !== 1 ||
+    parsed.aud !== aud ||
+    typeof parsed.sub !== "string" ||
+    !parsed.sub ||
+    typeof parsed.email !== "string" ||
+    !parsed.email.includes("@") ||
+    typeof parsed.name !== "string" ||
+    !isValidSsoState(parsed.state) ||
+    typeof parsed.exp !== "number" ||
+    !Number.isFinite(parsed.exp) ||
+    parsed.exp <= nowMs ||
+    typeof parsed.nonce !== "string" ||
+    parsed.nonce.length < 8
+  ) {
+    return null;
+  }
+  return {
+    v: 1,
+    aud,
+    sub: parsed.sub,
+    email: parsed.email.trim().toLowerCase(),
+    name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
+    handle: typeof parsed.handle === "string" ? parsed.handle : null,
+    roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
+    isSuper: Boolean(parsed.isSuper),
+    state: parsed.state,
+    exp: parsed.exp,
+    nonce: parsed.nonce,
+  };
 }
 
 /** Mint a 60-second HMAC-signed SSO handoff token for `judge.psutacm.com`. */
@@ -186,23 +262,7 @@ export function mintJudgeSsoToken(
   input: Omit<JudgeSsoPayload, "v" | "aud" | "exp" | "nonce">,
   opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
 ): string | null {
-  const secret = normalizeSecret(opts.secret);
-  if (!secret || !isValidJudgeSsoState(input.state)) return null;
-  const nowMs = opts.nowMs ?? Date.now();
-  const payload: JudgeSsoPayload = {
-    v: 1,
-    aud: "judge",
-    sub: input.sub,
-    email: input.email.trim().toLowerCase(),
-    name: input.name.trim().slice(0, 80),
-    handle: input.handle,
-    roles: [...new Set(input.roles)],
-    isSuper: Boolean(input.isSuper),
-    state: input.state,
-    exp: nowMs + (opts.ttlMs ?? SSO_TTL_MS),
-    nonce: randomBytes(12).toString("base64url"),
-  };
-  return encodeAndSign(SSO_DOMAIN, payload, secret, MAX_SSO_TOKEN_BYTES);
+  return mintStateBoundSsoToken("judge", input, opts);
 }
 
 /** Verify a signed Judge Portal SSO handoff token and return its payload, or null if invalid/expired. */
@@ -210,83 +270,15 @@ export function verifyJudgeSsoToken(
   token: string | null | undefined,
   opts: { secret: string | null | undefined; nowMs?: number },
 ): JudgeSsoPayload | null {
-  const raw = verifyAndDecode(SSO_DOMAIN, token, opts.secret, MAX_SSO_TOKEN_BYTES);
-  if (!raw || typeof raw !== "object") return null;
-  const parsed = raw as Partial<JudgeSsoPayload>;
-  const nowMs = opts.nowMs ?? Date.now();
-  if (
-    parsed.v !== 1 ||
-    parsed.aud !== "judge" ||
-    typeof parsed.sub !== "string" ||
-    !parsed.sub ||
-    typeof parsed.email !== "string" ||
-    !parsed.email.includes("@") ||
-    typeof parsed.name !== "string" ||
-    !isValidJudgeSsoState(parsed.state) ||
-    typeof parsed.exp !== "number" ||
-    !Number.isFinite(parsed.exp) ||
-    parsed.exp <= nowMs ||
-    typeof parsed.nonce !== "string" ||
-    parsed.nonce.length < 8
-  ) {
-    return null;
-  }
-  return {
-    v: 1,
-    aud: "judge",
-    sub: parsed.sub,
-    email: parsed.email.trim().toLowerCase(),
-    name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
-    handle: typeof parsed.handle === "string" ? parsed.handle : null,
-    roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
-    isSuper: Boolean(parsed.isSuper),
-    state: parsed.state,
-    exp: parsed.exp,
-    nonce: parsed.nonce,
-  };
+  return verifyStateBoundSsoToken("judge", token, opts);
 }
-
-// ---------------------------------------------------------------------------
-// Cross-domain SSO Handoff Tokens: Arena -> Analytics (`aud: "analytics"`)
-// Uses dedicated `PXL_ANALYTICS_SSO_SECRET` + CSRF `state` bound to a host-only cookie.
-// ---------------------------------------------------------------------------
-
-export type AnalyticsSsoPayload = {
-  v: 1;
-  aud: "analytics";
-  sub: string;
-  email: string;
-  name: string;
-  handle: string | null;
-  roles: string[];
-  isSuper: boolean;
-  state: string;
-  exp: number;
-  nonce: string;
-};
 
 /** Mint a 60-second HMAC-signed SSO handoff token for `analytics.psutacm.com`. */
 export function mintAnalyticsSsoToken(
   input: Omit<AnalyticsSsoPayload, "v" | "aud" | "exp" | "nonce">,
   opts: { secret: string | null | undefined; nowMs?: number; ttlMs?: number },
 ): string | null {
-  const secret = normalizeSecret(opts.secret);
-  if (!secret || !isValidJudgeSsoState(input.state)) return null;
-  const nowMs = opts.nowMs ?? Date.now();
-  const payload: AnalyticsSsoPayload = {
-    v: 1,
-    aud: "analytics",
-    sub: input.sub,
-    email: input.email.trim().toLowerCase(),
-    name: input.name.trim().slice(0, 80),
-    handle: input.handle,
-    roles: [...new Set(input.roles)],
-    isSuper: Boolean(input.isSuper),
-    state: input.state,
-    exp: nowMs + (opts.ttlMs ?? SSO_TTL_MS),
-    nonce: randomBytes(12).toString("base64url"),
-  };
-  return encodeAndSign(SSO_DOMAIN, payload, secret, MAX_SSO_TOKEN_BYTES);
+  return mintStateBoundSsoToken("analytics", input, opts);
 }
 
 /** Verify a signed Analytics SSO handoff token and return its payload, or null if invalid/expired. */
@@ -294,40 +286,82 @@ export function verifyAnalyticsSsoToken(
   token: string | null | undefined,
   opts: { secret: string | null | undefined; nowMs?: number },
 ): AnalyticsSsoPayload | null {
-  const raw = verifyAndDecode(SSO_DOMAIN, token, opts.secret, MAX_SSO_TOKEN_BYTES);
-  if (!raw || typeof raw !== "object") return null;
-  const parsed = raw as Partial<AnalyticsSsoPayload>;
-  const nowMs = opts.nowMs ?? Date.now();
-  if (
-    parsed.v !== 1 ||
-    parsed.aud !== "analytics" ||
-    typeof parsed.sub !== "string" ||
-    !parsed.sub ||
-    typeof parsed.email !== "string" ||
-    !parsed.email.includes("@") ||
-    typeof parsed.name !== "string" ||
-    !isValidJudgeSsoState(parsed.state) ||
-    typeof parsed.exp !== "number" ||
-    !Number.isFinite(parsed.exp) ||
-    parsed.exp <= nowMs ||
-    typeof parsed.nonce !== "string" ||
-    parsed.nonce.length < 8
-  ) {
+  return verifyStateBoundSsoToken("analytics", token, opts);
+}
+
+const HOST_PORT_RE = /^[a-z0-9.-]+(?::\d+)?$/i;
+const PORT_RE = /^\d{1,5}$/;
+
+/**
+ * Resolve a canonical, allowlisted SSO redirect origin (CodeQL-safe: always returns
+ * an untainted allowlist entry or reconstructed localhost literal, never raw `parsed.origin`).
+ */
+export function resolveAllowedSsoOrigin(
+  rawReturnTo: string | null | undefined,
+  opts: {
+    defaultOrigin: string;
+    envUrl?: string | null;
+    extraHosts?: string | null;
+    nodeEnv?: string;
+  },
+): string | null {
+  const nodeEnv = opts.nodeEnv ?? process.env.NODE_ENV;
+  const canonicalFallback = new URL(opts.defaultOrigin).origin;
+  const resolvedDefault = (() => {
+    const rawEnv = opts.envUrl?.trim();
+    if (!rawEnv) return canonicalFallback;
+    try {
+      const parsedEnv = new URL(rawEnv);
+      if (parsedEnv.username || parsedEnv.password) return canonicalFallback;
+      if (parsedEnv.protocol === "https:") return parsedEnv.origin;
+      if (nodeEnv !== "production" && parsedEnv.protocol === "http:") return parsedEnv.origin;
+      return canonicalFallback;
+    } catch {
+      return canonicalFallback;
+    }
+  })();
+
+  if (!rawReturnTo) return resolvedDefault;
+
+  try {
+    const parsed = new URL(rawReturnTo);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+
+    const allowed = new Set<string>([resolvedDefault, canonicalFallback]);
+    if (opts.extraHosts) {
+      for (const part of opts.extraHosts.split(",")) {
+        const h = part.trim().toLowerCase();
+        if (h && HOST_PORT_RE.test(h)) {
+          try {
+            allowed.add(new URL(`https://${h}`).origin);
+          } catch {
+            // Skip malformed host entry.
+          }
+        }
+      }
+    }
+
+    // Return canonical allowlisted entry rather than tainted parsed.origin.
+    for (const candidate of allowed) {
+      if (candidate === parsed.origin) return candidate;
+    }
+
+    if (nodeEnv !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
+      const rawPort = parsed.port;
+      if (rawPort) {
+        const portNum = Number(rawPort);
+        if (!PORT_RE.test(rawPort) || portNum < 1 || portNum > 65535) return null;
+      }
+      const port = rawPort ? `:${Number(rawPort)}` : "";
+      const proto = parsed.protocol === "https:" ? "https:" : "http:";
+      const host = parsed.hostname === "127.0.0.1" ? "127.0.0.1" : "localhost";
+      return `${proto}//${host}${port}`;
+    }
+    return null;
+  } catch {
     return null;
   }
-  return {
-    v: 1,
-    aud: "analytics",
-    sub: parsed.sub,
-    email: parsed.email.trim().toLowerCase(),
-    name: parsed.name.trim().slice(0, 80) || parsed.email.split("@")[0],
-    handle: typeof parsed.handle === "string" ? parsed.handle : null,
-    roles: Array.isArray(parsed.roles) ? parsed.roles.filter((r): r is string => typeof r === "string") : [],
-    isSuper: Boolean(parsed.isSuper),
-    state: parsed.state,
-    exp: parsed.exp,
-    nonce: parsed.nonce,
-  };
 }
 
 // ---------------------------------------------------------------------------

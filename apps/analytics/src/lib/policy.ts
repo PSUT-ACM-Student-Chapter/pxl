@@ -1,7 +1,12 @@
 import "server-only";
 import { eq, lte } from "drizzle-orm";
-import { resolvePolicySyncUrl, type PolicySnapshot } from "@pxl/policy";
-import { derivePolicyPullAuthToken, verifyPolicySnapshotToken } from "@pxl/policy/tokens";
+import type { PolicySnapshot } from "@pxl/policy";
+import {
+  PolicySyncController,
+  resolveArenaPolicySnapshotUrlForApp,
+  type PolicySyncStatus,
+} from "@pxl/policy/sync";
+import { derivePolicyPushAuthToken } from "@pxl/policy/tokens";
 import { db, isDatabaseConfigured, policySyncCache } from "@/db";
 import {
   evaluateAnalyticsAccessFromSnapshot,
@@ -15,7 +20,7 @@ const RAM_TTL_MS = 30_000;
 const PULL_TIMEOUT_MS = 3_500;
 const MAX_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
 
-type CachedPolicyState = {
+export type CachedPolicyState = {
   version: number;
   etag: string;
   snapshot: PolicySnapshot;
@@ -23,146 +28,102 @@ type CachedPolicyState = {
 };
 
 const globalForPolicy = globalThis as unknown as {
-  analyticsPolicyRam?: CachedPolicyState;
-  analyticsPolicyInflight?: Promise<CachedPolicyState | null>;
+  analyticsPolicySync?: PolicySyncController;
 };
 
 function resolveArenaPolicyPullUrl(): string | null {
+  const explicitSnapshot = process.env.ARENA_POLICY_SNAPSHOT_URL?.trim();
   const internalBase = process.env.ARENA_INTERNAL_URL?.trim();
-  const explicitInternal = internalBase ? `${internalBase.replace(/\/+$/, "")}/api/policy/snapshot` : null;
-  return resolvePolicySyncUrl({
-    explicitUrl: explicitInternal,
-    baseUrl: arenaPublicUrl(),
-    expectedPath: "/api/policy/snapshot",
-    requiredQuery: { app: "analytics" },
+  const explicitUrl = explicitSnapshot || (internalBase ? `${internalBase.replace(/\/+$/, "")}/api/policy/snapshot` : null);
+  return resolveArenaPolicySnapshotUrlForApp("analytics", {
+    explicitUrl,
+    arenaBaseUrl: arenaPublicUrl(),
     nodeEnv: process.env.NODE_ENV,
   });
 }
 
-async function pullPolicyFromArena(current?: CachedPolicyState | null): Promise<CachedPolicyState | null> {
-  const secret = analyticsSsoSecret();
-  if (!secret) return null;
-  const pullToken = derivePolicyPullAuthToken("analytics", secret);
-  if (!pullToken) return null;
-
-  const url = resolveArenaPolicyPullUrl();
-  if (!url) return null;
-
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${pullToken}`,
-        ...(current?.etag ? { "If-None-Match": current.etag } : {}),
-      },
-      redirect: "error",
-      signal: AbortSignal.timeout(PULL_TIMEOUT_MS),
-      cache: "no-store",
-    });
-
-    if (res.status === 304 && current) {
-      const refreshed = { ...current, fetchedAt: Date.now() };
-      globalForPolicy.analyticsPolicyRam = refreshed;
-      return refreshed;
-    }
-    if (!res.ok) return null;
-
-    const json = (await res.json()) as { token?: unknown };
-    if (typeof json.token !== "string") return null;
-
-    const verified = verifyPolicySnapshotToken(json.token, {
-      secret,
-      expectedAud: "analytics",
-      minVersion: current?.version ?? 0,
-      maxAgeMs: MAX_SNAPSHOT_AGE_MS,
-    });
-    if (!verified) return null;
-
-    const state: CachedPolicyState = {
-      version: verified.version,
-      etag: res.headers.get("etag") ?? `v${verified.version}`,
-      snapshot: verified.snapshot,
-      fetchedAt: Date.now(),
-    };
-
-    if (isDatabaseConfigured()) {
-      await db
-        .insert(policySyncCache)
-        .values({
-          id: "default",
-          version: state.version,
-          etag: state.etag,
-          snapshot: state.snapshot,
-          syncedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: policySyncCache.id,
-          set: {
-            version: state.version,
-            etag: state.etag,
-            snapshot: state.snapshot,
-            syncedAt: new Date(),
-          },
-          setWhere: lte(policySyncCache.version, state.version),
-        })
-        .catch(() => {});
-    }
-
-    globalForPolicy.analyticsPolicyRam = state;
-    return state;
-  } catch {
-    return null;
-  }
+export function analyticsPolicyPushAuthToken(): string | null {
+  return derivePolicyPushAuthToken("analytics", analyticsSsoSecret());
 }
 
-/** Load the active synced Analytics PolicySnapshot (3-tier: RAM -> Postgres cache -> Arena pull). */
-export async function getSyncedAnalyticsPolicy(opts: { forceRefresh?: boolean } = {}): Promise<CachedPolicyState | null> {
-  const now = Date.now();
-  const ram = globalForPolicy.analyticsPolicyRam;
-  if (!opts.forceRefresh && ram && now - ram.fetchedAt < RAM_TTL_MS) {
-    return ram;
-  }
-
-  if (globalForPolicy.analyticsPolicyInflight) {
-    return globalForPolicy.analyticsPolicyInflight;
-  }
-
-  const work = (async () => {
-    let dbCached: CachedPolicyState | null = ram ?? null;
-    if (!dbCached && isDatabaseConfigured()) {
-      try {
-        const [row] = await db.select().from(policySyncCache).where(eq(policySyncCache.id, "default")).limit(1);
-        if (row) {
-          dbCached = {
+function getController(): PolicySyncController {
+  if (!globalForPolicy.analyticsPolicySync) {
+    globalForPolicy.analyticsPolicySync = new PolicySyncController({
+      aud: "analytics",
+      secret: analyticsSsoSecret,
+      snapshotUrl: resolveArenaPolicyPullUrl,
+      freshTtlMs: RAM_TTL_MS,
+      fetchTimeoutMs: PULL_TIMEOUT_MS,
+      pullMaxAgeMs: MAX_SNAPSHOT_AGE_MS,
+      store: {
+        async read() {
+          if (!isDatabaseConfigured()) return null;
+          const [row] = await db
+            .select()
+            .from(policySyncCache)
+            .where(eq(policySyncCache.id, "default"))
+            .limit(1);
+          if (!row) return null;
+          return {
             version: row.version,
             etag: row.etag,
             snapshot: row.snapshot,
-            fetchedAt: row.syncedAt.getTime(),
+            syncedAt: row.syncedAt,
           };
-        }
-      } catch {
-        // Ignore DB read errors during cold start.
-      }
-    }
-
-    const pulled = await pullPolicyFromArena(dbCached);
-    if (pulled) return pulled;
-
-    if (dbCached) {
-      globalForPolicy.analyticsPolicyRam = { ...dbCached, fetchedAt: Date.now() };
-      return globalForPolicy.analyticsPolicyRam;
-    }
-    return null;
-  })();
-
-  globalForPolicy.analyticsPolicyInflight = work;
-  try {
-    return await work;
-  } finally {
-    if (globalForPolicy.analyticsPolicyInflight === work) {
-      delete globalForPolicy.analyticsPolicyInflight;
-    }
+        },
+        async write(row) {
+          if (!isDatabaseConfigured()) return;
+          const etag = row.etag ?? `v${row.version}`;
+          await db
+            .insert(policySyncCache)
+            .values({
+              id: "default",
+              version: row.version,
+              etag,
+              snapshot: row.snapshot,
+              syncedAt: row.syncedAt,
+            })
+            .onConflictDoUpdate({
+              target: policySyncCache.id,
+              set: {
+                version: row.version,
+                etag,
+                snapshot: row.snapshot,
+                syncedAt: row.syncedAt,
+              },
+              setWhere: lte(policySyncCache.version, row.version),
+            });
+        },
+      },
+    });
   }
+  return globalForPolicy.analyticsPolicySync;
+}
+
+/** Load the active synced Analytics PolicySnapshot (3-tier: RAM -> Postgres cache -> Arena pull/push). */
+export async function getSyncedAnalyticsPolicy(opts: { forceRefresh?: boolean } = {}): Promise<CachedPolicyState | null> {
+  const ctrl = getController();
+  if (opts.forceRefresh) {
+    await ctrl.forceRefresh();
+  }
+  const state = await ctrl.getSnapshotState();
+  if (!state) return null;
+  return {
+    version: state.version,
+    etag: state.etag,
+    snapshot: state.snapshot,
+    fetchedAt: state.syncedAt ?? state.issuedAt,
+  };
+}
+
+/** Apply a signed policy snapshot token pushed directly from Arena (`POST /api/policy/sync`). */
+export async function applyPushedAnalyticsPolicyToken(token: string) {
+  return getController().applyPushedToken(token);
+}
+
+/** Return current sync telemetry for Analytics policy sync. */
+export async function getAnalyticsPolicySyncStatus(): Promise<PolicySyncStatus> {
+  return getController().getStatus();
 }
 
 /**

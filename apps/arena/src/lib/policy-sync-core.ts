@@ -165,6 +165,20 @@ export function resolveReviewsPolicySyncUrl(opts?: {
   });
 }
 
+/** Validate and resolve the Analytics policy push webhook URL (SSRF-safe). */
+export function resolveAnalyticsPolicySyncUrl(opts?: {
+  explicitUrl?: string;
+  analyticsBaseUrl?: string;
+  nodeEnv?: string;
+}): string | null {
+  return resolvePolicySyncUrl({
+    explicitUrl: opts?.explicitUrl ?? process.env.ANALYTICS_POLICY_SYNC_URL,
+    baseUrl: opts?.analyticsBaseUrl ?? process.env.NEXT_PUBLIC_ANALYTICS_URL,
+    expectedPath: "/api/policy/sync",
+    nodeEnv: opts?.nodeEnv ?? process.env.NODE_ENV,
+  });
+}
+
 export function isAppFeatureKeyFor(app: PxlApp, key: string): boolean {
   if (app === "reviews") return isReviewsFeatureKey(key);
   if (app === "ide") return isIdeFeatureKey(key);

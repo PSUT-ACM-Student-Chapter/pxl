@@ -20,9 +20,14 @@ import {
 } from "@/lib/policy";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort, syncJudgeAccessToCloudflare } from "@/lib/judge-access";
 import { ROLE_COLOR_CHOICES } from "@/lib/policy-catalog";
-import { pushPolicyToReviewsBestEffort } from "@/lib/policy-sync";
+import {
+  pushPolicyToAnalyticsBestEffort,
+  pushPolicyToReviewsBestEffort,
+  pushPolicyToSubscribersBestEffort,
+} from "@/lib/policy-sync";
 import {
   CROSS_APP_FEATURES,
+  isAnalyticsFeatureKey,
   isCrossAppFeatureKey,
   isFeatureMode,
   isReviewsFeatureKey,
@@ -107,7 +112,7 @@ export async function saveRoleAction(form: FormData): Promise<PolicyActionResult
   await logAdmin(admin, "policy.role.save", slug, `${name} (${capabilities.length} caps)`);
   after(() => {
     void syncJudgeAccessBestEffort();
-    void pushPolicyToReviewsBestEffort();
+    void pushPolicyToSubscribersBestEffort();
   });
   revalidatePath("/", "layout");
   return { ok: true, message: `Saved role “${name}”.` };
@@ -123,7 +128,7 @@ export async function installPresetRolesAction(): Promise<PolicyActionResult> {
     await logAdmin(admin, "policy.role.presets", null, `installed: ${added.join(", ")}`);
     after(() => {
       void syncJudgeAccessBestEffort();
-      void pushPolicyToReviewsBestEffort();
+      void pushPolicyToSubscribersBestEffort();
     });
     revalidatePath("/", "layout");
     return { ok: true, message: `Installed ${added.length} preset role${added.length === 1 ? "" : "s"}.` };
@@ -143,7 +148,7 @@ export async function deleteRoleAction(form: FormData): Promise<PolicyActionResu
   await logAdmin(admin, "policy.role.delete", slug);
   after(() => {
     void syncJudgeAccessBestEffort();
-    void pushPolicyToReviewsBestEffort();
+    void pushPolicyToSubscribersBestEffort();
   });
   revalidatePath("/", "layout");
   return { ok: true, message: `Deleted role “${slug}”.` };
@@ -170,9 +175,21 @@ export async function updateMemberRolesAction(form: FormData) {
     await logAdmin(admin, "member.roles", target.cfHandle ?? target.email, parts.join(" · "));
     after(() => {
       void syncJudgeAccessBestEffort();
-      void pushPolicyToReviewsBestEffort();
+      void pushPolicyToSubscribersBestEffort();
     });
     revalidatePath("/", "layout");
+  }
+}
+
+function scheduleFeaturePolicyPush(featureKey: string): void {
+  if (isReviewsFeatureKey(featureKey)) {
+    after(() => {
+      void pushPolicyToReviewsBestEffort();
+    });
+  } else if (isAnalyticsFeatureKey(featureKey)) {
+    after(() => {
+      void pushPolicyToAnalyticsBestEffort();
+    });
   }
 }
 
@@ -235,11 +252,7 @@ export async function saveFeaturePolicyAction(form: FormData): Promise<PolicyAct
 
   const label = CROSS_APP_FEATURES.find((f) => f.key === key)?.label ?? key;
   await logAdmin(admin, "policy.feature.save", key, `mode=${modeRaw}${navVisible ? "" : " · nav=hidden"}`);
-  if (isReviewsFeatureKey(key)) {
-    after(() => {
-      void pushPolicyToReviewsBestEffort();
-    });
-  }
+  scheduleFeaturePolicyPush(key);
   revalidatePath("/", "layout");
   return { ok: true, message: `Saved ${label}.` };
 }
@@ -264,11 +277,7 @@ export async function quickSetFeatureModeAction(form: FormData): Promise<PolicyA
   const resolvedMode = res.resolvedMode;
   const def = CROSS_APP_FEATURES.find((f) => f.key === key);
   await logAdmin(admin, "policy.feature.mode", key, `mode=${resolvedMode}`);
-  if (isReviewsFeatureKey(key)) {
-    after(() => {
-      void pushPolicyToReviewsBestEffort();
-    });
-  }
+  scheduleFeaturePolicyPush(key);
   revalidatePath("/", "layout");
   const label = def?.label ?? key;
   const modeWord =
@@ -290,11 +299,7 @@ export async function resetFeaturePolicyAction(form: FormData): Promise<PolicyAc
   if (!isCrossAppFeatureKey(key)) return { ok: false, error: "Unknown feature." };
   await resetFeaturePolicy(key);
   await logAdmin(admin, "policy.feature.reset", key);
-  if (isReviewsFeatureKey(key)) {
-    after(() => {
-      void pushPolicyToReviewsBestEffort();
-    });
-  }
+  scheduleFeaturePolicyPush(key);
   revalidatePath("/", "layout");
   const label = CROSS_APP_FEATURES.find((f) => f.key === key)?.label ?? key;
   return { ok: true, message: `Reset ${label} to default.` };
@@ -338,11 +343,7 @@ export async function setFeatureOverrideAction(form: FormData): Promise<PolicyAc
   if (!saved.ok) return { ok: false, error: saved.error };
 
   await logAdmin(admin, "policy.override.set", `${featureKey}:${target.cfHandle ?? target.id}`, effectRaw);
-  if (isReviewsFeatureKey(featureKey)) {
-    after(() => {
-      void pushPolicyToReviewsBestEffort();
-    });
-  }
+  scheduleFeaturePolicyPush(featureKey);
   revalidatePath("/", "layout");
   return {
     ok: true,
@@ -361,11 +362,7 @@ export async function removeFeatureOverrideAction(form: FormData): Promise<Polic
   }
   await removeFeatureUserOverride(userId, featureKey);
   await logAdmin(admin, "policy.override.remove", `${featureKey}:${userId}`);
-  if (isReviewsFeatureKey(featureKey)) {
-    after(() => {
-      void pushPolicyToReviewsBestEffort();
-    });
-  }
+  scheduleFeaturePolicyPush(featureKey);
   revalidatePath("/", "layout");
   return { ok: true, message: "Removed user exception." };
 }

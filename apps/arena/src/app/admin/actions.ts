@@ -60,7 +60,7 @@ import {
   rolesForUsers,
   setUserRoles,
 } from "@/lib/policy";
-import { pushPolicyToReviewsBestEffort } from "@/lib/policy-sync";
+import { pushPolicyToSubscribersBestEffort } from "@/lib/policy-sync";
 import { setProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import {
   ACTIVE_NOTIFY_CATEGORY_KEYS,
@@ -453,7 +453,7 @@ export async function updateMember(form: FormData) {
     clearJudgeAuthCache();
     after(() => {
       void syncJudgeAccessBestEffort();
-      void pushPolicyToReviewsBestEffort();
+      void pushPolicyToSubscribersBestEffort();
     });
   } else {
     const bump = { sessionVersion: sql`${users.sessionVersion} + 1` };
@@ -480,7 +480,7 @@ export async function updateMember(form: FormData) {
       if (action !== "sign-out") {
         after(() => {
           void syncJudgeAccessBestEffort();
-          void pushPolicyToReviewsBestEffort();
+          void pushPolicyToSubscribersBestEffort();
         });
       }
     }

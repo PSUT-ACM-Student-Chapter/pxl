@@ -4,7 +4,7 @@ import { baseUrl } from "@/lib/base-url";
 import { currentPolicy } from "@/lib/policy";
 import {
   isAnalyticsSsoConfigured,
-  isValidJudgeSsoState,
+  isValidSsoState,
   mintAnalyticsSsoToken,
   resolveAnalyticsSsoOrigin,
 } from "@/lib/sso";
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   if (!returnOrigin) {
     return NextResponse.json({ error: "Disallowed return origin" }, { status: 400, headers: NO_STORE });
   }
-  if (!isValidJudgeSsoState(state)) {
+  if (!isValidSsoState(state)) {
     return NextResponse.redirect(`${returnOrigin}/login?sso=invalid`, { headers: NO_STORE });
   }
   if (!isAnalyticsSsoConfigured()) {
