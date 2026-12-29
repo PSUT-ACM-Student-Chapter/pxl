@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   buildContestAnalyticsSummary,
+  buildNativeAnalyticsEvents,
   buildSubmissionTimeline,
   escapeCsvCell,
   formatAnalyticsCsv,
+  MAX_ANALYTICS_EVENTS,
   type AnalyticsProblemInfo,
   type AnalyticsSubmissionEvent,
   type AnalyticsTeamInfo,
+  type NativeAnalyticsSubmissionRow,
 } from "./icpc-analytics";
 
 function makeEvent(overrides: Partial<AnalyticsSubmissionEvent> = {}): AnalyticsSubmissionEvent {
@@ -467,5 +470,195 @@ describe("formatAnalyticsCsv", () => {
     assert.ok(csvFromResult.includes("0-10m,0,10,1,1,0,0,0,0,0,1"));
     assert.ok(csvFromResult.includes("\"'=Evil \"\"Title\"\", v2\""));
     assert.ok(csvFromResult.includes("'@InjectedTeam"));
+  });
+});
+
+describe("buildNativeAnalyticsEvents & 12k-submission scaling", () => {
+  it("converts Native submission + judgement rows, filters pre-contest/jury rows, and computes wait/judge latencies", () => {
+    const startsAtMs = Date.parse("2026-12-29T08:00:00.000Z");
+    const teams: AnalyticsTeamInfo[] = [
+      { id: "t1", name: "PSUT Alpha", lab: "Lab 1", seat: "A1", lastSeenAtMs: startsAtMs + 60_000 },
+      { id: "t2", name: "PSUT Beta", lab: "Lab 2", seat: "B2", lastSeenAtMs: startsAtMs + 60_000 },
+    ];
+    const problems: AnalyticsProblemInfo[] = [
+      { id: "pA", letter: "A", title: "Alpha" },
+      { id: "pB", letter: "B", title: "Beta" },
+    ];
+    const rows: NativeAnalyticsSubmissionRow[] = [
+      // Pre-contest test run -> excluded
+      {
+        id: "sub-0",
+        problemId: "pA",
+        teamId: "t1",
+        language: "cpp",
+        submittedAtMs: startsAtMs - 5_000,
+        effectiveVerdict: "AC",
+        maxRunTimeMs: 100,
+        judgedAtMs: startsAtMs - 4_000,
+        judgementCpuMs: 100,
+      },
+      // Jury / non-team run -> excluded
+      {
+        id: "sub-jury",
+        problemId: "pA",
+        teamId: null,
+        language: "cpp",
+        submittedAtMs: startsAtMs + 10_000,
+        effectiveVerdict: "AC",
+        maxRunTimeMs: 50,
+        judgedAtMs: startsAtMs + 10_500,
+        judgementCpuMs: 50,
+      },
+      // Normal judged submission: turnaround 1200ms, cpu 300ms -> waitMs 900, judgeMs 300
+      {
+        id: "sub-2",
+        problemId: "pB",
+        teamId: "t2",
+        language: "python",
+        submittedAtMs: startsAtMs + 125_000,
+        effectiveVerdict: "WA",
+        maxRunTimeMs: 300,
+        judgedAtMs: startsAtMs + 126_200,
+        judgementCpuMs: 300,
+      },
+      // Earlier minute-0 AC with memoized fast turnaround (10ms turnaround, 150ms cpu -> judgeMs 150, waitMs 0)
+      {
+        id: "sub-1",
+        problemId: "pA",
+        teamId: "t1",
+        language: "cpp",
+        submittedAtMs: startsAtMs + 20_000,
+        effectiveVerdict: "AC",
+        maxRunTimeMs: 150,
+        judgedAtMs: startsAtMs + 20_010,
+        judgementCpuMs: 150,
+      },
+      // Still pending submission -> waitMs null, judgeMs null
+      {
+        id: "sub-3",
+        problemId: "pB",
+        teamId: "t1",
+        language: "java",
+        submittedAtMs: startsAtMs + 240_000,
+        effectiveVerdict: "PENDING",
+        maxRunTimeMs: null,
+        judgedAtMs: null,
+        judgementCpuMs: null,
+      },
+      // Late rejudge (attemptEpoch = 2, judged 2 hours later) -> waitMs MUST be null so percentiles aren't poisoned
+      {
+        id: "sub-4",
+        problemId: "pB",
+        teamId: "t2",
+        language: "cpp",
+        submittedAtMs: startsAtMs + 300_000,
+        effectiveVerdict: "AC",
+        maxRunTimeMs: 220,
+        judgedAtMs: startsAtMs + 7_500_000,
+        judgementCpuMs: 220,
+        attemptEpoch: 2,
+      },
+      // Post-contest upsolving submission (> endsAtMs) -> excluded
+      {
+        id: "sub-upsolve",
+        problemId: "pA",
+        teamId: "t2",
+        language: "cpp",
+        submittedAtMs: startsAtMs + 301 * 60_000,
+        effectiveVerdict: "AC",
+        maxRunTimeMs: 50,
+        judgedAtMs: startsAtMs + 301 * 60_000 + 200,
+        judgementCpuMs: 50,
+        attemptEpoch: 1,
+      },
+    ];
+
+    const endsAtMs = startsAtMs + 300 * 60_000;
+    const events = buildNativeAnalyticsEvents({ rows, teams, problems, startsAtMs, endsAtMs });
+    assert.deepEqual(
+      events.map((e) => e.id),
+      ["sub-1", "sub-2", "sub-3", "sub-4"],
+    );
+    assert.deepEqual(events[0], {
+      id: "sub-1",
+      minuteOffset: 0,
+      problemId: "pA",
+      problemLetter: "A",
+      teamId: "t1",
+      teamName: "PSUT Alpha",
+      verdict: "AC",
+      language: "cpp",
+      waitMs: 0,
+      judgeMs: 150,
+    });
+    assert.equal(events[1]?.waitMs, 900);
+    assert.equal(events[1]?.judgeMs, 300);
+    assert.equal(events[1]?.minuteOffset, 2);
+    assert.equal(events[2]?.waitMs, null);
+    assert.equal(events[2]?.judgeMs, null);
+    assert.equal(events[3]?.waitMs, null);
+    assert.equal(events[3]?.judgeMs, 220);
+  });
+
+  it("summarizes a 12,000-submission (300 teams x 13 problems x 5h) native dataset accurately without truncation", () => {
+    assert.ok(MAX_ANALYTICS_EVENTS >= 12_000);
+    const startsAtMs = Date.parse("2026-12-29T08:00:00.000Z");
+    const nowMs = startsAtMs + 300 * 60_000;
+
+    const teams: AnalyticsTeamInfo[] = Array.from({ length: 300 }, (_, i) => ({
+      id: `t-${i}`,
+      name: `Team ${i + 1}`,
+      lab: `Lab ${(i % 6) + 1}`,
+      seat: `S${i + 1}`,
+      lastSeenAtMs: nowMs - 60_000,
+    }));
+    const letters = "ABCDEFGHIJKLM";
+    const problems: AnalyticsProblemInfo[] = Array.from(letters, (letter, i) => ({
+      id: `p-${i}`,
+      letter,
+      title: `Problem ${letter}`,
+    }));
+
+    const verdicts = ["WA", "TLE", "AC", "WA", "RTE", "CE"] as const;
+    const langs = ["cpp", "cpp", "cpp", "python", "java"] as const;
+    const rows: NativeAnalyticsSubmissionRow[] = [];
+    let expectedAc = 0;
+    for (let i = 0; i < 12_000; i++) {
+      const verdict = verdicts[i % verdicts.length];
+      if (verdict === "AC") expectedAc += 1;
+      const subMs = startsAtMs + Math.floor((i / 12_000) * 300 * 60_000);
+      rows.push({
+        id: `sub-${String(i).padStart(5, "0")}`,
+        problemId: problems[i % problems.length].id,
+        teamId: teams[i % teams.length].id,
+        language: langs[i % langs.length],
+        submittedAtMs: subMs,
+        effectiveVerdict: verdict,
+        maxRunTimeMs: 120 + (i % 500),
+        judgedAtMs: subMs + 800 + (i % 1_500),
+        judgementCpuMs: 120 + (i % 500),
+      });
+    }
+
+    const t0 = performance.now();
+    const events = buildNativeAnalyticsEvents({ rows, teams, problems, startsAtMs });
+    const summary = buildContestAnalyticsSummary({
+      events,
+      problems,
+      teams,
+      contestStatus: "running",
+      elapsedMin: 300,
+      nowMs,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.equal(events.length, 12_000);
+    assert.equal(summary.totals.totalSubs, 12_000);
+    assert.equal(summary.totals.totalAc, expectedAc);
+    assert.equal(summary.totals.uniqueActiveTeams, 300);
+    assert.equal(summary.problems.length, 13);
+    assert.equal(summary.latency.measuredCount, 12_000);
+    assert.ok(summary.latency.p95WaitMs !== null && summary.latency.p95WaitMs >= 0);
+    assert.ok(elapsedMs < 500, `12k native analytics took too long: ${elapsedMs.toFixed(1)}ms`);
   });
 });
