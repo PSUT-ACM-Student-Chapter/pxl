@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { FeaturePolicyRecord, RoleRecord } from "@pxl/policy";
 import { mintPolicySnapshotToken, verifyPolicySnapshotToken } from "@pxl/policy/tokens";
-import { projectSnapshotForApp, resolveReviewsPolicySyncUrl } from "./policy-sync-core";
+import {
+  projectSnapshotForApp,
+  resolveAnalyticsPolicySyncUrl,
+  resolveReviewsPolicySyncUrl,
+} from "./policy-sync-core";
 
 const ROLES: RoleRecord[] = [
   {
@@ -193,6 +197,20 @@ test("resolveReviewsPolicySyncUrl rejects unsafe protocols and credentialed URLs
   );
   assert.equal(
     resolveReviewsPolicySyncUrl({ explicitUrl: "http://169.254.169.254/api/policy/sync", nodeEnv: "production" }),
+    null,
+  );
+
+  // Analytics policy push URL validation
+  assert.equal(
+    resolveAnalyticsPolicySyncUrl({ analyticsBaseUrl: "https://analytics.psutacm.com", nodeEnv: "production" }),
+    "https://analytics.psutacm.com/api/policy/sync",
+  );
+  assert.equal(
+    resolveAnalyticsPolicySyncUrl({ explicitUrl: "http://pxl-analytics:3004/api/policy/sync", nodeEnv: "production" }),
+    "http://pxl-analytics:3004/api/policy/sync",
+  );
+  assert.equal(
+    resolveAnalyticsPolicySyncUrl({ explicitUrl: "http://169.254.169.254/api/policy/sync", nodeEnv: "production" }),
     null,
   );
 });

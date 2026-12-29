@@ -3,15 +3,19 @@ import { test } from "node:test";
 import {
   derivePolicyPullAuthToken,
   derivePolicyPushAuthToken,
+  isValidSsoState,
   mintAnalyticsSsoToken,
   mintJudgeSsoToken,
   mintPolicySnapshotToken,
   mintReviewsSsoToken,
+  mintStateBoundSsoToken,
+  resolveAllowedSsoOrigin,
   snapshotContentEtag,
   verifyAnalyticsSsoToken,
   verifyJudgeSsoToken,
   verifyPolicySnapshotToken,
   verifyReviewsSsoToken,
+  verifyStateBoundSsoToken,
 } from "./tokens";
 
 const SECRET = "test-pxl-policy-secret-at-least-32-chars";
@@ -315,3 +319,96 @@ test("tokens reject oversized/malformed strings, strip prototype keys, and fail 
   assert.ok(badPrincipal);
   assert.equal(verifyPolicySnapshotToken(badPrincipal.token, { secret: SECRET, expectedAud: "reviews" }), null);
 });
+
+test("mintStateBoundSsoToken, isValidSsoState, and resolveAllowedSsoOrigin enforce canonical allowlists", () => {
+  const now = Date.parse("2026-12-28T12:00:00.000Z");
+  const state = "valid-csrf-state-123456";
+  assert.equal(isValidSsoState(state), true);
+  assert.equal(isValidSsoState("short"), false);
+  assert.equal(isValidSsoState("invalid chars!@#123456"), false);
+
+  const tok = mintStateBoundSsoToken(
+    "analytics",
+    { sub: "u-9", email: "Staff@psut.edu.jo", name: "Dana", handle: null, roles: ["committee"], isSuper: false, state },
+    { secret: SECRET, nowMs: now },
+  );
+  assert.ok(tok);
+  const verified = verifyStateBoundSsoToken("analytics", tok, { secret: SECRET, nowMs: now + 5_000 });
+  assert.ok(verified);
+  assert.equal(verified.aud, "analytics");
+  assert.equal(verifyStateBoundSsoToken("judge", tok, { secret: SECRET, nowMs: now + 5_000 }), null);
+
+  // Canonical allowlist matching
+  assert.equal(
+    resolveAllowedSsoOrigin(null, { defaultOrigin: "https://reviews.psutacm.com", nodeEnv: "production" }),
+    "https://reviews.psutacm.com",
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("https://reviews.psutacm.com/admin?foo=1", {
+      defaultOrigin: "https://reviews.psutacm.com",
+      nodeEnv: "production",
+    }),
+    "https://reviews.psutacm.com",
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("https://user:pass@reviews.psutacm.com/admin", {
+      defaultOrigin: "https://reviews.psutacm.com",
+      nodeEnv: "production",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("https://evil.example.com", {
+      defaultOrigin: "https://reviews.psutacm.com",
+      nodeEnv: "production",
+    }),
+    null,
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("https://judge2.psutacm.com:443/judge", {
+      defaultOrigin: "https://judge.psutacm.com",
+      extraHosts: "judge2.psutacm.com:443, bad host",
+      nodeEnv: "production",
+    }),
+    "https://judge2.psutacm.com",
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("http://localhost:3004/login", {
+      defaultOrigin: "https://analytics.psutacm.com",
+      nodeEnv: "development",
+    }),
+    "http://localhost:3004",
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("http://localhost:3004/login", {
+      defaultOrigin: "https://analytics.psutacm.com",
+      nodeEnv: "production",
+    }),
+    null,
+  );
+  // Reject plaintext http envUrl in production, credentialed envUrl, and port 0 in dev
+  assert.equal(
+    resolveAllowedSsoOrigin(null, {
+      defaultOrigin: "https://reviews.psutacm.com",
+      envUrl: "http://reviews.psutacm.com",
+      nodeEnv: "production",
+    }),
+    "https://reviews.psutacm.com",
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin(null, {
+      defaultOrigin: "https://reviews.psutacm.com",
+      envUrl: "https://user:pass@custom.psutacm.com",
+      nodeEnv: "production",
+    }),
+    "https://reviews.psutacm.com",
+  );
+  assert.equal(
+    resolveAllowedSsoOrigin("http://localhost:0/login", {
+      defaultOrigin: "https://analytics.psutacm.com",
+      nodeEnv: "development",
+    }),
+    null,
+  );
+});
+

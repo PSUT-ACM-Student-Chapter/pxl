@@ -1,10 +1,12 @@
 import {
   SSO_TTL_MS,
   isValidJudgeSsoState,
+  isValidSsoState,
   mintAnalyticsSsoToken as mintAnalyticsTokenShared,
   mintJudgeSsoToken as mintJudgeTokenShared,
   mintReviewsSsoToken,
   normalizeSecret,
+  resolveAllowedSsoOrigin,
   verifyAnalyticsSsoToken as verifyAnalyticsTokenShared,
   verifyJudgeSsoToken as verifyJudgeTokenShared,
   verifyReviewsSsoToken,
@@ -17,9 +19,9 @@ import {
 // ---------------------------------------------------------------------------
 // Cross-app SSO handoff tokens (Arena -> Reviews, Judge Portal, & Analytics).
 //
-// Core HMAC-SHA256 minting & verification lives in `@pxl/policy/tokens`.
-// This module binds Arena's per-app environment secrets and canonical origin
-// allowlists.
+// Core HMAC-SHA256 minting, verification & canonical origin allowlisting live
+// in `@pxl/policy/tokens`. This module binds Arena's per-app environment
+// secrets and default origins.
 //
 // Why one-time signed handoff tokens instead of a wildcard `.psutacm.com` cookie:
 // PXL Reviews MUST stay strictly anonymous for students submitting lecture
@@ -31,6 +33,7 @@ import {
 export {
   SSO_TTL_MS,
   isValidJudgeSsoState,
+  isValidSsoState,
   type AnalyticsSsoPayload,
   type JudgeSsoPayload,
   type SsoPayload,
@@ -68,28 +71,17 @@ export function verifySsoToken(
   });
 }
 
-/** Allowed Reviews origins for SSO redirect handoff. */
-export function resolveReviewsSsoOrigin(rawReturnTo: string | null, envReviewsUrl?: string): string | null {
-  const defaultOrigin = (() => {
-    try {
-      return new URL(envReviewsUrl || process.env.NEXT_PUBLIC_REVIEWS_URL || "https://reviews.psutacm.com").origin;
-    } catch {
-      return "https://reviews.psutacm.com";
-    }
-  })();
-
-  if (!rawReturnTo) return defaultOrigin;
-  try {
-    const parsed = new URL(rawReturnTo);
-    const allowed = new Set([defaultOrigin, "https://reviews.psutacm.com"]);
-    if (allowed.has(parsed.origin)) return parsed.origin;
-    if (process.env.NODE_ENV !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
-      return parsed.origin;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+/** Allowed Reviews origins for SSO redirect handoff (returns canonical allowlisted origin). */
+export function resolveReviewsSsoOrigin(
+  rawReturnTo: string | null,
+  envReviewsUrl?: string,
+  nodeEnv?: string,
+): string | null {
+  return resolveAllowedSsoOrigin(rawReturnTo, {
+    defaultOrigin: "https://reviews.psutacm.com",
+    envUrl: envReviewsUrl ?? process.env.NEXT_PUBLIC_REVIEWS_URL,
+    nodeEnv,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -134,45 +126,12 @@ export function resolveJudgeSsoOrigin(
   rawReturnTo: string | null,
   opts?: { envJudgeUrl?: string; envJudgeHosts?: string; nodeEnv?: string },
 ): string | null {
-  const envUrl = opts?.envJudgeUrl ?? process.env["JUDGE_URL"] ?? process.env["NEXT_PUBLIC_JUDGE_URL"];
-  const defaultOrigin = (() => {
-    try {
-      return new URL(envUrl || "https://judge.psutacm.com").origin;
-    } catch {
-      return "https://judge.psutacm.com";
-    }
-  })();
-
-  if (!rawReturnTo) return defaultOrigin;
-  try {
-    const parsed = new URL(rawReturnTo);
-    const allowed = new Set<string>([defaultOrigin, "https://judge.psutacm.com"]);
-    const rawHosts = opts?.envJudgeHosts ?? process.env.JUDGE_PORTAL_HOSTS ?? "";
-    for (const part of rawHosts.split(",")) {
-      const h = part.trim().toLowerCase();
-      if (h && /^[a-z0-9.-]+(?::\d+)?$/.test(h)) {
-        try {
-          allowed.add(new URL(`https://${h}`).origin);
-        } catch {
-          // skip malformed host entry
-        }
-      }
-    }
-    // Return canonical allowlisted entry rather than tainted parsed.origin.
-    for (const candidate of allowed) {
-      if (candidate === parsed.origin) return candidate;
-    }
-    const nodeEnv = opts?.nodeEnv ?? process.env.NODE_ENV;
-    if (nodeEnv !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
-      const port = parsed.port ? `:${parsed.port}` : "";
-      const proto = parsed.protocol === "https:" ? "https:" : "http:";
-      const host = parsed.hostname === "127.0.0.1" ? "127.0.0.1" : "localhost";
-      return `${proto}//${host}${port}`;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return resolveAllowedSsoOrigin(rawReturnTo, {
+    defaultOrigin: "https://judge.psutacm.com",
+    envUrl: opts?.envJudgeUrl ?? process.env["JUDGE_URL"] ?? process.env["NEXT_PUBLIC_JUDGE_URL"],
+    extraHosts: opts?.envJudgeHosts ?? process.env.JUDGE_PORTAL_HOSTS,
+    nodeEnv: opts?.nodeEnv,
+  });
 }
 
 /** Resolve a canonical trusted Judge Portal origin from request Host headers (for start/callback/logout redirects). */
@@ -231,35 +190,14 @@ export function verifyAnalyticsSsoToken(
   });
 }
 
-/** Allowed PXL Analytics origins for SSO redirect handoff. */
+/** Allowed PXL Analytics origins for SSO redirect handoff (returns canonical allowlisted origin). */
 export function resolveAnalyticsSsoOrigin(
   rawReturnTo: string | null,
   opts?: { envAnalyticsUrl?: string; nodeEnv?: string },
 ): string | null {
-  const defaultOrigin = (() => {
-    try {
-      return new URL(opts?.envAnalyticsUrl || process.env.NEXT_PUBLIC_ANALYTICS_URL || "https://analytics.psutacm.com").origin;
-    } catch {
-      return "https://analytics.psutacm.com";
-    }
-  })();
-
-  if (!rawReturnTo) return defaultOrigin;
-  try {
-    const parsed = new URL(rawReturnTo);
-    const allowed = new Set([defaultOrigin, "https://analytics.psutacm.com"]);
-    for (const candidate of allowed) {
-      if (candidate === parsed.origin) return candidate;
-    }
-    const nodeEnv = opts?.nodeEnv ?? process.env.NODE_ENV;
-    if (nodeEnv !== "production" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")) {
-      const port = parsed.port ? `:${parsed.port}` : "";
-      const proto = parsed.protocol === "https:" ? "https:" : "http:";
-      const host = parsed.hostname === "127.0.0.1" ? "127.0.0.1" : "localhost";
-      return `${proto}//${host}${port}`;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return resolveAllowedSsoOrigin(rawReturnTo, {
+    defaultOrigin: "https://analytics.psutacm.com",
+    envUrl: opts?.envAnalyticsUrl ?? process.env.NEXT_PUBLIC_ANALYTICS_URL,
+    nodeEnv: opts?.nodeEnv,
+  });
 }

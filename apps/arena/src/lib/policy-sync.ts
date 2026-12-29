@@ -25,6 +25,7 @@ import {
 import { bootstrapAdminEmails, POLICY_VERSION_KV_KEY } from "./policy";
 import {
   projectSnapshotForApp,
+  resolveAnalyticsPolicySyncUrl,
   resolveReviewsPolicySyncUrl,
   type ArenaStaffCandidate,
 } from "./policy-sync-core";
@@ -73,8 +74,18 @@ export function analyticsPolicyPullAuthToken(): string | null {
   return derivePolicyPullAuthToken("analytics", analyticsPolicySecret());
 }
 
+export function analyticsPolicyPushAuthToken(): string | null {
+  return derivePolicyPushAuthToken("analytics", analyticsPolicySecret());
+}
+
 export function isReviewsPolicySyncConfigured(): boolean {
+  if (process.env.REVIEWS_POLICY_SYNC_ENABLED === "0") return false;
   return Boolean(reviewsPolicySecret() && resolveReviewsPolicySyncUrl());
+}
+
+export function isAnalyticsPolicySyncConfigured(): boolean {
+  if (process.env.ANALYTICS_POLICY_SYNC_ENABLED === "0") return false;
+  return Boolean(analyticsPolicySecret() && resolveAnalyticsPolicySyncUrl());
 }
 
 type DbLike = Pick<typeof db, "select">;
@@ -296,18 +307,27 @@ export async function buildSignedAnalyticsPolicySnapshot(opts?: { bypassCache?: 
   return buildSignedStaffPolicySnapshot("analytics", opts);
 }
 
-/** Push the latest signed policy snapshot to Reviews (best-effort, derived push auth, tight timeout, no redirects). */
-export async function pushPolicyToReviewsBestEffort(): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
-  if (process.env.REVIEWS_POLICY_SYNC_ENABLED === "0") {
+async function pushPolicyToAppBestEffort(
+  app: "reviews" | "analytics",
+): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
+  const label = app === "analytics" ? "Analytics" : "Reviews";
+  if (app === "reviews" && process.env.REVIEWS_POLICY_SYNC_ENABLED === "0") {
     return { ok: false, error: "Reviews policy push disabled." };
   }
-  const url = resolveReviewsPolicySyncUrl();
-  if (!url) return { ok: false, error: "Reviews policy sync URL is not configured." };
+  if (app === "analytics" && process.env.ANALYTICS_POLICY_SYNC_ENABLED === "0") {
+    return { ok: false, error: "Analytics policy push disabled." };
+  }
 
-  const pushAuth = reviewsPolicyPushAuthToken();
-  if (!pushAuth) return { ok: false, error: "PXL_SSO_SECRET is not configured." };
+  const url = app === "analytics" ? resolveAnalyticsPolicySyncUrl() : resolveReviewsPolicySyncUrl();
+  if (!url) return { ok: false, error: `${label} policy sync URL is not configured.` };
 
-  const signed = await buildSignedReviewsPolicySnapshot({ bypassCache: true });
+  const pushAuth = app === "analytics" ? analyticsPolicyPushAuthToken() : reviewsPolicyPushAuthToken();
+  if (!pushAuth) {
+    const secretName = app === "analytics" ? "PXL_ANALYTICS_SSO_SECRET" : "PXL_SSO_SECRET";
+    return { ok: false, error: `${secretName} is not configured.` };
+  }
+
+  const signed = await buildSignedStaffPolicySnapshot(app, { bypassCache: true });
   if (!signed) return { ok: false, error: "Unable to sign policy snapshot." };
 
   try {
@@ -322,12 +342,40 @@ export async function pushPolicyToReviewsBestEffort(): Promise<{ ok: true; versi
       signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
       cache: "no-store",
     });
+    await res.body?.cancel().catch(() => undefined);
     if (!res.ok) {
-      return { ok: false, error: `Reviews sync returned HTTP ${res.status}.` };
+      return { ok: false, error: `${label} sync returned HTTP ${res.status}.` };
     }
     return { ok: true, version: signed.payload.version };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "Network error pushing policy to Reviews." };
+    return { ok: false, error: err instanceof Error ? err.message : `Network error pushing policy to ${label}.` };
+  }
+}
+
+/** Push the latest signed policy snapshot to Reviews (best-effort, derived push auth, tight timeout, no redirects). */
+export async function pushPolicyToReviewsBestEffort(): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
+  return pushPolicyToAppBestEffort("reviews");
+}
+
+/** Push the latest signed policy snapshot to Analytics (best-effort, derived push auth, tight timeout, no redirects). */
+export async function pushPolicyToAnalyticsBestEffort(): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
+  return pushPolicyToAppBestEffort("analytics");
+}
+
+/** Best-effort parallel policy push fan-out to configured staff subscriber apps (Reviews & Analytics). */
+export async function pushPolicyToSubscribersBestEffort(
+  apps: readonly ("reviews" | "analytics")[] = ["reviews", "analytics"],
+): Promise<void> {
+  const tasks: Promise<unknown>[] = [];
+  for (const app of apps) {
+    if (app === "reviews" && isReviewsPolicySyncConfigured()) {
+      tasks.push(pushPolicyToReviewsBestEffort());
+    } else if (app === "analytics" && isAnalyticsPolicySyncConfigured()) {
+      tasks.push(pushPolicyToAnalyticsBestEffort());
+    }
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
   }
 }
 

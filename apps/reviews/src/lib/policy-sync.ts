@@ -32,6 +32,7 @@ const globalForSync = globalThis as unknown as { reviewsPolicySync?: PolicySyncC
 function getController(): PolicySyncController {
   if (!globalForSync.reviewsPolicySync) {
     globalForSync.reviewsPolicySync = new PolicySyncController({
+      aud: REVIEWS_APP_KEY,
       secret: syncSecret,
       snapshotUrl: () => resolveArenaPolicySnapshotUrl(),
       store: {

@@ -96,6 +96,7 @@ test("PolicySyncController: push, L2 durable restart survival, anti-rollback, ET
   };
 
   const ctrl = new PolicySyncController({
+    aud: "reviews",
     secret: () => SECRET,
     snapshotUrl: () => "https://arena.psutacm.com/api/policy/snapshot?app=reviews",
     store,
@@ -133,6 +134,7 @@ test("PolicySyncController: push, L2 durable restart survival, anti-rollback, ET
   // Simulate full container restart while Arena is STILL offline:
   // Fresh controller instance hydrates verified v10 from L2 Postgres with ZERO errors!
   const restarted = new PolicySyncController({
+    aud: "reviews",
     secret: () => SECRET,
     snapshotUrl: () => "https://arena.psutacm.com/api/policy/snapshot?app=reviews",
     store,
@@ -223,6 +225,7 @@ test("PolicySyncController: derived Bearer token, replay no-op, expired push 401
   const authHeadersSeen: string[] = [];
   let fetchCalls = 0;
   const ctrl = new PolicySyncController({
+    aud: "reviews",
     secret: () => SECRET,
     snapshotUrl: () => "https://arena.psutacm.com/api/policy/snapshot?app=reviews",
     store: {
@@ -309,6 +312,7 @@ test("PolicySyncController: transient L2 write failure retries persistence on su
   let failWriteOnce = true;
 
   const ctrl = new PolicySyncController({
+    aud: "reviews",
     secret: () => SECRET,
     snapshotUrl: () => "https://arena.psutacm.com/api/policy/snapshot?app=reviews",
     store: {
