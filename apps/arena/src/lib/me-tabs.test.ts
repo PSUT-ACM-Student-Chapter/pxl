@@ -26,6 +26,7 @@ describe("/me Settings tab & hash deep-link resolution", () => {
     assert.deepEqual(tabFromHash("#notifications"), { tab: "notifications", anchor: "notifications" });
     assert.deepEqual(tabFromHash("#appearance"), { tab: "appearance", anchor: "appearance" });
     assert.deepEqual(tabFromHash("#theme"), { tab: "appearance", anchor: "appearance" });
+    assert.deepEqual(tabFromHash("#zen"), { tab: "appearance", anchor: "zen" });
     assert.deepEqual(tabFromHash("#privacy"), { tab: "appearance", anchor: "privacy" });
     assert.deepEqual(tabFromHash("#settings"), { tab: "appearance", anchor: "privacy" });
     assert.deepEqual(tabFromHash("#cats"), { tab: "appearance", anchor: "cats" });

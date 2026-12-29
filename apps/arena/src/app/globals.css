@@ -1111,3 +1111,21 @@ main#main:has([data-wide-workspace="true"]) {
     animation: none;
   }
 }
+
+/* Focus Mode (#654 / #655): hide global chrome, ambient effects, and secondary clutter cleanly without remounting state. */
+:root[data-focus-mode="on"] [data-focus-hide="true"],
+:root[data-focus-mode="on"] .lookfx-sky,
+:root[data-focus-mode="on"] .lookfx-dock,
+:root[data-focus-mode="on"] .lookfx-ghost {
+  display: none !important;
+}
+
+:root[data-focus-mode="on"] main#main {
+  max-width: 56rem;
+  padding-top: 1rem;
+  padding-bottom: calc(2.5rem + env(safe-area-inset-bottom));
+}
+
+:root[data-focus-mode="on"] [data-focus-grid="true"] {
+  display: block !important;
+}

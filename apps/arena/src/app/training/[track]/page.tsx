@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Window } from "@/components/Window";
+import { FocusModeShell } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { rankInk } from "@/lib/scoring";
@@ -147,117 +148,127 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
 
   return (
     <div className="space-y-6">
-      <TrackHeader track={track} semester={semester} q={q} trainers={trainers} mine={mine.includes(track.slug)} manage={manage} />
+      <div data-focus-hide="true" className="space-y-6">
+        <TrackHeader track={track} semester={semester} q={q} trainers={trainers} mine={mine.includes(track.slug)} manage={manage} />
 
-      {/* Live session follow-along banner */}
-      {live.map((l) => (
-        <div key={l.id} className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-signal/15 px-4 py-3.5 shadow-[4px_4px_0_0_var(--color-shadow)]">
-          <div className="min-w-0">
-            <span className="inline-block border-2 border-line bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">● LIVE SESSION</span>
-            <p className="mt-1 font-semibold">
-              Lecture #{number.get(l.id)}: {l.title}
-            </p>
+        {/* Live session follow-along banner */}
+        {live.map((l) => (
+          <div key={l.id} className="flex flex-wrap items-center justify-between gap-3 border-[3px] border-line bg-signal/15 px-4 py-3.5 shadow-[4px_4px_0_0_var(--color-shadow)]">
+            <div className="min-w-0">
+              <span className="inline-block border-2 border-line bg-signal px-1.5 py-0.5 font-pixel text-[8px] text-white">● LIVE SESSION</span>
+              <p className="mt-1 font-semibold">
+                Lecture #{number.get(l.id)}: {l.title}
+              </p>
+            </div>
+            <Link href={lectureHref(l.id)} className="btn btn-danger">
+              FOLLOW ALONG ▶
+            </Link>
           </div>
-          <Link href={lectureHref(l.id)} className="btn btn-danger">
-            FOLLOW ALONG ▶
-          </Link>
-        </div>
-      ))}
+        ))}
 
-      {/* Gamified Track XP & Rank Banner */}
-      {progress.total > 0 && (
-        <div className="border-[3px] border-line bg-surface px-4 py-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[9px] ${rank.color}`}>
-                {rank.label}
-              </span>
-              <span className="font-pixel text-[10px] text-acm-dark">
-                ⚡ {progress.xpEarned} / {progress.xpPossible} XP
+        {/* Gamified Track XP & Rank Banner */}
+        {progress.total > 0 && (
+          <div className="border-[3px] border-line bg-surface px-4 py-3.5 shadow-[3px_3px_0_0_var(--color-shadow)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[9px] ${rank.color}`}>
+                  {rank.label}
+                </span>
+                <span className="font-pixel text-[10px] text-acm-dark">
+                  ⚡ {progress.xpEarned} / {progress.xpPossible} XP
+                </span>
+              </div>
+              <span className="font-term text-lg text-ink/80">
+                {progress.solved}/{progress.total} solved ({pct}%) · ★ {progress.lecturesCleared}/{progress.totalLecturesWithProblems} cleared
               </span>
             </div>
-            <span className="font-term text-lg text-ink/80">
-              {progress.solved}/{progress.total} solved ({pct}%) · ★ {progress.lecturesCleared}/{progress.totalLecturesWithProblems} cleared
-            </span>
+            <div className="mt-2 h-3.5 w-full border-2 border-line bg-beige/40">
+              <div className="h-full bg-phosphor transition-all" style={{ width: `${pct}%` }} />
+            </div>
           </div>
-          <div className="mt-2 h-3.5 w-full border-2 border-line bg-beige/40">
-            <div className="h-full bg-phosphor transition-all" style={{ width: `${pct}%` }} />
-          </div>
-        </div>
-      )}
+        )}
 
-      {content.announcements.length > 0 && (
-        <Window title="ANNOUNCEMENTS.TXT">
-          <div className="space-y-3">
-            {content.announcements.slice(0, 5).map((a) => <Item key={a.id} item={a} author={a.author} now={now} />)}
-          </div>
-        </Window>
-      )}
+        {content.announcements.length > 0 && (
+          <Window title="ANNOUNCEMENTS.TXT">
+            <div className="space-y-3">
+              {content.announcements.slice(0, 5).map((a) => <Item key={a.id} item={a} author={a.author} now={now} />)}
+            </div>
+          </Window>
+        )}
+      </div>
 
-      <TrackTabs
-        initial={initialTab}
-        counts={{ lectures: content.lectures.length, resources: content.resources.length, board: board.leaders.length }}
-        lectures={
-          <SearchSections
-            label={`Search ${track.name} lectures`}
-            placeholder="Search lectures by title, topic, #3, slides…"
-            filters={lectureFilters}
-            sortOptions={[
-              { id: "default", label: "Track Order" },
-              { id: "date_desc", label: "Lecture Date (Newest)" },
-              { id: "date_asc", label: "Lecture Date (Oldest)" },
-              { id: "updated_desc", label: "Last Modified" },
-              { id: "title_asc", label: "Title (A–Z)" },
-            ]}
-            sections={[
-              ...(live.length ? [{ title: "LIVE_NOW.EXE", empty: "", items: live.map((l) => row(l)) }] : []),
-              ...(upcoming.length ? [{ title: "UPCOMING.TXT", empty: "", items: upcoming.map((l) => row(l)) }] : []),
-              {
-                title: upcoming.length || live.length ? "PAST_LECTURES.LOG" : "LECTURES.LOG",
-                empty:
-                  upcoming.length || live.length
-                    ? "no past lectures yet: the active one is above."
-                    : semester.isCurrent
-                      ? "no lectures here yet. the trainers will post them as the track goes."
-                      : "no lectures were recorded for this track that semester.",
-                items: past.map((l) => row(l)),
-              },
-            ]}
-          />
-        }
-        resources={
-          <SearchSections
-            label={`Search ${track.name} resources`}
-            placeholder="Search resources: sheet, video, template, dp…"
-            filters={resourceFilters}
-            sortOptions={[
-              { id: "default", label: "Track Order" },
-              { id: "updated_desc", label: "Last Modified" },
-              { id: "date_desc", label: "Newest Added" },
-              { id: "title_asc", label: "Title (A–Z)" },
-            ]}
-            sections={[
-              {
-                title: "RESOURCES.DIR",
-                layout: "grid",
-                empty: semester.isCurrent
-                  ? "no resources yet. the trainers will add sheets, videos and templates here."
-                  : "no resources were recorded for this track that semester.",
-                items: orderedResources.map((r) => ({
-                  key: r.id,
-                  text: searchText(r),
-                  tags: [...(r.category ? [`cat:${r.category}`] : []), ...(r.evergreen ? ["evergreen"] : [])],
-                  sortDate: r.createdAt.getTime(),
-                  sortUpdated: r.updatedAt.getTime(),
-                  sortTitle: r.title,
-                  node: <Item item={r} now={now} />,
-                })),
-              },
-            ]}
-          />
-        }
-        board={boardNode}
-      />
+      <FocusModeShell
+        title={track.name}
+        subtitle={`${semester.name} · Track syllabus & resources`}
+        mode="practice"
+        defaultFocused={false}
+        showTimer={false}
+      >
+        <TrackTabs
+          initial={initialTab}
+          counts={{ lectures: content.lectures.length, resources: content.resources.length, board: board.leaders.length }}
+          lectures={
+            <SearchSections
+              label={`Search ${track.name} lectures`}
+              placeholder="Search lectures by title, topic, #3, slides…"
+              filters={lectureFilters}
+              sortOptions={[
+                { id: "default", label: "Track Order" },
+                { id: "date_desc", label: "Lecture Date (Newest)" },
+                { id: "date_asc", label: "Lecture Date (Oldest)" },
+                { id: "updated_desc", label: "Last Modified" },
+                { id: "title_asc", label: "Title (A–Z)" },
+              ]}
+              sections={[
+                ...(live.length ? [{ title: "LIVE_NOW.EXE", empty: "", items: live.map((l) => row(l)) }] : []),
+                ...(upcoming.length ? [{ title: "UPCOMING.TXT", empty: "", items: upcoming.map((l) => row(l)) }] : []),
+                {
+                  title: upcoming.length || live.length ? "PAST_LECTURES.LOG" : "LECTURES.LOG",
+                  empty:
+                    upcoming.length || live.length
+                      ? "no past lectures yet: the active one is above."
+                      : semester.isCurrent
+                        ? "no lectures here yet. the trainers will post them as the track goes."
+                        : "no lectures were recorded for this track that semester.",
+                  items: past.map((l) => row(l)),
+                },
+              ]}
+            />
+          }
+          resources={
+            <SearchSections
+              label={`Search ${track.name} resources`}
+              placeholder="Search resources: sheet, video, template, dp…"
+              filters={resourceFilters}
+              sortOptions={[
+                { id: "default", label: "Track Order" },
+                { id: "updated_desc", label: "Last Modified" },
+                { id: "date_desc", label: "Newest Added" },
+                { id: "title_asc", label: "Title (A–Z)" },
+              ]}
+              sections={[
+                {
+                  title: "RESOURCES.DIR",
+                  layout: "grid",
+                  empty: semester.isCurrent
+                    ? "no resources yet. the trainers will add sheets, videos and templates here."
+                    : "no resources were recorded for this track that semester.",
+                  items: orderedResources.map((r) => ({
+                    key: r.id,
+                    text: searchText(r),
+                    tags: [...(r.category ? [`cat:${r.category}`] : []), ...(r.evergreen ? ["evergreen"] : [])],
+                    sortDate: r.createdAt.getTime(),
+                    sortUpdated: r.updatedAt.getTime(),
+                    sortTitle: r.title,
+                    node: <Item item={r} now={now} />,
+                  })),
+                },
+              ]}
+            />
+          }
+          board={boardNode}
+        />
+      </FocusModeShell>
     </div>
   );
 }

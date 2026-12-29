@@ -28,7 +28,7 @@ export function tabFromHash(hash: string): { tab: MeTabId; anchor: string } | nu
   if (h === "notifications" || h === "discord") {
     return { tab: "notifications", anchor: h };
   }
-  if (h === "appearance" || h === "theme" || h === "cats" || h === "tips" || h === "privacy" || h === "settings" || h === "preferences" || h === "apikey") {
+  if (h === "appearance" || h === "theme" || h === "zen" || h === "cats" || h === "tips" || h === "privacy" || h === "settings" || h === "preferences" || h === "apikey") {
     if (h === "theme" || h === "preferences") return { tab: "appearance", anchor: "appearance" };
     if (h === "settings") return { tab: "appearance", anchor: "privacy" };
     return { tab: "appearance", anchor: h };

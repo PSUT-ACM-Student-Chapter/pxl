@@ -23,7 +23,7 @@ import { visibleCategoriesForRoles } from "@/lib/notify-rules";
 import { allowedAdminSections, checkFeature, currentPolicy } from "@/lib/policy";
 import { batchFromStudentEmail } from "@/lib/batch";
 import { LOOK_FX } from "@/lib/looks";
-import { currentLook, currentTheme } from "@/lib/theme";
+import { currentLook, currentTheme, currentZenPractice } from "@/lib/theme";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import { resolveMeTab } from "@/lib/me-tabs";
@@ -34,13 +34,14 @@ import { MeTabs } from "./MeTabs";
 import { unlinkDiscord } from "../link/discord/actions";
 
 export default async function MePage({ searchParams }: PageProps<"/me">) {
-  const [user, policy, sp, nowMs, theme, look] = await Promise.all([
+  const [user, policy, sp, nowMs, theme, look, zenPractice] = await Promise.all([
     requireUser(),
     currentPolicy(),
     searchParams,
     serverNow(),
     currentTheme(),
     currentLook(),
+    currentZenPractice(),
   ]);
   const [[check], notifyCtx, notifyGlobal, unreadNotifications, arenaRatingData] = await Promise.all([
     db.select().from(handleChecks).where(eq(handleChecks.userId, user.id)),
@@ -251,6 +252,7 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
               initialLook={look.look}
               initialLookOn={look.on}
               lookLabel={LOOK_FX[look.look].label.replace(/^[a-z]/, (c) => c.toUpperCase())}
+              initialZenPractice={zenPractice}
             />
             <div id="cats" className="scroll-mt-20 border-t border-line-soft pt-3">
               <CatPreferenceToggle />
