@@ -84,11 +84,11 @@ function signed(method: string, params: Record<string, string>, auth: ApiKey) {
 
 async function call<T>(method: string, params: Record<string, string | number | boolean> = {}, auth?: ApiKey): Promise<T> {
   const plain = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  const query = auth ? signed(method, plain, auth) : new URLSearchParams(plain);
-  const url = `${BASE}/${method}${query.size ? `?${query}` : ""}`;
 
   const run = async () => {
     for (let attempt = 0; ; attempt++) {
+      const query = auth ? signed(method, plain, auth) : new URLSearchParams(plain);
+      const url = `${BASE}/${method}${query.size ? `?${query}` : ""}`;
       let res: Response;
       try {
         res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
@@ -191,14 +191,18 @@ export async function contestList() {
 }
 
 /** Contest metadata and its full official problem list (from=1&count=1 keeps the payload tiny). */
-export async function contestStandings(contestId: number, opts: { from?: number; count?: number; showUnofficial?: boolean } = {}) {
+export async function contestStandings(
+  contestId: number,
+  opts: { from?: number; count?: number; showUnofficial?: boolean } = {},
+  auth?: ApiKey,
+) {
   const params: Record<string, string | number | boolean> = {
     contestId,
     from: opts.from ?? 1,
     count: opts.count ?? 1,
   };
   if (opts.showUnofficial != null) params.showUnofficial = opts.showUnofficial;
-  return call<{ contest: CfContest; problems: CfProblem[] }>("contest.standings", params);
+  return call<{ contest: CfContest; problems: CfProblem[] }>("contest.standings", params, auth);
 }
 
 /** Our id for a problem: "<contestId>-<index>", e.g. "1950-A". */

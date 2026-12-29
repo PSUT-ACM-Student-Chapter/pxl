@@ -8,6 +8,7 @@ import { Pxl } from "@/components/Pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
 import { Badge, FocusModeShell } from "@/components/ui";
+import { duelProblemHref, formatDuelProblemBadge } from "@/lib/duel-problems";
 import type { DuelView } from "@/lib/duels";
 import { formatDuelRaceBadge } from "@/lib/race-focus";
 
@@ -31,11 +32,6 @@ function clock(sec: number) {
   const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
   return `${h ? `${h}:` : ""}${String(m).padStart(h ? 2 : 1, "0")}:${String(r).padStart(2, "0")}`;
-}
-
-function problemHref(key: string) {
-  const [c, i] = key.split("-");
-  return `https://codeforces.com/problemset/problem/${c}/${i}`;
 }
 
 export function LiveDuel({
@@ -139,11 +135,58 @@ export function LiveDuel({
   const aState = a.solvedSec != null ? "AC" : `${a.wrong} WA`;
   const bState = b.solvedSec != null ? "AC" : `${b.wrong} WA`;
   const showScorePill = view.status === "active" || view.status === "finished";
+  const problemBadge = view.problem
+    ? formatDuelProblemBadge({
+        key: view.problem.key,
+        rating: view.problem.rating,
+        url: view.problem.url,
+        privateGroup: view.problem.privateGroup,
+      })
+    : null;
+  const metaRatingLabel = problemBadge ? problemBadge.label : String(view.targetRating);
+
+  const renderProblemWindow = (isPending: boolean) => {
+    if (!view.problem || !problemBadge) return null;
+    const hint = isPending
+      ? me === "b"
+        ? "Review the chosen problem before accepting. The 20s countdown starts as soon as you accept — do not submit until the duel starts."
+        : me === "a"
+          ? "Your opponent can review this problem before accepting. Do not submit until the duel starts."
+          : "Custom-problem challenge waiting for the opponent to accept."
+      : "Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few seconds.";
+    return (
+      <Window title={isPending ? "CHOSEN PROBLEM (UNRATED)" : "PROBLEM.TXT"}>
+        <div className="flex flex-wrap items-center gap-3">
+          {view.problem.url ? (
+            <a
+              href={duelProblemHref(view.problem.key, view.problem.url)}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="btn shrink-0"
+            >
+              ▶ OPEN {problemBadge.code} ↗
+            </a>
+          ) : (
+            <Badge tone="accent">Private Group</Badge>
+          )}
+          {view.problem.name && (
+            <span className="min-w-0 flex-1 font-semibold text-title">{view.problem.name}</span>
+          )}
+          {!(problemBadge.isGroup && !view.problem.url) && (
+            <Badge tone={problemBadge.isGym || problemBadge.isGroup ? "accent" : "info"}>
+              {view.problem.rating != null ? `rating ${view.problem.rating}` : problemBadge.label}
+            </Badge>
+          )}
+        </div>
+        <p className="mt-3 text-xs text-ink/70">{hint}</p>
+      </Window>
+    );
+  };
 
   return (
     <FocusModeShell
       title={`${a.handle ?? "P1"} vs ${b.handle ?? "P2"}`}
-      subtitle={`${view.targetRating} · ${view.durationMin} min · ${view.rated ? "rated" : "unrated"}`}
+      subtitle={`${metaRatingLabel} · ${view.durationMin} min · ${view.rated ? "rated" : "unrated"}`}
       mode="race"
       triggerLabel="Race Focus"
       showTimer={false}
@@ -178,7 +221,7 @@ export function LiveDuel({
             <span className="blink">_</span>
           </span>
           <span className="text-lg opacity-80">
-            {view.targetRating} · {view.durationMin} min · {view.rated ? "rated" : "unrated"}
+            {metaRatingLabel} · {view.durationMin} min · {view.rated ? "rated" : "unrated"}
           </span>
         </div>
 
@@ -191,13 +234,15 @@ export function LiveDuel({
           <PlayerCard side={b} label="P2" won={view.status === "finished" && view.winner === "b"} you={me === "b"} />
         </div>
 
+        {view.status === "pending" && renderProblemWindow(true)}
+
         {view.status === "pending" && (
           <div className="flex flex-wrap justify-center gap-3">
             {me === "b" && (
               <>
                 <form action={actions.accept}>
                   {hidden("id", view.id)}
-                  <SubmitButton pendingText="PICKING A PROBLEM…">⚔ ACCEPT</SubmitButton>
+                  <SubmitButton pendingText={view.problem ? "STARTING DUEL…" : "PICKING A PROBLEM…"}>⚔ ACCEPT</SubmitButton>
                 </form>
                 <form action={actions.decline}>
                   {hidden("id", view.id)}
@@ -222,20 +267,7 @@ export function LiveDuel({
           </div>
         )}
 
-        {view.problem && (
-          <Window title="PROBLEM.TXT">
-            <div className="flex flex-wrap items-center gap-4">
-              <a href={view.problem.url ?? problemHref(view.problem.key)} target="_blank" rel="noreferrer" className="btn">
-                ▶ OPEN {view.problem.key.replace("-", "")} · {view.problem.name}
-              </a>
-              {view.problem.rating != null && <span className="font-term text-xl">rating {view.problem.rating}</span>}
-            </div>
-            <p className="mt-3 text-xs text-ink/70">
-              Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few
-              seconds.
-            </p>
-          </Window>
-        )}
+        {view.status !== "pending" && renderProblemWindow(false)}
 
         {(view.status === "active" || view.status === "finished") && (
           <Window title="JUDGE_FEED.LOG" bodyClassName="p-0">

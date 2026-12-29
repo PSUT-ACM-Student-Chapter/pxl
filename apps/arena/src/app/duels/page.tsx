@@ -12,6 +12,7 @@ import { Badge, Button, ButtonLink, PageHeader } from "@/components/ui";
 import { ClientTabs } from "@/components/ui/ClientTabs";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
+import { duelProblemHref, formatDuelProblemBadge } from "@/lib/duel-problems";
 import { DURATIONS, duelsFor, expireStale, pollAbandoned, recentDuels } from "@/lib/duels";
 import { checkFeature } from "@/lib/policy";
 import { acceptDuel, cancelDuel, declineDuel } from "./actions";
@@ -67,8 +68,8 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const history = mine.filter((d) => d.status === "finished").slice(0, 10);
   const defaultRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
   const defaultOpponent = typeof vs === "string" ? vs : undefined;
-  const fixedProblemInfo = fixedProblem?.rating
-    ? { key: fixedProblem.key, name: fixedProblem.name, rating: fixedProblem.rating }
+  const fixedProblemInfo = fixedProblem
+    ? { key: fixedProblem.key, name: fixedProblem.name, rating: fixedProblem.rating ?? null }
     : null;
   const memberOptions = members.filter((m) => m.handle).map((m) => ({ handle: m.handle!, name: m.name }));
 
@@ -108,15 +109,40 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
           <ul className="divide-y divide-line-soft">
             {incoming.map((d) => {
               const o = other(d);
+              const badge = d.problemKey
+                ? formatDuelProblemBadge({ key: d.problemKey, rating: d.problemRating, url: d.problemUrl })
+                : null;
               return (
                 <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0">
-                  <div className="min-w-0 flex-1 text-sm">
-                    {o?.handle && <Handle handle={o.handle} rating={o.rating} />} challenged you
-                    <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 align-middle">
-                      <Badge tone="info">{d.targetRating}</Badge>
-                      <Badge tone="neutral">{d.durationMin} min</Badge>
-                      <Badge tone={d.rated ? "accent" : "neutral"}>{d.rated ? "Rated" : "Unrated"}</Badge>
-                    </span>
+                  <div className="min-w-[200px] flex-1 space-y-1 text-sm">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>
+                        {o?.handle && <Handle handle={o.handle} rating={o.rating} />} challenged you
+                      </span>
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        {badge ? (
+                          <Badge tone={badge.isGym || badge.isGroup ? "accent" : "info"}>{badge.label}</Badge>
+                        ) : (
+                          <Badge tone="info">{d.targetRating}</Badge>
+                        )}
+                        <Badge tone="neutral">{d.durationMin} min</Badge>
+                        <Badge tone={d.rated ? "accent" : "neutral"}>{d.rated ? "Rated" : "Unrated"}</Badge>
+                      </span>
+                    </div>
+                    {d.problemKey && badge && (
+                      <p className="truncate text-xs text-ink/80">
+                        Picked problem:{" "}
+                        <a
+                          href={duelProblemHref(d.problemKey, d.problemUrl)}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="font-semibold text-title underline hover:text-acm-dark"
+                        >
+                          <span className="font-mono">{badge.code}</span>
+                          {d.problemName ? ` · ${d.problemName}` : ""} ↗
+                        </a>
+                      </p>
+                    )}
                   </div>
                   {gate.writable && (
                     <div className="flex flex-wrap items-center gap-2">
@@ -157,14 +183,40 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                     <ul className="divide-y divide-line-soft">
                       {outgoing.map((d) => {
                         const o = other(d);
+                        const badge = d.problemKey
+                          ? formatDuelProblemBadge({ key: d.problemKey, rating: d.problemRating, url: d.problemUrl })
+                          : null;
                         return (
                           <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0 text-sm">
-                            <div className="min-w-0 flex-1">
-                              vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}{" "}
-                              <span className="ml-1.5 inline-flex items-center gap-1.5 align-middle">
-                                <Badge tone="info">{d.targetRating}</Badge>
-                                <Badge tone="neutral">{d.durationMin} min</Badge>
-                              </span>
+                            <div className="min-w-[200px] flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <span>
+                                  vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}
+                                </span>
+                                <span className="inline-flex flex-wrap items-center gap-1.5">
+                                  {badge ? (
+                                    <Badge tone={badge.isGym || badge.isGroup ? "accent" : "info"}>{badge.label}</Badge>
+                                  ) : (
+                                    <Badge tone="info">{d.targetRating}</Badge>
+                                  )}
+                                  <Badge tone="neutral">{d.durationMin} min</Badge>
+                                  <Badge tone={d.rated ? "accent" : "neutral"}>{d.rated ? "Rated" : "Unrated"}</Badge>
+                                </span>
+                              </div>
+                              {d.problemKey && badge && (
+                                <p className="truncate text-xs text-ink/75">
+                                  Problem:{" "}
+                                  <a
+                                    href={duelProblemHref(d.problemKey, d.problemUrl)}
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    className="font-semibold text-title underline hover:text-acm-dark"
+                                  >
+                                    <span className="font-mono">{badge.code}</span>
+                                    {d.problemName ? ` · ${d.problemName}` : ""} ↗
+                                  </a>
+                                </p>
+                              )}
                             </div>
                             <div className="flex items-center gap-2">
                               <ButtonLink href={`/duels/${d.id}`} variant="secondary" size="sm">
@@ -195,6 +247,9 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                         const o = other(d);
                         const won = d.winnerId === me.id;
                         const delta = d.challengerId === me.id ? d.challengerDelta : d.opponentDelta;
+                        const ratingLabel = d.problemKey
+                          ? formatDuelProblemBadge({ key: d.problemKey, rating: d.problemRating, url: d.problemUrl }).label
+                          : String(d.targetRating);
                         return (
                           <li key={d.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
                             <Badge
@@ -205,7 +260,7 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                             </Badge>
                             <span className="min-w-0 flex-1 truncate">
                               vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}{" "}
-                              <span className="font-mono text-xs text-ink/65">· {d.problemRating ?? d.targetRating}</span>
+                              <span className="font-mono text-xs text-ink/65">· {ratingLabel}</span>
                             </span>
                             {d.rated && delta != null && (
                               <span
@@ -244,13 +299,20 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                     <ul className="space-y-1">
                       {feed.map(({ duel, a, b }) => {
                         const [w, l] = duel.winnerId === duel.opponentId ? [b!, a!] : [a!, b!];
+                        const feedBadge = duel.problemKey
+                          ? formatDuelProblemBadge({
+                              key: duel.problemKey,
+                              rating: duel.problemRating,
+                              url: duel.problemUrl,
+                            }).label
+                          : String(duel.targetRating);
                         return (
                           <li key={duel.id} className="truncate">
                             &gt;{" "}
                             <Link href={`/duels/${duel.id}`} className="hover:underline">
                               {duel.winnerId ? `${w.handle} beat ${l.handle}` : `${a!.handle} drew ${b!.handle}`}
                             </Link>{" "}
-                            <span className="opacity-60">[{duel.problemRating}]</span>
+                            <span className="opacity-60">[{feedBadge}]</span>
                           </li>
                         );
                       })}

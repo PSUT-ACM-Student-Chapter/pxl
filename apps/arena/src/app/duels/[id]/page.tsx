@@ -14,7 +14,7 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
   await pollDuel(id).catch(() => {});
   const [view, canProctor, contestSession] = await Promise.all([
-    duelView(id),
+    duelView(id, me.id),
     canManageIdeContest(me),
     findSessionForTarget({ duelId: id }),
   ]);
