@@ -13,8 +13,25 @@ import {
 
 const SECRET = "test-sso-secret-at-least-32-chars-long";
 
-test("mintSsoToken and verifySsoToken round-trip and reject tampering or expiry", () => {
+test("mintSsoToken and verifySsoToken round-trip with CSRF state and reject tampering or expiry", () => {
   const now = Date.parse("2026-12-02T10:00:00.000Z");
+  const state = "reviews-csrf-state-123456";
+  assert.equal(
+    mintSsoToken(
+      {
+        portal: "admin",
+        sub: "user-123",
+        email: "Admin@std.psut.edu.jo",
+        name: "Alice",
+        handle: "alice_cp",
+        roles: ["admin", "committee"],
+        isSuper: true,
+        state: "short",
+      },
+      { secret: SECRET, nowMs: now },
+    ),
+    null,
+  );
   const token = mintSsoToken(
     {
       portal: "admin",
@@ -24,6 +41,7 @@ test("mintSsoToken and verifySsoToken round-trip and reject tampering or expiry"
       handle: "alice_cp",
       roles: ["admin", "committee"],
       isSuper: true,
+      state,
     },
     { secret: SECRET, nowMs: now },
   );
@@ -33,6 +51,7 @@ test("mintSsoToken and verifySsoToken round-trip and reject tampering or expiry"
   assert.ok(verified);
   assert.equal(verified.email, "admin@std.psut.edu.jo");
   assert.equal(verified.portal, "admin");
+  assert.equal(verified.state, state);
   assert.equal(verified.isSuper, true);
   assert.deepEqual(verified.roles, ["admin", "committee"]);
 

@@ -1,13 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-
-type SessionInfo = {
-  signedIn: true;
-  name: string;
-  handle: string | null;
-  profileUrl: string;
-};
+import { probeArenaSession, type PxlSignedInSession } from "@pxl/auth";
 
 /**
  * Progressive-enhancement header button on psutacm.com:
@@ -15,22 +9,13 @@ type SessionInfo = {
  * and upgrades the "▶ ARENA" CTA to show the signed-in handle when available.
  */
 export function ArenaAccountPill({ arenaUrl }: { arenaUrl: string }) {
-  const [session, setSession] = useState<SessionInfo | null>(null);
+  const [session, setSession] = useState<PxlSignedInSession | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    const base = arenaUrl.replace(/\/+$/, "");
-    fetch(`${base}/api/auth/session`, {
-      credentials: "include",
-      signal: controller.signal,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && data.signedIn === true) setSession(data as SessionInfo);
-      })
-      .catch(() => {
-        // Offline, blocked third-party cookies, or cross-origin error: fall back cleanly.
-      });
+    probeArenaSession(arenaUrl, { signal: controller.signal }).then((data) => {
+      if (data && data.signedIn) setSession(data);
+    });
     return () => controller.abort();
   }, [arenaUrl]);
 

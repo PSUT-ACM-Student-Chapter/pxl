@@ -282,6 +282,17 @@ export const policySyncCache = pgTable("policy_sync_cache", {
   syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** Consumed one-time Arena SSO nonces for replay protection (pruned opportunistically). */
+export const ssoNonces = pgTable(
+  "sso_nonces",
+  {
+    nonce: text("nonce").primaryKey(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("sso_nonces_expires_at_idx").on(t.expiresAt)],
+);
+
 export type Admin = typeof admins.$inferSelect;
 export type Semester = typeof semesters.$inferSelect;
 export type AuditEntry = typeof auditLog.$inferSelect;

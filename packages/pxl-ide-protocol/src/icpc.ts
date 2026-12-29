@@ -27,6 +27,8 @@ export type IcpcProblemInfo = {
   memoryLimitMb: number;
   statementVersion: number;
   hasStatementPdf: boolean;
+  /** Post-kickoff HMAC-signed CDN-cacheable PDF URL (omitted before kickoff). */
+  statementPdfUrl?: string;
   hasStatementText?: boolean;
   samples: IcpcSample[];
   solvedCount?: number | null;
@@ -66,6 +68,8 @@ export type IcpcContestState = {
     status: string;
     isFrozen: boolean;
     contestLockdown?: boolean;
+    /** Post-kickoff HMAC-signed CDN-cacheable merged Problemset PDF URL (omitted before kickoff). */
+    problemsetPdfUrl?: string | null;
     idePolicy: "strict_ide" | "open_ide";
     ideRestrictions?: Partial<IdeContestRestrictions>;
     judgingMode?: IcpcJudgingMode;

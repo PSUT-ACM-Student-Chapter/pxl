@@ -150,11 +150,13 @@ export type JobPoolRequirement = WorkerPool | "any";
 
 /**
  * Determine which `required_pool` values a worker is permitted to claim.
- * `emergency` pool only activates for `ide` workers when 0 `reference` + `official` workers are online.
+ * - `ide` workers fall back to `emergency` only when 0 `reference` + `official` workers are online.
+ * - `emergency` standby workers (e.g. standby VPS worker) stay 100% IDLE (`[]`, 0% CPU) whenever
+ *   any external `reference` or `official` worker is online, and activate automatically on outage.
  */
 export function eligibleJobPoolsForWorker(
   workerPool: WorkerPool,
-  opts: { officialOrRefOnlineCount: number },
+  opts: { officialOrRefOnlineCount: number; ideOnlineCount?: number },
 ): JobPoolRequirement[] {
   switch (workerPool) {
     case "reference":
@@ -164,7 +166,10 @@ export function eligibleJobPoolsForWorker(
     case "ide":
       return opts.officialOrRefOnlineCount <= 0 ? ["ide", "emergency", "any"] : ["ide", "any"];
     case "emergency":
-      return opts.officialOrRefOnlineCount <= 0 ? ["emergency", "ide", "any"] : ["ide", "any"];
+      if (opts.officialOrRefOnlineCount > 0) {
+        return [];
+      }
+      return (opts.ideOnlineCount ?? 0) > 0 ? ["emergency"] : ["emergency", "ide", "any"];
     default:
       return ["ide", "any"];
   }
@@ -190,7 +195,12 @@ function canWorkerServeJobPool(
   workerPool: WorkerPool,
   requiredPool: JobPoolRequirement | undefined,
   hasOfficialOrRefForContest: boolean,
+  hasIdeForContest = false,
 ): boolean {
+  if (workerPool === "emergency") {
+    if (hasOfficialOrRefForContest) return false;
+    if (hasIdeForContest && requiredPool !== "emergency") return false;
+  }
   if (!requiredPool || requiredPool === "any") return true;
   switch (requiredPool) {
     case "reference":
@@ -267,21 +277,22 @@ function resolveHrwOwnerForCandidate(
   let eligibleIds: readonly string[];
   if (opts.freeOnlineWorkers && opts.freeOnlineWorkers.length > 0) {
     let hasOfficialOrRef = false;
-    if (c.requiredPool === "emergency") {
-      for (let i = 0; i < opts.freeOnlineWorkers.length; i++) {
-        const w = opts.freeOnlineWorkers[i]!;
-        if (w.scopedContestId !== null && w.scopedContestId !== c.contestId) continue;
-        if (w.pool === "reference" || w.pool === "official") {
-          hasOfficialOrRef = true;
-          break;
-        }
+    let hasIde = false;
+    for (let i = 0; i < opts.freeOnlineWorkers.length; i++) {
+      const w = opts.freeOnlineWorkers[i]!;
+      if (w.scopedContestId !== null && w.scopedContestId !== c.contestId) continue;
+      if (w.pool === "reference" || w.pool === "official") {
+        hasOfficialOrRef = true;
+      } else if (w.pool === "ide") {
+        hasIde = true;
       }
+      if (hasOfficialOrRef && hasIde) break;
     }
     const filtered: string[] = [];
     for (let i = 0; i < opts.freeOnlineWorkers.length; i++) {
       const w = opts.freeOnlineWorkers[i]!;
       if (w.scopedContestId !== null && w.scopedContestId !== c.contestId) continue;
-      if (!canWorkerServeJobPool(w.pool, c.requiredPool, hasOfficialOrRef)) continue;
+      if (!canWorkerServeJobPool(w.pool, c.requiredPool, hasOfficialOrRef, hasIde)) continue;
       filtered.push(w.id);
     }
     if (!filtered.includes(opts.claimingWorkerId)) {
@@ -564,22 +575,23 @@ export function countEligibleFleetFreeSlots(
   topContestId: string | null,
 ): number {
   let hasOfficialOrRef = false;
-  if (topRequiredPool === "emergency") {
-    for (const w of freeWorkers) {
-      if (topContestId === null && w.scopedContestId !== null) continue;
-      if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
-      if (w.pool === "reference" || w.pool === "official") {
-        hasOfficialOrRef = true;
-        break;
-      }
+  let hasIde = false;
+  for (const w of freeWorkers) {
+    if (topContestId === null && w.scopedContestId !== null) continue;
+    if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
+    if (w.pool === "reference" || w.pool === "official") {
+      hasOfficialOrRef = true;
+    } else if (w.pool === "ide") {
+      hasIde = true;
     }
+    if (hasOfficialOrRef && hasIde) break;
   }
   let total = 0;
   for (const w of freeWorkers) {
     if (w.freeSlots <= 0) continue;
     if (topContestId === null && w.scopedContestId !== null) continue;
     if (topContestId !== null && w.scopedContestId !== null && w.scopedContestId !== topContestId) continue;
-    if (!canWorkerServeJobPool(w.pool, topRequiredPool, hasOfficialOrRef)) continue;
+    if (!canWorkerServeJobPool(w.pool, topRequiredPool, hasOfficialOrRef, hasIde)) continue;
     total += w.freeSlots;
   }
   return total;

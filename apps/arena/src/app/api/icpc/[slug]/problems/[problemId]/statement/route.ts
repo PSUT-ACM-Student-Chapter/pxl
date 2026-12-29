@@ -7,6 +7,7 @@ import {
 } from "@/lib/icpc";
 import { areIcpcStatementsOpen } from "@/lib/icpc-rules";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { buildPdfStreamResponse } from "@/lib/icpc-statement-token";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
 
 export function OPTIONS(request: Request) {
@@ -102,17 +103,15 @@ export async function GET(
     return new Response("No PDF statement uploaded for this problem yet.", { status: 404, headers: cors });
   }
 
-  return new Response(Buffer.from(pdfBytes), {
-    status: 200,
-    headers: {
-      ...cors,
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="Problem-${problem.letter}.pdf"`,
-      "Content-Security-Policy": "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
-      "X-Content-Type-Options": "nosniff",
-      ETag: etag,
-      Vary: vary,
-      "Cache-Control": cacheControl,
-    },
+  const safeLetter = problem.letter.replace(/[^a-zA-Z0-9_-]/g, "") || "problem";
+  return buildPdfStreamResponse(request, pdfBytes, {
+    ...cors,
+    "Content-Type": "application/pdf",
+    "Content-Disposition": `inline; filename="Problem-${safeLetter}.pdf"`,
+    "Content-Security-Policy": "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+    "X-Content-Type-Options": "nosniff",
+    ETag: etag,
+    Vary: vary,
+    "Cache-Control": cacheControl,
   });
 }

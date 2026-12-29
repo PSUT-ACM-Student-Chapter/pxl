@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
+import { buildCorsHeaders } from "@pxl/auth/server";
 import { isExperimentApp } from "@pxl/experiments";
 import { buildPublicExperimentsSnapshot } from "@/lib/experiments";
 import { etagMatches, resolveAllowedCrossAppOrigin } from "@/lib/experiments-helpers";
-import { isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { resolveAllowedIdeOrigin } from "@/lib/ide-cors";
 
 // GET /api/experiments/snapshot?app=arena|ide|reviews|site
 // Zero-PII, ETag-ed experiment configuration snapshot for cross-app consumption
@@ -12,20 +13,16 @@ const CACHE_CONTROL = "private, no-cache";
 const NO_STORE = { "Cache-Control": "private, no-store" };
 
 function checkOrigin(origin: string): string | null {
-  return resolveAllowedCrossAppOrigin(origin, {
-    ideAllowed: isAllowedIdeOrigin(origin),
-  });
+  return resolveAllowedIdeOrigin(origin) ?? resolveAllowedCrossAppOrigin(origin);
 }
 
 function crossAppCorsHeaders(allowedOrigin: string): Record<string, string> {
-  return {
-    "Access-Control-Allow-Origin": allowedOrigin,
-    "Access-Control-Allow-Methods": "GET, OPTIONS",
-    "Access-Control-Allow-Headers": "If-None-Match",
-    "Access-Control-Expose-Headers": "ETag",
-    "Access-Control-Max-Age": "600",
-    Vary: "Origin",
-  };
+  return buildCorsHeaders(allowedOrigin, {
+    methods: "GET, OPTIONS",
+    allowHeaders: "If-None-Match",
+    exposeHeaders: "ETag",
+    maxAge: 600,
+  });
 }
 
 export function OPTIONS(request: Request) {

@@ -1,8 +1,9 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { eq, inArray, sql } from "drizzle-orm";
+import { ssoNoStoreHeaders } from "@pxl/auth/server";
 import { db, kv, roles, userRoles, users } from "@/db";
-import { startSession } from "@/lib/auth";
+import { isTestUser, startSession } from "@/lib/auth";
 import { batchFromStudentEmail, STUDENT_DOMAIN } from "@/lib/batch";
 import { safeEqual } from "@/lib/crypto";
 import { extractStudentIdFromEmail } from "@/lib/form-schema";
@@ -17,7 +18,7 @@ import { JUDGE_SSO_STATE_COOKIE } from "../start/route";
 
 export const dynamic = "force-dynamic";
 
-const NO_STORE = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" };
+const NO_STORE = ssoNoStoreHeaders();
 
 /**
  * GET /api/sso/judge/callback?token=<hmac-token>&next=<safe-relative-path>
@@ -42,6 +43,13 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const nextPath = isSafeJudgeReturnPath(url.searchParams.get("next"));
   const token = url.searchParams.get("token");
+  const silent = url.searchParams.get("prompt") === "none";
+  const failTo = (code: string) => {
+    const dest = new URL("/login", judgeOrigin);
+    dest.searchParams.set("e", silent ? "sso_none" : code);
+    if (nextPath !== "/judge") dest.searchParams.set("next", nextPath);
+    return NextResponse.redirect(dest, { headers: NO_STORE });
+  };
 
   const jar = await cookies();
   const expectedState = jar.get(JUDGE_SSO_STATE_COOKIE)?.value;
@@ -49,10 +57,10 @@ export async function GET(request: Request) {
 
   const payload = verifyJudgeSsoToken(token);
   if (!payload) {
-    return redirectTo("/login?e=sso_invalid");
+    return failTo("sso_invalid");
   }
   if (!expectedState || !safeEqual(expectedState, payload.state)) {
-    return redirectTo("/login?e=sso_csrf");
+    return failTo("sso_csrf");
   }
 
   // Atomic one-time nonce claim via kv primary-key conflict check (`kv.value` is text).
@@ -63,7 +71,7 @@ export async function GET(request: Request) {
     .onConflictDoNothing()
     .returning({ key: kv.key });
   if (inserted.length === 0) {
-    return redirectTo("/login?e=sso_replayed");
+    return failTo("sso_replayed");
   }
 
   // Sampled (~5%) B-tree range pruning of expired SSO nonces (avoids per-login table churn).
@@ -81,7 +89,10 @@ export async function GET(request: Request) {
   const email = payload.email;
   const [existing] = await db.select().from(users).where(eq(users.email, email));
   if (existing?.banned) {
-    return redirectTo("/login?e=sso_banned");
+    return failTo("sso_banned");
+  }
+  if (existing && isTestUser(existing)) {
+    return failTo("sso_test_account");
   }
 
   let resolvedUser = existing;
@@ -115,7 +126,7 @@ export async function GET(request: Request) {
   }
 
   if (!resolvedUser) {
-    return redirectTo("/login?e=sso_invalid");
+    return failTo("sso_invalid");
   }
 
   // In Mode 2 (isolated Judge DB), sync Arena RBAC roles so non-super judges & managers keep their capabilities.

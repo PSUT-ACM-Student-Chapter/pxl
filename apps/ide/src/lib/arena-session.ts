@@ -1,4 +1,5 @@
-import type { ArenaUser, IdeSessionResponse } from "@pxl/ide-protocol/contest";
+import { probeArenaIdeSession } from "@pxl/auth";
+import type { ArenaUser } from "@pxl/ide-protocol/contest";
 import type { WorkspaceStorageKeys } from "./arena-target";
 
 export type ArenaAuthMethod = "cookie" | "redirect";
@@ -108,29 +109,7 @@ export async function requestArenaIdeSession(
   arenaOrigin: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ArenaSessionProbeResult> {
-  try {
-    const res = await fetchImpl(ideSessionEndpointUrl(arenaOrigin), {
-      method: "POST",
-      credentials: "include",
-      cache: "no-store",
-      signal: typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(8_000) : undefined,
-    });
-    if (!res.ok) return { ok: false };
-    const data = (await res.json().catch(() => null)) as IdeSessionResponse | null;
-    if (!data || !data.ok) return { ok: false };
-    if (!data.authenticated) return { ok: true, authenticated: false };
-    const parsedExp = Date.parse(data.expiresAt);
-    const expiresAtMs = Number.isFinite(parsedExp) && parsedExp > 0 ? parsedExp : Date.now() + 2 * 3600_000;
-    return {
-      ok: true,
-      authenticated: true,
-      token: data.token,
-      expiresAtMs,
-      user: data.user,
-    };
-  } catch {
-    return { ok: false };
-  }
+  return probeArenaIdeSession(arenaOrigin, { fetchImpl });
 }
 
 function readStorage(key: string): string | null {

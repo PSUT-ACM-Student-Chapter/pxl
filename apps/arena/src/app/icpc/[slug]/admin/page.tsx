@@ -31,7 +31,12 @@ import {
 } from "@/lib/icpc-runner-invite";
 import { parseStudioAnchor, parseStudioTab, type StudioTab } from "@/lib/icpc-studio-flow";
 import { getKv } from "@/lib/kv";
-import { getContestLockdown, getContestProtectionMode } from "@/lib/contest-lockdown";
+import {
+  getContestDayMode,
+  getContestLockdown,
+  getContestProtectionMode,
+} from "@/lib/contest-lockdown";
+import { DEFAULT_CONTEST_DAY_MODE } from "@/lib/contest-day-mode-core";
 import { getPolicySnapshot, policyForUser } from "@/lib/policy";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { vapidPublicKey } from "@/lib/web-push";
@@ -97,6 +102,7 @@ export default async function IcpcAdminStudioPage({
     shadowDiff,
     clusterTopology,
     contestProtectionMode,
+    contestDayMode,
     codeArchiveStats,
     linkedForm,
     scalingSettings,
@@ -171,6 +177,7 @@ export default async function IcpcAdminStudioPage({
           }),
       listClusterTopology(contest.id, { includeGlobal: canGlobalManage }).catch(() => null),
       getContestProtectionMode().catch(() => false),
+      getContestDayMode().catch(() => ({ ...DEFAULT_CONTEST_DAY_MODE })),
       loadContestCodeArchiveStats(contest.id).catch(() => ({
         teamsWithFiles: 0,
         totalWorkspaceFiles: 0,
@@ -376,6 +383,7 @@ export default async function IcpcAdminStudioPage({
       initialProdDeployPaused={Boolean(prodDeployPause?.paused)}
       canPauseProdDeploys={Boolean(user.isAdmin && !isTestUser(user))}
       initialScalingSettings={scalingSettings}
+      initialContestDayMode={contestDayMode}
     />
       {contest.participantMode === "solo" && contest.arenaRated && arenaRatingConfig ? (
         <SourceRatingPublishBox

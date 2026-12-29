@@ -1395,9 +1395,19 @@ export async function claimNextJudgeJob(
       worker.pool === "reference" || worker.pool === "official"
         ? 1
         : await countEligibleOnlineWorkers(["reference", "official"], principal.scopedContestId);
+    const ideOnlineCount =
+      worker.pool === "emergency" && officialOrRefOnlineCount <= 0
+        ? await countEligibleOnlineWorkers(["ide"], principal.scopedContestId)
+        : 0;
 
-    const pools = eligibleJobPoolsForWorker(worker.pool, { officialOrRefOnlineCount });
+    const pools = eligibleJobPoolsForWorker(worker.pool, {
+      officialOrRefOnlineCount,
+      ideOnlineCount,
+    });
     lastEligiblePools = pools;
+    if (pools.length === 0) {
+      return { job: null, jobs: [], workerStatus: "online", saturated: false };
+    }
     const contestScopeFilter = principal.scopedContestId
       ? eq(judgeJobs.contestId, principal.scopedContestId)
       : undefined;

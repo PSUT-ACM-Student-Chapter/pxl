@@ -9,7 +9,7 @@ Zero-dependency internal workspace package (`"sideEffects": false`) shared acros
 | `@pxl/policy` | Universal (browser & Node) | Re-exports `engine` + `catalog` (never pulls `node:crypto` into browser bundles) |
 | `@pxl/policy/engine` | Universal | Pure `evaluatePolicy`, `normalizeAudienceRule`, `isFeatureMode`, `validateRoleChange`, feature & capability decision types |
 | `@pxl/policy/catalog` | Universal | Unified cross-app feature & capability catalogs (`ARENA_*`, `REVIEWS_*`, `IDE_*`, `CROSS_APP_*`), default chapter role presets, app projection helpers |
-| `@pxl/policy/tokens` | Node.js only (`node:crypto`) | HMAC-SHA256 SSO handoff tokens (Reviews & Judge Portal), versioned signed `PolicySnapshot` envelopes (`pxl-policy-snapshot:v1:`), and `derivePolicyPushAuthToken` |
+| `@pxl/policy/tokens` | Node.js only (`node:crypto`) | Versioned signed `PolicySnapshot` envelopes (`pxl-policy-snapshot:v1:`), `derivePolicyPullAuthToken`, and `derivePolicyPushAuthToken` (SSO tokens live in `@pxl/auth/server`) |
 
 ## Cross-App Control Plane Architecture
 

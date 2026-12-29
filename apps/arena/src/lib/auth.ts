@@ -3,9 +3,14 @@ import { cache } from "react";
 import { eq } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import {
+  signVersionedSessionCookie,
+  SSO_PAUSE_COOKIE,
+  verifyVersionedSessionCookie,
+} from "@pxl/auth/server";
 import { allowlist, db, users } from "@/db";
 import { batchFromStudentEmail, STUDENT_DOMAIN } from "./batch";
-import { hmac, safeEqual } from "./crypto";
+import { hmac } from "./crypto";
 import { extractStudentIdFromEmail } from "./form-schema";
 import { isAllowedDuringIcpcContest } from "./icpc-rules";
 
@@ -24,17 +29,11 @@ const RETURN_COOKIE = "arena_return_session";
 const MAX_AGE = 60 * 60 * 24 * 30;
 
 function sign(id: string, version: number, expires: number) {
-  return `${id}.${version}.${expires}.${hmac(`session:${id}:${version}:${expires}`)}`;
+  return signVersionedSessionCookie({ prefix: "session", id, version, expires }, hmac);
 }
 
 function verifyToken(value: string | undefined) {
-  if (!value) return null;
-  const [id, v, exp] = value.split(".");
-  const version = Number(v);
-  const expires = Number(exp);
-  if (!id || !Number.isInteger(version) || !Number.isFinite(expires) || expires < Date.now()) return null;
-  if (!safeEqual(value, sign(id, version, expires))) return null;
-  return { id, version, expires };
+  return verifyVersionedSessionCookie(value, { prefix: "session", signFn: hmac });
 }
 
 /** True when the account is an ephemeral test account. */
@@ -118,7 +117,9 @@ const cookieOpts = (maxAge: number) => ({
 /** Set the 30-day session cookie. */
 export async function startSession(user: { id: string; sessionVersion: number }) {
   const expires = Date.now() + MAX_AGE * 1000;
-  (await cookies()).set(COOKIE, sign(user.id, user.sessionVersion, expires), cookieOpts(MAX_AGE));
+  const jar = await cookies();
+  jar.set(COOKIE, sign(user.id, user.sessionVersion, expires), cookieOpts(MAX_AGE));
+  jar.delete({ name: SSO_PAUSE_COOKIE, path: "/" });
 }
 
 /**

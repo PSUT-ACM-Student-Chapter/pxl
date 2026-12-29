@@ -111,6 +111,7 @@ export const viewport: Viewport = {
 // The chapter's sibling sites (separate Next.js apps; Reviews stays strictly anonymous).
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://psutacm.com/";
 const REVIEWS_URL = process.env.NEXT_PUBLIC_REVIEWS_URL ?? "https://reviews.psutacm.com/";
+const JUDGE_URL = (process.env.NEXT_PUBLIC_JUDGE_URL?.trim() || process.env.JUDGE_URL?.trim() || "https://judge.psutacm.com").replace(/\/+$/, "");
 const IDE_BASE_URL = (process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com").replace(/\/+$/, "");
 const IDE_URL = isDevSite() ? `${IDE_BASE_URL}/?arena=dev` : IDE_BASE_URL;
 
@@ -157,7 +158,12 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
 }
 
 import { latestLiveWrappedYear } from "@/lib/wrapped";
-import { getContestLockdown } from "@/lib/contest-lockdown";
+import { getContestDayMode, getContestLockdown } from "@/lib/contest-lockdown";
+import {
+  DEFAULT_CONTEST_DAY_MODE,
+  isContestFocusPath,
+  isPathSoftPausedInContestDayMode,
+} from "@/lib/contest-day-mode-core";
 import { getActiveLockedIcpcContest, logIcpcLockoutAttempt } from "@/lib/icpc";
 import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
 import { IcpcContestLockoutCard, IcpcContestLockoutGuard } from "@/components/IcpcContestLockoutGuard";
@@ -165,7 +171,7 @@ import { ArenaRouteMain } from "@/components/RouteChromeShell";
 import { isChromelessArenaRoute } from "@/lib/route-chrome";
 import { JudgePortalChrome } from "@/components/JudgePortalChrome";
 import { isJudgePortalProfile } from "@/lib/lan-profile";
-import { isJudgeSsoConfigured } from "@/lib/sso";
+import { isJudgeSsoConfigured, resolveArenaPublicOrigin, resolveTrustedJudgeOrigin } from "@/lib/sso";
 
 const ANNOUNCEMENT_TONE: Record<string, string> = { info: "bg-sky", celebrate: "bg-phosphor", warning: "bg-amber" };
 const TOURNAMENT_TONE: Record<string, string> = {
@@ -174,7 +180,6 @@ const TOURNAMENT_TONE: Record<string, string> = {
   champion: "bg-phosphor",
 };
 const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
-const ARENA_ORIGIN = (process.env.NEXT_PUBLIC_APP_URL?.trim() || "https://arena.psutacm.com").replace(/\/+$/, "");
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const reqHeaders = await headers();
@@ -221,8 +226,23 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   // Dedicated Judge Portal (`judge.psutacm.com`): skip all community nav/banner DB queries.
   if (isJudgePortal) {
     const [theme, user] = await Promise.all([currentTheme(), currentUser()]);
+    let isJudgeStaff = Boolean(user?.isAdmin);
+    if (user && !isJudgeStaff) {
+      const judgePolicy = await currentPolicy();
+      isJudgeStaff = Boolean(
+        judgePolicy.isSuper ||
+          judgePolicy.can("icpc.manage") ||
+          judgePolicy.can("icpc.judge") ||
+          judgePolicy.can("icpc.problems.edit") ||
+          judgePolicy.can("icpc.balloons.run") ||
+          judgePolicy.can("icpc.balloons.manage") ||
+          judgePolicy.can("judge.access") ||
+          judgePolicy.can("policy.manage"),
+      );
+    }
     const ssoSignInUrl = isJudgeSsoConfigured() ? "/api/sso/judge/start?next=%2Fjudge" : null;
     const portalIdeUrl = `${IDE_BASE_URL}/?arena=judge`;
+    const portalArenaUrl = resolveArenaPublicOrigin(resolveTrustedJudgeOrigin(reqHeaders));
     return (
       <html
         lang="en"
@@ -235,10 +255,10 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </a>
           <JudgePortalChrome
             theme={theme}
-            arenaUrl={ARENA_ORIGIN}
+            arenaUrl={portalArenaUrl}
             ideUrl={portalIdeUrl}
             ssoSignInUrl={ssoSignInUrl}
-            user={user ? { name: user.name, email: user.email, isStaff: Boolean(user.isAdmin) } : null}
+            user={user ? { name: user.name, email: user.email, isStaff: isJudgeStaff } : null}
           >
             {children}
           </JudgePortalChrome>
@@ -253,14 +273,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   const member = user?.cfHandle ? { ...user, cfHandle: user.cfHandle } : null;
   const isTest = Boolean(user?.testExpiresAt);
   const discordOAuthReady = discordOAuthConfigured();
-  const posthog = readPostHogConfig();
-  const [policy, theme, look, contestLockdown, lockedIcpcContest] = await Promise.all([
+  const [policy, theme, look, contestLockdown, contestDayMode, lockedIcpcContest] = await Promise.all([
     currentPolicy(),
     currentTheme(),
     currentLook(),
     getContestLockdown().catch(() => false),
+    getContestDayMode().catch(() => ({ ...DEFAULT_CONTEST_DAY_MODE })),
     getActiveLockedIcpcContest(user).catch(() => null),
   ]);
+  const posthog = contestDayMode.enabled && contestDayMode.pausePostHog ? null : readPostHogConfig();
   const judgeAccess = Boolean(policy.can("judge.access") || policy.can("policy.manage"));
   const icpcStaff = Boolean(
     policy.isSuper ||
@@ -272,8 +293,118 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       policy.can("icpc.balloons.manage"),
   );
   const isContestLockedForUser = (contestLockdown && !icpcStaff) || Boolean(lockedIcpcContest);
-  const skipGlobalBanners = contestLockdown || isContestLockedForUser;
+  const skipGlobalBanners = contestLockdown || contestDayMode.enabled || isContestLockedForUser;
   const emptyCounts = { incoming: 0, replies: 0, dailyDone: 1, unreadNotifications: 0, teamInvites: 0 };
+
+  // Contest Day Mode (#730):
+  // 1. Minimal focus chrome for contestants on /icpc/* and /c/* — hides top nav, sidebar, search,
+  //    footer, cats/tours, and skips all ~15 community layout DB queries!
+  const useMinimalContestShell =
+    !icpcStaff &&
+    isContestFocusPath(reqPathname) &&
+    ((contestDayMode.enabled && contestDayMode.minimalContestChrome) || isContestLockedForUser);
+
+  // 2. Soft-pause heavy non-ICPC community routes during Contest Day Mode (admins/staff bypass).
+  const isSoftPausedNonIcpc =
+    !icpcStaff &&
+    contestDayMode.enabled &&
+    contestDayMode.pauseNonIcpcRoutes &&
+    isPathSoftPausedInContestDayMode(reqPathname);
+
+  if (useMinimalContestShell || isSoftPausedNonIcpc) {
+    const isServerBlockedByIcpcEarly = Boolean(
+      lockedIcpcContest && !isAllowedDuringIcpcContest(reqPathname),
+    );
+    if (isServerBlockedByIcpcEarly && lockedIcpcContest) {
+      await logIcpcLockoutAttempt(lockedIcpcContest, {
+        kind: "arena_route",
+        path: reqPathname,
+        userId: user?.id ?? null,
+        email: user?.email ?? null,
+        name: user?.name ?? null,
+        ip: reqHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
+      });
+    }
+    const lockedSummaryEarly = lockedIcpcContest
+      ? {
+          slug: lockedIcpcContest.slug,
+          shortCode: lockedIcpcContest.shortCode,
+          title: lockedIcpcContest.title,
+          teamName: lockedIcpcContest.teamName,
+          studentId: lockedIcpcContest.emailStudentId || lockedIcpcContest.contestStudentId,
+        }
+      : null;
+
+    return (
+      <html
+        lang="en"
+        data-theme={theme}
+        className={`${pressStart.variable} ${vt323.variable} ${plexSans.variable} ${plexMono.variable} ${hand.variable} h-full`}
+      >
+        <body className="flex min-h-full flex-col overflow-x-clip font-sans antialiased">
+          <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-amber focus:p-2 focus:font-pixel focus:text-[10px]">
+            Skip to content
+          </a>
+          <div className="pointer-events-none fixed inset-x-0 top-0 z-50 h-0 print:hidden">
+            <Suspense fallback={null}>
+              <LoadingBar />
+            </Suspense>
+          </div>
+          <header className="print:hidden border-b-2 border-line bg-console px-4 py-1.5 text-paper">
+            <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+              <Link
+                href={lockedIcpcContest ? `/icpc/${encodeURIComponent(lockedIcpcContest.slug)}` : "/icpc"}
+                className="flex items-center gap-2 font-pixel text-[11px] tracking-wide text-glow hover:text-phosphor focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-2"
+              >
+                <span>PXL ICPC</span>
+                <span className="border border-phosphor/60 bg-phosphor/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-phosphor">
+                  CONTEST MODE
+                </span>
+              </Link>
+              <div className="flex items-center gap-2">
+                <ThemeToggle initial={theme} />
+              </div>
+            </div>
+          </header>
+          <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-6">
+            {isServerBlockedByIcpcEarly && lockedSummaryEarly ? (
+              <IcpcContestLockoutCard contest={lockedSummaryEarly} pathname={reqPathname} />
+            ) : isSoftPausedNonIcpc ? (
+              <div className="mx-auto max-w-xl py-12">
+                <section className="border-2 border-line bg-panel p-6 shadow-pixel space-y-4">
+                  <div className="flex items-center gap-2">
+                    <span className="border border-amber bg-amber/20 px-2 py-0.5 font-mono text-[11px] font-bold uppercase text-title">
+                      CONTEST DAY MODE
+                    </span>
+                  </div>
+                  <h1 className="font-pixel text-base text-title">
+                    LIVE ICPC CONTEST IN PROGRESS
+                  </h1>
+                  <p className="font-term text-lg text-ink/85">
+                    Community features are temporarily paused to dedicate 100% of server resources to active contest teams. They will resume automatically right after the contest ends.
+                  </p>
+                  <div className="flex flex-wrap gap-3 pt-1">
+                    <Link
+                      href="/icpc"
+                      className="inline-flex items-center border-2 border-line bg-acm px-4 py-2 font-mono text-xs font-bold uppercase text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-amber focus-visible:outline-offset-2"
+                    >
+                      OPEN ICPC CONTESTS ▶
+                    </Link>
+                  </div>
+                </section>
+              </div>
+            ) : (
+              <IcpcContestLockoutGuard contest={lockedSummaryEarly}>
+                {children}
+              </IcpcContestLockoutGuard>
+            )}
+          </main>
+          <UndoToastHost />
+          <StaleActionGuard />
+        </body>
+      </html>
+    );
+  }
 
   const renderNowMs = await serverNow();
   const icpcBannerPromise = !skipGlobalBanners
@@ -376,8 +507,15 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           dot: hiitDot,
         }
       : null,
+    isTestUser: isTest,
+    reviewsAdminAccess: Boolean(
+      policy.isSuper || policy.roles.some((r) => r.capabilities.some((c) => c.startsWith("reviews."))),
+    ),
+    reviewsTrainerAccess: isTrainerOrHead,
     reviewsUrl: REVIEWS_URL,
     ideUrl: IDE_URL,
+    judgeUrl: JUDGE_URL,
+    siteUrl: SITE_URL,
   };
   const discordInviteUrl = member && !user?.discordId ? (notifyGlobal?.discordInviteUrl ?? null) : null;
   const bellDiscordHref = discordOAuthReady ? "/auth/discord?src=bell" : (discordInviteUrl ?? "/me?src=bell#discord");

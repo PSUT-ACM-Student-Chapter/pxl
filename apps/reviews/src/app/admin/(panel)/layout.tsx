@@ -2,6 +2,7 @@ import Link from "next/link";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { hasReturnAdminSession, isTestAccount, requireAdmin } from "@/lib/auth";
 import { currentAdminPolicy } from "@/lib/policy";
+import { arenaPublicUrl } from "@/lib/sso";
 import { moderationCount } from "@/lib/stats";
 import { recentTestReactions } from "@/lib/test-accounts";
 import { logout } from "../actions";
@@ -19,6 +20,7 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
   ]);
   const nowMs = isTest ? new Date().getTime() : 0;
   const roleLabel = policy.roles.length ? ` (${policy.roles.map((r) => r.name).join(", ")})` : "";
+  const arenaUrl = arenaPublicUrl();
   return (
     <div className="space-y-6">
       {isTest && me.testExpiresAt && (
@@ -39,7 +41,7 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
           }))}
         />
       )}
-      <nav className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <nav aria-label="Admin navigation" className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <Link href="/admin" className={link}>▣ DASHBOARD</Link>
         {policy.can("moderation.manage") && (
           <Link href="/admin/moderation" className={`${link} ${pending ? "!text-signal" : ""}`}>
@@ -53,10 +55,20 @@ export default async function AdminLayout({ children }: LayoutProps<"/admin">) {
           <Link href="/admin/test-accounts" className={link}>🧪 TEST ACCOUNTS</Link>
         )}
         <Link href="/admin/trash" className={link}>🗑 TRASH</Link>
-        <span className="ml-auto font-term text-lg">&gt; {me.name}{roleLabel}</span>
-        <form action={logout}>
-          <button className="btn btn-ghost !px-3 !py-2 !text-[10px]">LOGOUT</button>
-        </form>
+        <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
+          <a
+            href={arenaUrl}
+            rel="noopener noreferrer"
+            className="inline-flex min-h-8 items-center px-1.5 font-pixel text-[10px] text-ink/75 hover:text-navy hover:underline focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-amber"
+          >
+            ← ARENA
+          </a>
+          <span aria-hidden="true" className="text-ink/30">|</span>
+          <span className="font-term text-lg">&gt; {me.name}{roleLabel}</span>
+          <form action={logout}>
+            <button className="btn btn-ghost !px-3 !py-2 !text-[10px]">LOGOUT</button>
+          </form>
+        </div>
       </nav>
       {children}
     </div>

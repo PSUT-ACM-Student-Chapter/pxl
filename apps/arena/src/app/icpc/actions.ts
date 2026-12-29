@@ -4077,3 +4077,279 @@ export async function applyIcpcScalingPresetAction(
     return { ok: false, error: err instanceof Error ? err.message : "Could not apply scaling preset." };
   }
 }
+
+export async function setContestDayModeAction(
+  slug: string,
+  input: {
+    enabled: boolean;
+    pauseNonIcpcRoutes?: boolean;
+    pauseCrons?: boolean;
+    pausePostHog?: boolean;
+    minimalContestChrome?: boolean;
+    pauseProdDeploys?: boolean;
+    contestLockdown?: boolean;
+    contestProtectionMode?: boolean;
+    applyLargePreset?: boolean;
+  },
+): Promise<
+  ActionResult & {
+    dayMode?: import("@/lib/contest-day-mode-core").ContestDayModeConfig;
+    prodDeployPaused?: boolean;
+    contestLockdown?: boolean;
+    contestProtectionMode?: boolean;
+    scalingSettings?: import("@/lib/icpc-scaling-settings-core").IcpcScalingSettings;
+  }
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return {
+      ok: false,
+      error: "Contest Day Mode affects site-wide resources and requires global icpc.manage permission.",
+    };
+  }
+
+  try {
+    const enabled = Boolean(input.enabled);
+    const canPauseProd = Boolean(user.isAdmin && !isTestUser(user));
+    if (typeof input.pauseProdDeploys === "boolean" && !canPauseProd) {
+      return {
+        ok: false,
+        error: "Pausing production auto-deploys requires a non-test admin account.",
+      };
+    }
+
+    const actorLabel = user.cfHandle || user.name || user.email || "Admin";
+    const {
+      setContestDayMode,
+      setContestLockdown: setLockdown,
+      setContestProtectionMode,
+    } = await import("@/lib/contest-lockdown");
+
+    const dayMode = await setContestDayMode({
+      enabled,
+      ...(typeof input.pauseNonIcpcRoutes === "boolean"
+        ? { pauseNonIcpcRoutes: input.pauseNonIcpcRoutes }
+        : {}),
+      ...(typeof input.pauseCrons === "boolean" ? { pauseCrons: input.pauseCrons } : {}),
+      ...(typeof input.pausePostHog === "boolean" ? { pausePostHog: input.pausePostHog } : {}),
+      ...(typeof input.minimalContestChrome === "boolean"
+        ? { minimalContestChrome: input.minimalContestChrome }
+        : {}),
+      updatedBy: actorLabel,
+    });
+
+    const nextLockdown =
+      typeof input.contestLockdown === "boolean" ? input.contestLockdown : enabled;
+    const nextProtection =
+      typeof input.contestProtectionMode === "boolean" ? input.contestProtectionMode : enabled;
+
+    let actualProdPaused = false;
+    if (canPauseProd) {
+      const nextProdPaused =
+        typeof input.pauseProdDeploys === "boolean" ? input.pauseProdDeploys : enabled;
+      const savedPause = await setProdDeployPauseState({
+        paused: nextProdPaused,
+        updatedBy: actorLabel,
+        reason: nextProdPaused ? `Contest Day Mode (${contest.title})` : undefined,
+      });
+      actualProdPaused = Boolean(savedPause.paused);
+      await logAdmin(
+        user,
+        nextProdPaused ? "prod_deploy_pause" : "prod_deploy_resume",
+        "arena-prod",
+        `Contest Day Mode (${contest.slug})`,
+      ).catch(() => {});
+    } else {
+      const { getProdDeployPauseState } = await import("@/lib/prod-deploy-pause");
+      actualProdPaused = Boolean((await getProdDeployPauseState().catch(() => null))?.paused);
+    }
+
+    await Promise.all([
+      setLockdown(nextLockdown),
+      setContestProtectionMode(nextProtection),
+    ]);
+
+    let scalingSettings:
+      | import("@/lib/icpc-scaling-settings-core").IcpcScalingSettings
+      | undefined;
+    if (enabled && input.applyLargePreset !== false) {
+      const { applyIcpcScalingPreset } = await import("@/lib/icpc-scaling-settings");
+      scalingSettings = await applyIcpcScalingPreset("large");
+    }
+
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName: actorLabel,
+      action: "role_policy_update",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: enabled
+        ? "Enabled Contest Day Mode (Pause Non-ICPC, crons, PostHog & Large Contest Preset)."
+        : "Ended Contest Day Mode & resumed normal Arena services.",
+      details: {
+        dayMode,
+        prodDeployPaused: actualProdPaused,
+        contestLockdown: nextLockdown,
+        contestProtectionMode: nextProtection,
+      },
+    }).catch(() => {});
+
+    revalidatePath("/", "layout");
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+
+    return {
+      ok: true,
+      dayMode,
+      prodDeployPaused: actualProdPaused,
+      contestLockdown: nextLockdown,
+      contestProtectionMode: nextProtection,
+      ...(scalingSettings ? { scalingSettings } : {}),
+      message: enabled
+        ? canPauseProd
+          ? "Contest Day Mode active — prod deploys, crons, PostHog, and heavy non-ICPC routes paused."
+          : "Contest Day Mode active — crons, PostHog, and heavy non-ICPC routes paused (prod deploys require admin)."
+        : "Contest Day Mode ended — all Arena services resumed.",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not update Contest Day Mode.",
+    };
+  }
+}
+
+export async function prewarmContestAllAction(
+  slug: string,
+): Promise<ActionResult & { report?: import("@/lib/icpc-preflight").ContestPrewarmReport }> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+
+  try {
+    const { runContestPrewarmAll } = await import("@/lib/icpc-preflight");
+    const report = await runContestPrewarmAll(contest);
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    const pdfMb = (report.pdfTotalBytes / (1024 * 1024)).toFixed(1);
+    const bookletMb = (report.bookletBytes / (1024 * 1024)).toFixed(1);
+    return {
+      ok: true,
+      report,
+      message: `Pre-warmed ${report.pdfsWarmed} PDFs (${pdfMb} MB), merged Problemset (${bookletMb} MB), ${report.casReadyCount}/${report.problemCount} CAS packages, signaled ${report.onlineWorkers} worker(s), and ran ANALYZE in ${report.durationMs}ms.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not pre-warm contest.",
+    };
+  }
+}
+
+/**
+ * 1-click "Verify All Model Solutions" sweep across all 13+ problems (#730):
+ * - On Native PXL Judge contests: enqueues all attached model solutions against each problem's
+ *   published CAS revision (which also warms & pins custom testlib.h checkers on workers).
+ * - On DOMjudge contests: delegates to existing `runAllModelSolutionsAction`.
+ */
+export async function verifyAllContestModelsAction(slug: string): Promise<ActionResult> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+
+  const { isNativeBackedContest, submitNativeSolution } = await import("@/lib/icpc-native-judge");
+  if (!isNativeBackedContest(contest.judgeBackend)) {
+    return runAllModelSolutionsAction(slug);
+  }
+
+  const problems = await db
+    .select()
+    .from(icpcProblems)
+    .where(eq(icpcProblems.contestId, contest.id))
+    .orderBy(asc(icpcProblems.letter));
+  if (problems.length === 0) {
+    return { ok: false, error: "No problems imported for this contest yet." };
+  }
+
+  const allSolutions = await db
+    .select()
+    .from(icpcProblemSolutions)
+    .where(inArray(icpcProblemSolutions.problemId, problems.map((p) => p.id)));
+  if (allSolutions.length === 0) {
+    return { ok: false, error: "No model solutions attached to any problem yet." };
+  }
+
+  const problemById = new Map(problems.map((p) => [p.id, p]));
+  let queued = 0;
+  const skippedNoCas = new Set<string>();
+  const problemIdsQueued = new Set<string>();
+  const failedItems: string[] = [];
+
+  for (const sol of allSolutions) {
+    const prob = problemById.get(sol.problemId);
+    if (!prob) continue;
+    if (!prob.manifestSha256 || !prob.judgeSpecHash) {
+      skippedNoCas.add(prob.letter);
+      continue;
+    }
+    const lang =
+      sol.language === "java" || sol.language === "python" ? sol.language : "cpp";
+    try {
+      await submitNativeSolution({
+        contestId: contest.id,
+        contestStartsAtMs: contest.startsAt.getTime(),
+        problemId: prob.id,
+        problemLetter: prob.letter,
+        problemJudgingMode: "auto",
+        manifestSha256: prob.manifestSha256,
+        judgeSpecHash: prob.judgeSpecHash,
+        timeLimitMs: prob.timeLimitMs,
+        memoryLimitMb: prob.memoryLimitMb,
+        teamId: null,
+        teamName: null,
+        userId: user.id,
+        language: lang,
+        filename: modelSolutionFilename(sol.name, lang, sol.sourceCode),
+        code: sol.sourceCode,
+      });
+      queued += 1;
+      problemIdsQueued.add(prob.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "enqueue failed";
+      failedItems.push(`${prob.letter}/${sol.name} (${msg.slice(0, 60)})`);
+    }
+  }
+
+  if (queued === 0) {
+    if (failedItems.length > 0) {
+      return {
+        ok: false,
+        error: `Failed to enqueue model solutions: ${failedItems.slice(0, 4).join("; ")}.`,
+      };
+    }
+    const missing = [...skippedNoCas].sort().join(", ");
+    return {
+      ok: false,
+      error: `No problems with model solutions have published CAS packages yet (${missing || "none"}). Upload/re-index problem ZIPs first.`,
+    };
+  }
+
+  const notes: string[] = [];
+  if (skippedNoCas.size > 0) {
+    notes.push(`Skipped missing CAS: ${[...skippedNoCas].sort().join(", ")}.`);
+  }
+  if (failedItems.length > 0) {
+    notes.push(`Failed (${failedItems.length}): ${failedItems.slice(0, 3).join("; ")}.`);
+  }
+  return {
+    ok: true,
+    message: `Queued ${queued} model solution(s) across ${problemIdsQueued.size} problem(s) on the Native PXL Worker fleet (also compiles & pins custom checkers).${notes.length > 0 ? ` ${notes.join(" ")}` : ""}`,
+  };
+}

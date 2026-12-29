@@ -1,13 +1,5 @@
 import type { ExperimentSubject } from "@pxl/experiments";
-
-const PROD_ALLOWED_SNAPSHOT_HOSTS = new Set([
-  "psutacm.com",
-  "www.psutacm.com",
-  "reviews.psutacm.com",
-  "arena.psutacm.com",
-  "dev-arena.psutacm.com",
-  "ide.psutacm.com",
-]);
+import { PXL_CROSS_APP_ORIGINS, resolveAllowedCorsOrigin } from "@pxl/auth/server";
 
 export type ArenaExperimentViewer = {
   id: string;
@@ -102,27 +94,12 @@ export function buildExperimentSubject(
 /** Return the normalized origin if allowed for cross-app experiment snapshot requests, else null. */
 export function resolveAllowedCrossAppOrigin(
   origin: string,
-  env: { nodeEnv?: string; ideAllowed?: boolean } = {},
+  env: { nodeEnv?: string } = {},
 ): string | null {
-  try {
-    const u = new URL(origin);
-    if (env.ideAllowed) return u.origin;
-    const host = u.hostname.toLowerCase();
-    if (u.protocol === "https:" && PROD_ALLOWED_SNAPSHOT_HOSTS.has(host)) {
-      return u.origin;
-    }
-    const nodeEnv = env.nodeEnv ?? process.env.NODE_ENV;
-    if (
-      nodeEnv !== "production" &&
-      (u.protocol === "http:" || u.protocol === "https:") &&
-      (host === "localhost" || host === "127.0.0.1")
-    ) {
-      return u.origin;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return resolveAllowedCorsOrigin(origin, {
+    allowedOrigins: PXL_CROSS_APP_ORIGINS,
+    nodeEnv: env.nodeEnv,
+  });
 }
 
 export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {

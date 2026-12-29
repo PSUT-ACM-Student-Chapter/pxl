@@ -1,41 +1,21 @@
 import { currentUser } from "@/lib/auth";
 import { extractBearerToken, verifyIdeToken } from "@/lib/ide-contest";
+import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 
 // GET /api/ide/me — lets ide.psutacm.com pre-fill the visitor's public Arena
 // profile (display name, Codeforces handle, member kind, profile URL) when
 // already signed in to PXL Arena. Never returns email, id, or permissions.
 
-const ORIGINS = (process.env.PUBLIC_IDE_ORIGINS ?? "https://ide.psutacm.com")
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
-
-const allowed = (origin: string | null) =>
-  Boolean(origin) && (ORIGINS.includes(origin!) || (process.env.NODE_ENV !== "production" && /^http:\/\/localhost:\d+$/.test(origin!)));
-
-function cors(origin: string | null): Record<string, string> {
-  return allowed(origin)
-    ? {
-        "Access-Control-Allow-Origin": origin!,
-        "Access-Control-Allow-Credentials": "true",
-        "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "Access-Control-Allow-Headers": "Authorization",
-        "Access-Control-Max-Age": "86400",
-        "Cache-Control": "no-store",
-        Vary: "Origin",
-      }
-    : { "Cache-Control": "no-store", Vary: "Origin" };
-}
+const CORS_OPTS = { credentials: true, noStore: true, allowHeaders: "Authorization" } as const;
 
 export function OPTIONS(request: Request) {
-  const origin = request.headers.get("origin");
-  return new Response(null, { status: allowed(origin) ? 204 : 403, headers: cors(origin) });
+  return ideOptionsResponse(request, "GET, OPTIONS", CORS_OPTS);
 }
 
 export async function GET(request: Request) {
   const origin = request.headers.get("origin");
-  const headers = cors(origin);
-  if (!allowed(origin)) return Response.json({ name: null, handle: null, kind: null, profileUrl: null }, { status: 403, headers });
+  const headers = ideCorsHeaders(origin, "GET, OPTIONS", CORS_OPTS);
+  if (!isAllowedIdeOrigin(origin)) return Response.json({ name: null, handle: null, kind: null, profileUrl: null }, { status: 403, headers });
   const bearer = extractBearerToken(request);
   const user = (bearer ? await verifyIdeToken(bearer) : null) ?? (await currentUser());
   if (!user) return Response.json({ name: null, handle: null, kind: null, profileUrl: null }, { status: 200, headers });

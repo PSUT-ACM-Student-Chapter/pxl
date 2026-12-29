@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { usePopover } from "@/components/ui/usePopover";
-import { isStaffRoute } from "@/lib/nav";
+import { isStaffRoute, type NavDrawer } from "@/lib/nav";
 import {
   trackNavAbandoned,
   trackNavClicked,
@@ -94,6 +94,7 @@ export function Dropdown({
   label,
   icon,
   items,
+  drawer,
   tour,
   match = [],
   align = "left",
@@ -106,6 +107,8 @@ export function Dropdown({
   /** Decorative leading glyph rendered inside an aria-hidden span. */
   icon?: string;
   items: NavItem[];
+  /** Optional collapsible footer drawer (e.g. Staff Portals at the bottom of `manage`). */
+  drawer?: NavDrawer;
   /** Marks the menu for PXL's tour (data-tour). */
   tour?: string;
   /** More paths that mark the menu current (e.g. any /coach/… page, not only the ones it links to). */
@@ -120,9 +123,14 @@ export function Dropdown({
   mruVariant?: NavMruVariant;
 }) {
   const { pathname, open, box, panel, id, toggle, close } = usePopover();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const openedAtRef = useRef<number | null>(null);
   const pickedRef = useRef(false);
   const prevOpenRef = useRef(false);
+
+  if (!open && drawerOpen) {
+    setDrawerOpen(false);
+  }
 
   useEffect(() => {
     if (open && !prevOpenRef.current) {
@@ -151,6 +159,24 @@ export function Dropdown({
   const current = staffMode === "exclude" ? !onStaffRoute && baseMatch : staffMode === "only" ? onStaffRoute || baseMatch : baseMatch;
   const dot = items.some((i) => i.dot || i.badge);
 
+  const handlePick = useCallback(
+    (href: string) => {
+      pickedRef.current = true;
+      const elapsed = openedAtRef.current !== null ? performance.now() - openedAtRef.current : undefined;
+      trackNavClicked({
+        layoutVariant,
+        mruVariant,
+        surface: "topbar",
+        group: label,
+        targetPath: href,
+        timeOpenMs: elapsed,
+      });
+      setDrawerOpen(false);
+      close();
+    },
+    [close, label, layoutVariant, mruVariant],
+  );
+
   return (
     <div ref={box} className="relative" data-tour={tour}>
       <button
@@ -178,29 +204,53 @@ export function Dropdown({
         hidden={!open}
         className={`absolute top-full ${align === "right" ? "right-0" : "left-0"} z-40 mt-2 max-h-[calc(100dvh-5rem)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)]`}
       >
-        <ul>
-          {items.map((i) => (
-            <li key={`${i.href}-${i.label}`}>
-              <MenuEntry
-                item={i}
-                className="block px-3 py-2 hover:bg-sky/60"
-                onPick={() => {
-                  pickedRef.current = true;
-                  const elapsed = openedAtRef.current !== null ? performance.now() - openedAtRef.current : undefined;
-                  trackNavClicked({
-                    layoutVariant,
-                    mruVariant,
-                    surface: "topbar",
-                    group: label,
-                    targetPath: i.href,
-                    timeOpenMs: elapsed,
-                  });
-                  close();
-                }}
-              />
-            </li>
-          ))}
-        </ul>
+        {items.length > 0 && (
+          <ul>
+            {items.map((i) => (
+              <li key={`${i.href}-${i.label}`}>
+                <MenuEntry
+                  item={i}
+                  className="block px-3 py-2 hover:bg-sky/60"
+                  onPick={() => handlePick(i.href)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        {drawer && drawer.items.length > 0 && (
+          <div className={items.length > 0 ? "mt-1 border-t-2 border-line-soft pt-1" : ""}>
+            <button
+              type="button"
+              aria-expanded={drawerOpen}
+              aria-controls={drawerOpen ? `${id}-drawer` : undefined}
+              onClick={() => setDrawerOpen((v) => !v)}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] font-bold tracking-wider text-ink/75 uppercase hover:bg-sky/50 hover:text-ink pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber"
+            >
+              <span className="flex items-center gap-1.5">
+                <span>{drawer.label}</span>
+                <span className="border border-line-soft bg-surface px-1 font-mono text-[10px] font-semibold text-ink/75">
+                  {drawer.items.length}
+                </span>
+              </span>
+              <span aria-hidden="true" className="text-xs leading-none">
+                {drawerOpen ? "▾" : "▸"}
+              </span>
+            </button>
+            {drawerOpen && (
+              <ul id={`${id}-drawer`} className="border-t border-line-soft bg-surface/60 py-0.5">
+                {drawer.items.map((i) => (
+                  <li key={`${i.href}-${i.label}`}>
+                    <MenuEntry
+                      item={i}
+                      className="block px-3 py-2 hover:bg-sky/60"
+                      onPick={() => handlePick(i.href)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

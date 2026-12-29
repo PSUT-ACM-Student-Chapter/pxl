@@ -17,6 +17,7 @@ import { processDueTournamentSlots } from "@/lib/tournaments";
 import { archiveExpiredContestSessions } from "@/lib/ide-contest";
 import { autoSyncActiveWrapped } from "@/lib/wrapped";
 import { isIcpcContestPriorityActive } from "@/lib/icpc";
+import { getContestDayMode } from "@/lib/contest-lockdown";
 import { syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { getArenaRuntimeProfile } from "@/lib/lan-profile";
 
@@ -33,6 +34,12 @@ export async function GET(request: Request) {
   const profile = getArenaRuntimeProfile();
   if (profile !== "full") {
     return Response.json({ ok: true, skipped: profile });
+  }
+
+  // Unified Contest Day Mode (#730): skip all non-ICPC syncs immediately.
+  const dayMode = await getContestDayMode().catch(() => null);
+  if (dayMode?.enabled && dayMode.pauseCrons) {
+    return Response.json({ ok: true, skipped: "contest_day_mode" });
   }
 
   // Contest Priority Mode: defer heavy background syncs while an ICPC contest is live.

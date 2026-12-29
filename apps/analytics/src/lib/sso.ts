@@ -1,11 +1,11 @@
 import "server-only";
-import { randomBytes } from "node:crypto";
 import {
+  generateSsoState as generateSsoStateShared,
   isValidSsoState as isValidSsoStateShared,
   normalizeSecret,
   verifyAnalyticsSsoToken as verifyTokenShared,
   type AnalyticsSsoPayload,
-} from "@pxl/policy/tokens";
+} from "@pxl/auth/server";
 
 export const SSO_STATE_COOKIE = "pxl_analytics_sso_state";
 export type { AnalyticsSsoPayload };
@@ -19,7 +19,7 @@ export function isAnalyticsSsoConfigured(): boolean {
 }
 
 export function generateSsoState(): string {
-  return randomBytes(24).toString("base64url");
+  return generateSsoStateShared(24);
 }
 
 export function isValidSsoState(state: string | null | undefined): state is string {
