@@ -31,6 +31,7 @@ type MultiArenaClient struct {
 
 	mu        sync.Mutex
 	activeIdx int
+	lastRTTMs int64
 }
 
 func New(endpoints []string, token string) (*MultiArenaClient, error) {
@@ -56,6 +57,30 @@ func New(endpoints []string, token string) (*MultiArenaClient, error) {
 	}, nil
 }
 
+// ActiveEndpoint returns the currently selected Arena base URL.
+func (c *MultiArenaClient) ActiveEndpoint() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.endpoints) == 0 {
+		return ""
+	}
+	return c.endpoints[c.activeIdx]
+}
+
+// Endpoints returns a copy of all configured Arena failover base URLs.
+func (c *MultiArenaClient) Endpoints() []string {
+	out := make([]string, len(c.endpoints))
+	copy(out, c.endpoints)
+	return out
+}
+
+// LastRTTMs returns the most recent HTTP round-trip latency to Arena in milliseconds.
+func (c *MultiArenaClient) LastRTTMs() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastRTTMs
+}
+
 type PeerInfo struct {
 	WorkerID     string   `json:"workerId"`
 	PeerURL      string   `json:"peerUrl"`
@@ -68,16 +93,28 @@ type PeerAuthTokens struct {
 	Previous string `json:"previous"`
 }
 
+type WarmthTelemetry struct {
+	WarmProblemCount int    `json:"warmProblemCount"`
+	TotalProblems    int    `json:"totalProblems"`
+	CheckersReady    int    `json:"checkersReady"`
+	CheckersTotal    int    `json:"checkersTotal"`
+	PCHReady         bool   `json:"pchReady"`
+	CASUsedMb        int    `json:"casUsedMb"`
+	CASMaxMb         int    `json:"casMaxMb"`
+	PrewarmState     string `json:"prewarmState,omitempty"`
+}
+
 type RegisterRequest struct {
-	Name          string   `json:"name,omitempty"`
-	Pool          string   `json:"pool,omitempty"`
-	Arch          string   `json:"arch,omitempty"`
-	IsolationMode string   `json:"isolationMode,omitempty"`
-	CPUScaleMilli int      `json:"cpuScaleMilli,omitempty"`
-	Slots         int      `json:"slots,omitempty"`
-	WarmProblems  []string `json:"warmProblems,omitempty"`
-	PeerURL       string   `json:"peerUrl,omitempty"`
-	PeerSite      string   `json:"peerSite,omitempty"`
+	Name          string           `json:"name,omitempty"`
+	Pool          string           `json:"pool,omitempty"`
+	Arch          string           `json:"arch,omitempty"`
+	IsolationMode string           `json:"isolationMode,omitempty"`
+	CPUScaleMilli int              `json:"cpuScaleMilli,omitempty"`
+	Slots         int              `json:"slots,omitempty"`
+	WarmProblems  []string         `json:"warmProblems,omitempty"`
+	PeerURL       string           `json:"peerUrl,omitempty"`
+	PeerSite      string           `json:"peerSite,omitempty"`
+	Warmth        *WarmthTelemetry `json:"warmth,omitempty"`
 }
 
 type RegisterResponse struct {
@@ -95,9 +132,10 @@ type RegisterResponse struct {
 }
 
 type ClaimRequest struct {
-	WarmProblems []string `json:"warmProblems,omitempty"`
-	WaitMs       int      `json:"waitMs,omitempty"`
-	MaxJobs      int      `json:"maxJobs,omitempty"`
+	WarmProblems []string         `json:"warmProblems,omitempty"`
+	WaitMs       int              `json:"waitMs,omitempty"`
+	MaxJobs      int              `json:"maxJobs,omitempty"`
+	Warmth       *WarmthTelemetry `json:"warmth,omitempty"`
 }
 
 type ClaimedJob struct {
@@ -122,6 +160,7 @@ type ClaimResponse struct {
 	WorkerStatus string        `json:"workerStatus"`
 	Job          *ClaimedJob   `json:"job"`
 	Jobs         []*ClaimedJob `json:"jobs,omitempty"`
+	PrewarmHash  string        `json:"prewarmHash,omitempty"`
 	Error        string        `json:"error,omitempty"`
 }
 
@@ -530,6 +569,7 @@ func (c *MultiArenaClient) doFailoverDynamic(
 			req.Header.Set(k, v)
 		}
 
+		reqStart := time.Now()
 		resp, err := c.http.Do(req)
 		if err != nil {
 			lastErr = err
@@ -540,15 +580,106 @@ func (c *MultiArenaClient) doFailoverDynamic(
 			lastErr = fmt.Errorf("upstream %s returned %d", ep, resp.StatusCode)
 			continue
 		}
+		rttMs := time.Since(reqStart).Milliseconds()
+		c.mu.Lock()
 		if idx != startIdx {
-			c.mu.Lock()
 			c.activeIdx = idx
-			c.mu.Unlock()
 		}
+		// Only sample fast non-long-poll calls (or record when <1500ms) so 3.5s idle claim waits don't skew ping.
+		if path != "/api/judge-workers/claim" || rttMs < 1500 {
+			c.lastRTTMs = rttMs
+		}
+		c.mu.Unlock()
 		return resp, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("all arena endpoints failed")
 	}
 	return nil, lastErr
+}
+
+// PairResponse holds the freshly minted worker token and pool config returned by POST /api/judge-workers/pair.
+type PairResponse struct {
+	OK              bool   `json:"ok"`
+	Token           string `json:"token"`
+	NodeID          string `json:"nodeId"`
+	Name            string `json:"name"`
+	Pool            string `json:"pool"`
+	Slots           int    `json:"slots"`
+	ScopedContestID string `json:"scopedContestId,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+// ValidateArenaURL validates a worker's Arena base URL (strictly http/https, non-empty host,
+// no embedded credentials, query string, or fragment).
+func ValidateArenaURL(raw string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" {
+		return "", errors.New("arena URL is required")
+	}
+	parsed, err := url.Parse(base)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("invalid arena URL %q (must start with https:// or http://)", raw)
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("arena URL %q must not contain credentials, query parameters, or fragments", raw)
+	}
+	return base, nil
+}
+
+// PairWithCode exchanges a 5-minute single-use 6-digit pairing code from Admin Studio for a worker bearer token (#731).
+func PairWithCode(ctx context.Context, arenaBaseURL, code, workerName string) (*PairResponse, error) {
+	base, err := ValidateArenaURL(arenaBaseURL)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	targetURL := parsed.JoinPath("/api/judge-workers/pair").String()
+
+	payload := map[string]string{"code": strings.TrimSpace(code)}
+	if n := strings.TrimSpace(workerName); n != "" {
+		payload["name"] = n
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	httpCli := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := httpCli.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("could not reach Arena at %s: %w", base, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, fmt.Errorf("pairing failed: unexpected redirect (%d) from %s — check the Arena URL", resp.StatusCode, base)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	var out PairResponse
+	if len(body) > 0 {
+		_ = json.Unmarshal(body, &out)
+	}
+	if resp.StatusCode >= 400 || !out.OK || strings.TrimSpace(out.Token) == "" {
+		msg := strings.TrimSpace(out.Error)
+		if msg == "" {
+			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return nil, fmt.Errorf("pairing failed: %s", msg)
+	}
+	return &out, nil
 }

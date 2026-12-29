@@ -3423,6 +3423,60 @@ export async function mintIcpcWorkerTokenAction(
   };
 }
 
+export async function createIcpcWorkerPairingCodeAction(
+  slug: string,
+  input: {
+    name: string;
+    pool: "reference" | "official" | "ide" | "emergency";
+    slots: number;
+    contestScoped: boolean;
+  },
+): Promise<
+  ActionResult<{
+    code: string;
+    formattedCode: string;
+    expiresAtIso: string;
+    name: string;
+    pool: "reference" | "official" | "ide" | "emergency";
+    slots: number;
+  }>
+> {
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  if (!ALLOWED_WORKER_POOLS.has(input.pool)) {
+    return { ok: false, error: "Invalid worker pool." };
+  }
+
+  const isGlobalManager = await hasIcpcPermission(user, "icpc.manage");
+  const scopedContestId = input.contestScoped || !isGlobalManager ? contest.id : null;
+  const safeSlots = Math.max(1, Math.min(32, Math.round(Number(input.slots) || 2)));
+  const { createWorkerPairingCode } = await import("@/lib/icpc-worker-pairing");
+  const created = await createWorkerPairingCode({
+    contestId: scopedContestId,
+    name: String(input.name ?? "").trim().slice(0, 64),
+    pool: input.pool,
+    slots: safeSlots,
+    createdBy: user.id,
+  });
+
+  return {
+    ok: true,
+    message: `6-digit pairing code ${created.formattedCode} ready for "${created.name}" (expires in 5 min).`,
+    data: {
+      code: created.code,
+      formattedCode: created.formattedCode,
+      expiresAtIso: created.expiresAtIso,
+      name: created.name,
+      pool: created.pool,
+      slots: created.slots,
+    },
+  };
+}
+
 export async function manageIcpcWorkerAction(
   slug: string,
   workerId: string,

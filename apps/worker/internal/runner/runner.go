@@ -121,6 +121,18 @@ func (c *parsedGroupCache) Put(d cas.Digest, cases []flattenedCase) {
 	c.items[d] = c.lru.PushFront(&groupCacheEntry{digest: d, cases: cases})
 }
 
+// ActivityEvent reports live slot lifecycle transitions to optional observers (such as Local Web UI).
+type ActivityEvent struct {
+	Phase        string // "start" | "stage" | "finish"
+	JobID        string
+	Kind         string
+	ProblemLabel string
+	Stage        string
+	Verdict      string
+	DurationMs   int64
+	Error        string
+}
+
 // Runner executes claimed jobs (`submission`, `ide_run`, `shadow_testcase`) using
 // local CAS, parsed-group cache, parallel compile+download, sandbox, custom/standard
 // checkers, kill-rate ordering, background progress heartbeats, and disk result spooling.
@@ -134,6 +146,9 @@ type Runner struct {
 	peerPool      *peercas.Pool
 	cpuScaleMilli int
 	slots         int
+
+	hookMu       sync.RWMutex
+	activityHook func(ActivityEvent)
 }
 
 // SetPeerPool attaches an optional LAN P2P CAS peer pool tried before Arena/cas-proxy (#591).
@@ -141,6 +156,50 @@ func (r *Runner) SetPeerPool(pool *peercas.Pool) {
 	if r != nil {
 		r.peerPool = pool
 	}
+}
+
+// SetActivityHook registers a callback notified on job start, stage heartbeat, and completion (#731).
+func (r *Runner) SetActivityHook(fn func(ActivityEvent)) {
+	if r == nil {
+		return
+	}
+	r.hookMu.Lock()
+	r.activityHook = fn
+	r.hookMu.Unlock()
+}
+
+func (r *Runner) emitActivity(ev ActivityEvent) {
+	if r == nil {
+		return
+	}
+	r.hookMu.RLock()
+	fn := r.activityHook
+	r.hookMu.RUnlock()
+	if fn != nil {
+		fn(ev)
+	}
+}
+
+func jobProblemLabel(job *client.ClaimedJob) string {
+	if job == nil {
+		return "Job"
+	}
+	if job.Kind == "ide_run" {
+		return "IDE Run"
+	}
+	if job.Payload != nil {
+		if letter, ok := job.Payload["problemLetter"].(string); ok && strings.TrimSpace(letter) != "" {
+			return "Problem " + strings.TrimSpace(letter)
+		}
+	}
+	if job.ProblemID != "" {
+		short := job.ProblemID
+		if len(short) > 8 {
+			short = short[:8]
+		}
+		return "Problem " + short
+	}
+	return job.Kind
 }
 
 func New(cli *client.MultiArenaClient, store *cas.Store, eng *sandbox.Engine, cpuScaleMilli, slots int) *Runner {
@@ -203,6 +262,28 @@ func (r *Runner) FlushSpool(ctx context.Context) int {
 // Execute runs a single claimed job with automatic progress-coupled heartbeats,
 // hard-deadline capping, 409 lease cancellation, local disk spooling, and jittered PostResult retries.
 func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
+	execStart := time.Now()
+	probLabel := jobProblemLabel(job)
+	r.emitActivity(ActivityEvent{
+		Phase:        "start",
+		JobID:        job.JobID,
+		Kind:         job.Kind,
+		ProblemLabel: probLabel,
+		Stage:        "downloading",
+	})
+	var finishVerdict, finishErr string
+	defer func() {
+		r.emitActivity(ActivityEvent{
+			Phase:        "finish",
+			JobID:        job.JobID,
+			Kind:         job.Kind,
+			ProblemLabel: probLabel,
+			Verdict:      finishVerdict,
+			DurationMs:   time.Since(execStart).Milliseconds(),
+			Error:        finishErr,
+		})
+	}()
+
 	var jobCtx context.Context
 	var cancel context.CancelFunc
 	if dl, err := time.Parse(time.RFC3339, job.HardDeadlineAt); err == nil && time.Until(dl) > 0 {
@@ -229,6 +310,13 @@ func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 				return
 			case <-ticker.C:
 				stage, _ := stageVal.Load().(string)
+				r.emitActivity(ActivityEvent{
+					Phase:        "stage",
+					JobID:        job.JobID,
+					Kind:         job.Kind,
+					ProblemLabel: probLabel,
+					Stage:        stage,
+				})
 				err := r.cli.Heartbeat(jobCtx, client.HeartbeatRequest{
 					JobID:         job.JobID,
 					AttemptEpoch:  job.AttemptEpoch,
@@ -257,6 +345,16 @@ func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 
 	cancel()
 	<-hbDone
+
+	finishVerdict = resReq.Verdict
+	if finishVerdict == "" && resReq.IdeResult != nil {
+		if resReq.IdeResult.CompileError {
+			finishVerdict = "CE"
+		} else {
+			finishVerdict = "OK"
+		}
+	}
+	finishErr = resReq.InternalError
 
 	if parentCtx.Err() != nil && resReq.InternalError != "" {
 		return

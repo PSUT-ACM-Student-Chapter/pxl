@@ -33,6 +33,7 @@ import {
 } from "./icpc-coordinator-client";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
+import { getWorkerWarmth, type WorkerWarmthTelemetry } from "./icpc-worker-warmth";
 import { getIcpcScalingSettings, getIcpcScalingSettingsSync } from "./icpc-scaling-settings";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
 import { LeaseExpirationMinHeap } from "./icpc-lease-heap";
@@ -501,6 +502,9 @@ export type WorkerFleetItem = {
   effectiveOnline: boolean;
   consecutiveFailures: number;
   warmProblemCount: number;
+  contestWarmProblemCount: number;
+  contestTotalProblems: number;
+  warmth: WorkerWarmthTelemetry | null;
   scopedContestId: string | null;
   lastSeenAtIso: string;
 };
@@ -573,7 +577,7 @@ export async function mintWorkerJoinToken(params: {
 
 export async function listContestWorkers(contestId: string): Promise<WorkerFleetSummary> {
   const nowMs = Date.now();
-  const [rows, queueRows] = await Promise.all([
+  const [rows, queueRows, activeProblemRows] = await Promise.all([
     db
       .select({
         id: judgeWorkers.id,
@@ -616,7 +620,19 @@ export async function listContestWorkers(contestId: string): Promise<WorkerFleet
         ),
       )
       .groupBy(judgeJobs.status, judgeJobs.priority),
+    db
+      .select({
+        manifestSha256: icpcProblemRevisions.manifestSha256,
+      })
+      .from(icpcProblems)
+      .innerJoin(icpcProblemRevisions, eq(icpcProblems.activeRevisionId, icpcProblemRevisions.id))
+      .where(eq(icpcProblems.contestId, contestId)),
   ]);
+
+  const contestManifestHashes = activeProblemRows
+    .map((p) => p.manifestSha256)
+    .filter((h): h is string => Boolean(h));
+  const contestTotalProblems = contestManifestHashes.length;
 
   let onlineCount = 0;
   let referenceOnlineCount = 0;
@@ -647,6 +663,13 @@ export async function listContestWorkers(contestId: string): Promise<WorkerFleet
     }
 
     const warmList = Array.isArray(r.warmProblemsJson) ? r.warmProblemsJson : [];
+    const warmSet = new Set(warmList);
+    let contestWarmProblemCount = 0;
+    for (const h of contestManifestHashes) {
+      if (warmSet.has(h)) contestWarmProblemCount += 1;
+    }
+    const warmth = effectiveOnline ? getWorkerWarmth(r.id, nowMs) : null;
+
     return {
       id: r.id,
       nodeId: r.nodeId,
@@ -661,6 +684,9 @@ export async function listContestWorkers(contestId: string): Promise<WorkerFleet
       effectiveOnline,
       consecutiveFailures: r.consecutiveFailures,
       warmProblemCount: warmList.length,
+      contestWarmProblemCount,
+      contestTotalProblems,
+      warmth,
       scopedContestId: r.scopedContestId,
       lastSeenAtIso: r.lastSeenAt.toISOString(),
     };
@@ -1304,7 +1330,7 @@ export async function claimNextJudgeJob(
     maxJobs?: number;
   },
   signal?: AbortSignal,
-): Promise<{ job: ClaimedWorkerJob | null; jobs: ClaimedWorkerJob[]; workerStatus: WorkerStatus }> {
+): Promise<{ job: ClaimedWorkerJob | null; jobs: ClaimedWorkerJob[]; workerStatus: WorkerStatus; workerPool?: WorkerPool }> {
   await maybeReapStaleLeases();
 
   const warmList = (input.warmProblems ?? [])
@@ -1313,6 +1339,7 @@ export async function claimNextJudgeJob(
   const warmSet = new Set(warmList);
 
   let lastEligiblePools: JobPoolRequirement[] | undefined;
+  let resolvedWorkerPool: WorkerPool | undefined;
 
   const attemptClaim = async (coordWaitMs = 0): Promise<{
     job: ClaimedWorkerJob | null;
@@ -1333,6 +1360,7 @@ export async function claimNextJudgeJob(
     if (!worker) {
       return { job: null, jobs: [], workerStatus: "offline" };
     }
+    resolvedWorkerPool = worker.pool;
     if (worker.status === "quarantined" || worker.status === "draining" || worker.status === "revoked") {
       if (worker.status === "quarantined" || worker.status === "revoked") {
         heartbeatBuffer.setWorkerBlocked(worker.id, true);
@@ -1999,7 +2027,7 @@ export async function claimNextJudgeJob(
       }, paceMs);
       signal?.addEventListener("abort", onAbort, { once: true });
     });
-    return { job: null, jobs: [], workerStatus: "online" };
+    return { job: null, jobs: [], workerStatus: "online", workerPool: resolvedWorkerPool };
   }
   if (
     first.jobs.length > 0 ||
@@ -2010,16 +2038,23 @@ export async function claimNextJudgeJob(
     !input.waitMs ||
     input.waitMs <= 0
   ) {
-    return { job: first.job, jobs: first.jobs, workerStatus: first.workerStatus };
+    return { job: first.job, jobs: first.jobs, workerStatus: first.workerStatus, workerPool: resolvedWorkerPool };
   }
 
   const woken = await waitForJobNotification(input.waitMs, signal, {
     eligiblePools: lastEligiblePools,
     scopedContestId: principal.scopedContestId,
   });
-  if (!woken || signal?.aborted) return { job: null, jobs: [], workerStatus: "online" };
+  if (!woken || signal?.aborted) {
+    return { job: null, jobs: [], workerStatus: "online", workerPool: resolvedWorkerPool };
+  }
   const afterWake = await attemptClaim(0);
-  return { job: afterWake.job, jobs: afterWake.jobs, workerStatus: afterWake.workerStatus };
+  return {
+    job: afterWake.job,
+    jobs: afterWake.jobs,
+    workerStatus: afterWake.workerStatus,
+    workerPool: resolvedWorkerPool,
+  };
 }
 
 // ---------------------------------------------------------------------------

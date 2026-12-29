@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import {
   clusterNodes,
@@ -32,6 +33,8 @@ type CasGcGlobalState = {
     string,
     { expiresAt: number; value: { targets: PrewarmManifestTarget[]; prewarmRequestedAtIso: string | null } }
   >;
+  prewarmHashCache: Map<string, { expiresAt: number; value: string | null }>;
+  prewarmHashInFlight: Map<string, Promise<string | null>>;
 };
 
 const CAS_GC_STATE_KEY = Symbol.for("pxl.cas.gcState");
@@ -41,7 +44,15 @@ function getCasGcGlobalState(): CasGcGlobalState {
     g[CAS_GC_STATE_KEY] = {
       gcInFlight: false,
       prewarmTargetsCache: new Map(),
+      prewarmHashCache: new Map(),
+      prewarmHashInFlight: new Map(),
     };
+  }
+  if (!g[CAS_GC_STATE_KEY]!.prewarmHashCache) {
+    g[CAS_GC_STATE_KEY]!.prewarmHashCache = new Map();
+  }
+  if (!g[CAS_GC_STATE_KEY]!.prewarmHashInFlight) {
+    g[CAS_GC_STATE_KEY]!.prewarmHashInFlight = new Map();
   }
   return g[CAS_GC_STATE_KEY]!;
 }
@@ -149,6 +160,21 @@ export type PrewarmManifestTarget = {
 
 const PREWARM_KV_PREFIX = "icpc:prewarm:";
 const PREWARM_CACHE_TTL_MS = 30_000;
+const PREWARM_HASH_TTL_MS = 15_000;
+
+/** Invalidates in-process prewarm target and hash caches after a problem revision publish/edit (#731). */
+export function invalidatePrewarmTargetsCache(contestId?: string): void {
+  const state = getCasGcGlobalState();
+  if (contestId) {
+    state.prewarmTargetsCache.delete(contestId);
+    state.prewarmHashCache.delete(contestId);
+  } else {
+    state.prewarmTargetsCache.clear();
+    state.prewarmHashCache.clear();
+  }
+  state.prewarmTargetsCache.delete("global");
+  state.prewarmHashCache.delete("global");
+}
 
 /** Record a staff-triggered pre-warm signal for a contest (picked up by idle workers). */
 export async function triggerContestPrewarm(contestId: string): Promise<{ triggeredAtIso: string }> {
@@ -161,10 +187,109 @@ export async function triggerContestPrewarm(contestId: string): Promise<{ trigge
       target: kv.key,
       set: { value: triggeredAtIso, updatedAt: now },
     });
-  const cache = getCasGcGlobalState().prewarmTargetsCache;
-  cache.delete(contestId);
-  cache.delete("global");
+  invalidatePrewarmTargetsCache(contestId);
   return { triggeredAtIso };
+}
+
+/**
+ * Lightweight 15s RAM-cached 16-char hash of active contest problem revisions + prewarm signal.
+ * Returned on every `/api/judge-workers/claim` response so connected workers detect problem
+ * publishes/edits within seconds and pull only the tiny CAS delta in the background (#731).
+ */
+export async function getWorkerPrewarmHash(scopedContestId: string | null): Promise<string | null> {
+  const state = getCasGcGlobalState();
+  const cacheKey = scopedContestId ?? "global";
+  const nowMs = Date.now();
+  const cached = state.prewarmHashCache.get(cacheKey);
+  if (cached && cached.expiresAt > nowMs) {
+    return cached.value;
+  }
+
+  const inflight = state.prewarmHashInFlight.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const loadPromise = (async (): Promise<string | null> => {
+    const contestRows = scopedContestId
+      ? await db
+          .select({
+            id: icpcContests.id,
+            activeSnapshotHash: icpcContests.activeSnapshotHash,
+          })
+          .from(icpcContests)
+          .where(
+            and(
+              eq(icpcContests.id, scopedContestId),
+              inArray(icpcContests.judgeBackend, ["native", "shadow"]),
+            ),
+          )
+          .limit(1)
+      : await db
+          .select({
+            id: icpcContests.id,
+            activeSnapshotHash: icpcContests.activeSnapshotHash,
+          })
+          .from(icpcContests)
+          .where(
+            and(
+              inArray(icpcContests.status, ["running", "scheduled"]),
+              inArray(icpcContests.judgeBackend, ["native", "shadow"]),
+            ),
+          )
+          .orderBy(desc(icpcContests.startsAt))
+          .limit(8);
+
+    if (contestRows.length === 0) {
+      if (state.prewarmHashCache.size > 64) state.prewarmHashCache.clear();
+      state.prewarmHashCache.set(cacheKey, { expiresAt: Date.now() + PREWARM_HASH_TTL_MS, value: null });
+      return null;
+    }
+
+    const contestIds = contestRows.map((c) => c.id);
+    const [problems, prewarmKvRows] = await Promise.all([
+      db
+        .select({
+          contestId: icpcProblems.contestId,
+          id: icpcProblems.id,
+          activeRevisionId: icpcProblems.activeRevisionId,
+          manifestSha256: icpcProblems.manifestSha256,
+        })
+        .from(icpcProblems)
+        .where(and(inArray(icpcProblems.contestId, contestIds), isNotNull(icpcProblems.activeRevisionId)))
+        .orderBy(asc(icpcProblems.contestId), asc(icpcProblems.letter))
+        .limit(64),
+      db
+        .select({ key: kv.key, value: kv.value })
+        .from(kv)
+        .where(inArray(kv.key, contestIds.map((id) => `${PREWARM_KV_PREFIX}${id}`))),
+    ]);
+
+    const h = createHash("sha256");
+    for (const c of contestRows) {
+      h.update(`c:${c.id}:${c.activeSnapshotHash ?? ""}|`);
+    }
+    for (const p of problems) {
+      h.update(`p:${p.contestId}:${p.id}:${p.activeRevisionId ?? ""}:${p.manifestSha256 ?? ""}|`);
+    }
+    for (const row of prewarmKvRows.sort((a, b) => a.key.localeCompare(b.key))) {
+      h.update(`k:${row.key}:${row.value}|`);
+    }
+    const digest = h.digest("hex").slice(0, 16);
+
+    if (state.prewarmHashCache.size > 64) state.prewarmHashCache.clear();
+    state.prewarmHashCache.set(cacheKey, { expiresAt: Date.now() + PREWARM_HASH_TTL_MS, value: digest });
+    return digest;
+  })();
+
+  state.prewarmHashInFlight.set(cacheKey, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    if (state.prewarmHashInFlight.get(cacheKey) === loadPromise) {
+      state.prewarmHashInFlight.delete(cacheKey);
+    }
+  }
 }
 
 /**

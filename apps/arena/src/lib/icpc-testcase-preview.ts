@@ -1137,6 +1137,8 @@ export async function commitTestcasePreview(params: {
   bumpCasRevisionGen();
   bumpIcpcCacheGen();
   invalidateJudgeConsoleCache(params.contestId);
+  const { invalidatePrewarmTargetsCache } = await import("./cas-gc");
+  invalidatePrewarmTargetsCache(params.contestId);
   if (txOutcome.balloonChanged) invalidateBalloonQueueCache(params.contestId);
   if (isCoordinatorEnabled() && txOutcome.canceledJobIds.length > 0) {
     void ackCoordinatorJobsBatch(txOutcome.canceledJobIds).catch(() => {});

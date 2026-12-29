@@ -475,6 +475,8 @@ export async function ingestProblemZipRevision(params: {
   if (!committed.unchanged) {
     bumpCasRevisionGen();
     bumpIcpcCacheGen();
+    const { invalidatePrewarmTargetsCache } = await import("./cas-gc");
+    invalidatePrewarmTargetsCache(params.contestId);
   }
   return committed;
 }
