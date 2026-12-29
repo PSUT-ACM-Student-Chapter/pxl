@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Empty } from "@/components/Empty";
 import { dayMonthFmt } from "@/components/format";
+import { PostHogTrackMount } from "@/components/PostHogTrackMount";
 import { Pxl } from "@/components/Pxl";
 import { RoundAnalysisView } from "@/components/RoundAnalysisView";
 import { CONTEST_TABS as TABS } from "@/components/sections";
@@ -224,6 +225,11 @@ export default async function ContestsPage({ searchParams }: PageProps<"/contest
 
   return (
     <div className="space-y-6">
+      <PostHogTrackMount
+        key={`contest-hub:${route.tab}`}
+        event="contest_hub_viewed"
+        properties={{ tab: route.tab }}
+      />
       <PageHeader
         icon={<Pxl mood={totalLiveCount > 0 ? "wow" : "happy"} size={56} />}
         title="Contests"

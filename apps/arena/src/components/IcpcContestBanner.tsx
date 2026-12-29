@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { evaluateIcpcBannerDisplay, type ActiveIcpcBannerData } from "@/lib/icpc-upcoming-rules";
 
 const emptySubscribe = () => () => {};
@@ -23,6 +24,7 @@ export function IcpcContestBanner({
   const pathname = usePathname();
   const storageKey = `pxl_icpc_banner_dismissed_${banner.id}`;
   const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const trackedBannerIdRef = useRef<string | null>(null);
   const [tickState, setTickState] = useState<{ baseNowMs: number; elapsedMs: number }>({
     baseNowMs: nowMs,
     elapsedMs: 0,
@@ -51,23 +53,33 @@ export function IcpcContestBanner({
     () => false,
   );
 
-  if (dismissedId === banner.id || dismissedStored) return null;
-
   const hubPath = `/icpc/${encodeURIComponent(banner.slug)}`;
   const formPath = banner.linkedFormSlug
     ? `/forms/${encodeURIComponent(banner.linkedFormSlug)}`
     : null;
-  if (
+  const hiddenOnRoute = Boolean(
     pathname === hubPath ||
-    pathname?.startsWith(`${hubPath}/`) ||
-    (formPath && (pathname === formPath || pathname?.startsWith(`${formPath}/`)))
-  ) {
-    return null;
-  }
-
+      pathname?.startsWith(`${hubPath}/`) ||
+      (formPath && (pathname === formPath || pathname?.startsWith(`${formPath}/`))),
+  );
   const effectiveNow = nowMs + (tickState.baseNowMs === nowMs ? tickState.elapsedMs : 0);
   const display = evaluateIcpcBannerDisplay(banner, effectiveNow);
-  if (!display.visible) return null;
+  const shouldRender = dismissedId !== banner.id && !dismissedStored && !hiddenOnRoute && display.visible;
+
+  const bannerIsLive = display.visible ? display.isLive : false;
+  const bannerIsUrgent = display.visible ? display.isUrgent : false;
+
+  useEffect(() => {
+    if (!shouldRender || trackedBannerIdRef.current === banner.id) return;
+    trackedBannerIdRef.current = banner.id;
+    captureArenaEvent("contest_banner_viewed", {
+      contest_slug: banner.slug,
+      is_live: bannerIsLive,
+      is_urgent: bannerIsUrgent,
+    });
+  }, [shouldRender, banner.id, banner.slug, bannerIsLive, bannerIsUrgent]);
+
+  if (!shouldRender || !display.visible) return null;
 
   const { isLive, isUrgent, timingText } = display;
 
@@ -111,6 +123,13 @@ export function IcpcContestBanner({
         <div className="flex shrink-0 items-center gap-2">
           <Link
             href={banner.ctaHref}
+            onClick={() =>
+              captureArenaEvent("contest_banner_clicked", {
+                contest_slug: banner.slug,
+                is_live: isLive,
+                is_urgent: isUrgent,
+              })
+            }
             className={`chip ${focusRingClass} pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center`}
           >
             {banner.ctaLabel} ▶

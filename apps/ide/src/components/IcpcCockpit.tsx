@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContestMoreMenu, ThemeMenu } from "@/components/FileMenu";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import {
   IcpcProblemPane,
   type ProblemPaneTab,
@@ -283,6 +284,16 @@ export function IcpcCockpit({
       timers.clear();
     };
   }, []);
+
+  const enteredTrackedSlugRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!state || enteredTrackedSlugRef.current === creds.slug) return;
+    enteredTrackedSlugRef.current = creds.slug;
+    captureIdeEvent("ide_icpc_entered", {
+      contest_slug: creds.slug,
+      is_staff: Boolean(state.actor.isStaff),
+    });
+  }, [creds.slug, state]);
 
   // Auto-open the Problem side panel on desktop once problems arrive (unless contestant explicitly closed it).
   useEffect(() => {
@@ -897,6 +908,14 @@ export function IcpcCockpit({
           balloonByLetter,
         );
         for (const s of next.submissions) {
+          const prevVerdict = knownVerdictsRef.current.get(s.id);
+          if (!isPendingVerdict(s.verdict) && (!prevVerdict || prevVerdict.toUpperCase() !== s.verdict.toUpperCase())) {
+            captureIdeEvent("ide_icpc_verdict_shown", {
+              contest_slug: creds.slug,
+              problem_letter: s.problemLetter,
+              verdict: s.verdict.toUpperCase(),
+            });
+          }
           knownVerdictsRef.current.set(s.id, s.verdict);
           if (s.verdict.toUpperCase() === "AC") knownSolvedRef.current.add(s.problemLetter);
         }
@@ -1552,11 +1571,18 @@ export function IcpcCockpit({
       );
       const summary = evaluateSampleRunResult(samplesSnapshot, runRes);
       setSampleCheck({ key: keyAtStart, summary });
+      captureIdeEvent("ide_icpc_samples_run", {
+        contest_slug: creds.slug,
+        problem_letter: activeProblem.letter,
+        sample_count: samplesSnapshot.length,
+        all_passed: summary.status === "passed",
+        status: summary.status,
+      });
       return summary;
     } finally {
       setTestingSamples(false);
     }
-  }, [activeProblem, currentLanguage, currentCode, onRunSamples, testingSamples, boundedActiveSamples, currentSampleKey]);
+  }, [activeProblem, creds.slug, currentLanguage, currentCode, onRunSamples, testingSamples, boundedActiveSamples, currentSampleKey]);
 
   const handleQuickRunSamples = useCallback(() => {
     setProblemPaneTab("samples");
@@ -1595,13 +1621,19 @@ export function IcpcCockpit({
 
   const selectProblem = useCallback(
     (prob: { id: string; letter: string }) => {
+      if (prob.id !== selectedProblemId) {
+        captureIdeEvent("ide_icpc_problem_switched", {
+          contest_slug: creds.slug,
+          problem_letter: prob.letter,
+        });
+      }
       setSelectedProblemId(prob.id);
       setConfirmResubmit(false);
       setPreSubmitWarning(null);
       setSampleGatePaused(null);
       onOpenProblemFolder?.(creds.slug, prob.letter);
     },
-    [creds.slug, onOpenProblemFolder],
+    [creds.slug, onOpenProblemFolder, selectedProblemId],
   );
 
   const toggleSound = useCallback(() => {
@@ -1647,6 +1679,10 @@ export function IcpcCockpit({
           problemId,
         });
         if (res.ok) {
+          captureIdeEvent("ide_icpc_clarification_sent", {
+            contest_slug: creds.slug,
+            has_problem: problemId !== null,
+          });
           const updated = await fetchIcpcClarifications(arenaOrigin, creds, null);
           if (updated.ok && !updated.notModified) {
             clarificationsEtagRef.current = updated.etag;
@@ -1869,6 +1905,11 @@ export function IcpcCockpit({
         filename: currentFileName ?? undefined,
       });
       if (res.ok) {
+        captureIdeEvent("ide_icpc_print_sent", {
+          contest_slug: creds.slug,
+          language: currentLanguage,
+          pages: res.job.pages,
+        });
         const cd = res.cooldownSec ?? 60;
         setPrintCooldownUntilMs(Date.now() + clockOffsetRef.current + cd * 1000);
         const desk =
@@ -1950,6 +1991,11 @@ export function IcpcCockpit({
         problemLetter: activeProblem.letter,
         check: preCheck,
       });
+      captureIdeEvent("ide_icpc_presubmit_warning", {
+        contest_slug: creds.slug,
+        warning_type: preCheck.issues[0]?.kind ?? "unknown",
+        action: "shown",
+      });
       return;
     }
     const allowDuplicate = Boolean(opts?.allowDuplicate || (opts?.skipPreSubmitGuard && preCheck.isDuplicate));
@@ -2013,6 +2059,15 @@ export function IcpcCockpit({
             lastError: errorText,
           }),
         );
+        if (!existingQueued) {
+          captureIdeEvent("ide_icpc_submitted", {
+            contest_slug: creds.slug,
+            problem_letter: activeProblem.letter,
+            language: currentLanguage,
+            queued: true,
+            upsolving: upsolvingActive,
+          });
+        }
         setSubmitBanner({
           tone: "pending",
           problemLetter: activeProblem.letter,
@@ -2035,6 +2090,15 @@ export function IcpcCockpit({
           clientDedupKey,
         });
         if (res.ok) {
+          if (!existingQueued) {
+            captureIdeEvent("ide_icpc_submitted", {
+              contest_slug: creds.slug,
+              problem_letter: activeProblem.letter,
+              language: currentLanguage,
+              queued: false,
+              upsolving: upsolvingActive,
+            });
+          }
           if (existingQueued) {
             updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, existingQueued.clientDedupKey));
           }
@@ -2658,7 +2722,14 @@ export function IcpcCockpit({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setPreSubmitWarning(null)}
+              onClick={() => {
+                captureIdeEvent("ide_icpc_presubmit_warning", {
+                  contest_slug: creds.slug,
+                  warning_type: activePreSubmitWarning.check.issues[0]?.kind ?? "unknown",
+                  action: "canceled",
+                });
+                setPreSubmitWarning(null);
+              }}
               className="border border-line/50 bg-surface px-2.5 py-1 font-bold hover:border-line"
             >
               Cancel
@@ -2666,12 +2737,17 @@ export function IcpcCockpit({
             <button
               type="button"
               disabled={!canSubmitNow || blockedByAc || submitting || testingSamples || cooldownRemSec > 0}
-              onClick={() =>
+              onClick={() => {
+                captureIdeEvent("ide_icpc_presubmit_warning", {
+                  contest_slug: creds.slug,
+                  warning_type: activePreSubmitWarning.check.issues[0]?.kind ?? "unknown",
+                  action: "submitted_anyway",
+                });
                 void handleSubmit({
                   skipPreSubmitGuard: true,
                   allowDuplicate: activePreSubmitWarning.check.isDuplicate,
-                })
-              }
+                });
+              }}
               className="border-2 border-line bg-acm px-2.5 py-1 font-bold text-white hover:brightness-110 disabled:opacity-50"
             >
               {submitting

@@ -1,7 +1,7 @@
 import { after } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
-import { db, icpcSubmissions, icpcTeams } from "@/db";
+import { db, icpcSubmissionArchives, icpcSubmissions, icpcTeams, users } from "@/db";
 import { getIcpcContestBySlug, getIcpcContestProblemsCached, UUID_RE } from "@/lib/icpc";
 import { archiveSubmittedIcpcCode } from "@/lib/icpc-code-archive";
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
@@ -25,11 +25,59 @@ import { getIcpcSubmitDedupGuard, hashSubmissionPayload } from "@/lib/icpc-submi
 import { LANGUAGE_IDS } from "@/lib/ide";
 import { extractBearerToken } from "@/lib/ide-contest";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
+import { trackServer } from "@/lib/posthog-server";
 
 const globalForSubmitCooldown = globalThis as typeof globalThis & {
   __pxlIcpcLastSubmitByTeam?: Map<string, number>;
+  __pxlIcpcFirstSubmitTracked?: Set<string>;
 };
 const lastSubmitByTeam = (globalForSubmitCooldown.__pxlIcpcLastSubmitByTeam ??= new Map<string, number>());
+const firstSubmitTracked = (globalForSubmitCooldown.__pxlIcpcFirstSubmitTracked ??= new Set<string>());
+
+function claimFirstSubmitTracking(key: string): boolean {
+  if (firstSubmitTracked.has(key)) return false;
+  firstSubmitTracked.add(key);
+  while (firstSubmitTracked.size > 4000) {
+    const oldest = firstSubmitTracked.values().next().value;
+    if (oldest === undefined) break;
+    firstSubmitTracked.delete(oldest);
+  }
+  return true;
+}
+
+async function emitFirstSubmitIfEligible(opts: {
+  contestId: string;
+  contestSlug: string;
+  teamId: string;
+  userId: string;
+  language: string;
+  upsolving: boolean;
+  backend: "native" | "domjudge";
+  hadPriorSubmission: boolean;
+}): Promise<void> {
+  if (opts.hadPriorSubmission) return;
+  try {
+    const [u] = await db
+      .select({ testExpiresAt: users.testExpiresAt })
+      .from(users)
+      .where(eq(users.id, opts.userId))
+      .limit(1);
+    if (u?.testExpiresAt) return;
+    trackServer(
+      opts.userId,
+      "contest_first_submit",
+      {
+        contest_slug: opts.contestSlug,
+        language: opts.language,
+        upsolving: opts.upsolving,
+        backend: opts.backend,
+      },
+      { isTestAccount: false },
+    );
+  } catch {
+    // Analytics must never break submission flow.
+  }
+}
 
 const LANG_MAP: Record<string, { domjudgeLang: string; ext: string }> = {
   cpp: { domjudgeLang: "cpp", ext: "cpp" },
@@ -283,6 +331,42 @@ export async function POST(
       if (!nativeSub.deduplicated) {
         softInvalidateJudgeConsoleCache(contest.id);
         markContestantTeamPending(contest.id, actor.teamId, true, undefined, nativeSub.id);
+        if (!actor.isStaff && actor.userId && actor.teamId) {
+          const trackUserId = actor.userId;
+          const trackTeamId = actor.teamId;
+          const trackSubId = nativeSub.id;
+          const trackKey = `${contest.id}:u:${trackUserId}`;
+          if (claimFirstSubmitTracking(trackKey)) {
+            after(async () => {
+              try {
+                const priorRows = await db
+                  .select({ id: icpcSubmissions.id })
+                  .from(icpcSubmissions)
+                  .where(
+                    and(
+                      eq(icpcSubmissions.contestId, contest.id),
+                      eq(icpcSubmissions.teamId, trackTeamId),
+                      eq(icpcSubmissions.userId, trackUserId),
+                      ne(icpcSubmissions.id, trackSubId),
+                    ),
+                  )
+                  .limit(1);
+                await emitFirstSubmitIfEligible({
+                  contestId: contest.id,
+                  contestSlug: contest.slug,
+                  teamId: trackTeamId,
+                  userId: trackUserId,
+                  language: parsed.data.language,
+                  upsolving: upsolvingActive,
+                  backend: "native",
+                  hadPriorSubmission: priorRows.length > 0,
+                });
+              } catch {
+                // Analytics must never disrupt submission processing.
+              }
+            });
+          }
+        }
         if (isManualJudgingMode(problemJudgingMode)) {
           void notifyIcpcJudgesNewSubmissionReview({
             contestId: contest.id,
@@ -402,9 +486,38 @@ export async function POST(
 
     if (actor.teamId) {
       const archiveTeamId = actor.teamId;
+      const trackUserId = !actor.isStaff && actor.userId ? actor.userId : null;
+      const shouldCheckFirst =
+        trackUserId !== null && claimFirstSubmitTracking(`${contest.id}:t:${archiveTeamId}`);
       const submittedAtDate = sub.time ? new Date(sub.time) : new Date();
-      after(() =>
-        archiveSubmittedIcpcCode({
+      after(async () => {
+        if (shouldCheckFirst && trackUserId) {
+          try {
+            const priorRows = await db
+              .select({ id: icpcSubmissionArchives.id })
+              .from(icpcSubmissionArchives)
+              .where(
+                and(
+                  eq(icpcSubmissionArchives.contestId, contest.id),
+                  eq(icpcSubmissionArchives.teamId, archiveTeamId),
+                ),
+              )
+              .limit(1);
+            await emitFirstSubmitIfEligible({
+              contestId: contest.id,
+              contestSlug: contest.slug,
+              teamId: archiveTeamId,
+              userId: trackUserId,
+              language: parsed.data.language,
+              upsolving: upsolvingActive,
+              backend: "domjudge",
+              hadPriorSubmission: priorRows.length > 0,
+            });
+          } catch {
+            // Analytics must never skip archiving.
+          }
+        }
+        await archiveSubmittedIcpcCode({
           contestId: contest.id,
           teamId: archiveTeamId,
           problemId: problem.id,
@@ -415,8 +528,8 @@ export async function POST(
           code: parsed.data.code,
           contestTime: sub.contest_time ?? null,
           submittedAt: Number.isFinite(submittedAtDate.getTime()) ? submittedAtDate : new Date(),
-        }).catch((err) => console.error("[icpc] archiveSubmittedIcpcCode failed:", err)),
-      );
+        }).catch((err) => console.error("[icpc] archiveSubmittedIcpcCode failed:", err));
+      });
     }
 
     if (!actor.isStaff) {

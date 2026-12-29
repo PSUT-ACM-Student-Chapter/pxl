@@ -451,3 +451,171 @@ test("createPostHogServerClient enforces dev-mode gating, isTestAccount suppress
     else process.env.POSTHOG_KEY = prevKey;
   }
 });
+
+test("UI context helpers normalize viewport buckets and theme preferences cleanly", async () => {
+  const {
+    normalizeThemePreference,
+    resolveThemeMode,
+    sanitizePostHogEventProperties,
+    viewportBucketForWidth,
+  } = await import("./config");
+
+  assert.equal(viewportBucketForWidth(375), "mobile");
+  assert.equal(viewportBucketForWidth(639), "mobile");
+  assert.equal(viewportBucketForWidth(640), "tablet");
+  assert.equal(viewportBucketForWidth(1023), "tablet");
+  assert.equal(viewportBucketForWidth(1024), "desktop");
+  assert.equal(viewportBucketForWidth(1440), "desktop");
+  assert.equal(viewportBucketForWidth(Number.NaN), "mobile");
+
+  assert.equal(normalizeThemePreference("dark"), "dark");
+  assert.equal(normalizeThemePreference("light"), "light");
+  assert.equal(normalizeThemePreference("system"), "auto");
+  assert.equal(normalizeThemePreference(null), "auto");
+  assert.equal(normalizeThemePreference("unknown"), "auto");
+
+  assert.equal(resolveThemeMode("dark", false), "dark");
+  assert.equal(resolveThemeMode("light", true), "light");
+  assert.equal(resolveThemeMode("auto", true), "dark");
+  assert.equal(resolveThemeMode("auto", false), "light");
+
+  const props: Record<string, unknown> = {
+    $pathname: "/forms/join?token=abc#section2",
+    $current_url: "https://arena.psutacm.com/forms/join?token=abc#section2",
+  };
+  sanitizePostHogEventProperties(props, "strip_query_and_hash");
+  assert.equal(props.$pathname, "/forms/join");
+  assert.equal(props.$current_url, "https://arena.psutacm.com/forms/join");
+
+  const hashOnly: Record<string, unknown> = {
+    $pathname: "/r/secretRoom123#code",
+    pathname: "/r/secretRoom123",
+    $initial_pathname: "/r/secretRoom123",
+    $session_entry_pathname: "/r/secretRoom123#top",
+    $current_url: "https://ide.psutacm.com/r/secretRoom123#code",
+    $referrer: "/r/secretRoom123#prev",
+    $set: {
+      $initial_current_url: "https://ide.psutacm.com/r/secretRoom123#code",
+      $initial_pathname: "/r/secretRoom123",
+    },
+  };
+  sanitizePostHogEventProperties(hashOnly, "strip_hash", (p) =>
+    p.replace(/^\/r\/[^/]+/, "/r/[room]"),
+  );
+  assert.equal(hashOnly.$pathname, "/r/[room]");
+  assert.equal(hashOnly.pathname, "/r/[room]");
+  assert.equal(hashOnly.$initial_pathname, "/r/[room]");
+  assert.equal(hashOnly.$session_entry_pathname, "/r/[room]");
+  assert.equal(hashOnly.$current_url, "https://ide.psutacm.com/r/[room]");
+  assert.equal(hashOnly.$referrer, "/r/[room]");
+  assert.equal(
+    (hashOnly.$set as Record<string, unknown>).$initial_current_url,
+    "https://ide.psutacm.com/r/[room]",
+  );
+  assert.equal(
+    (hashOnly.$set as Record<string, unknown>).$initial_pathname,
+    "/r/[room]",
+  );
+});
+
+test("every emitted Arena/IDE/Site analytics event and dashboard query event is registered in PXL_EVENT_CATALOG (zero drift)", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const appRoots = ["apps/arena/src", "apps/ide/src", "apps/site/src"].map((rel) =>
+    path.join(repoRoot, rel),
+  );
+  const catalogSet = new Set<string>(PXL_EVENT_CATALOG.map((e) => e.event));
+  const missing: string[] = [];
+
+  const patterns = [
+    /\b(?:captureArenaEvent|captureIdeEvent|capturePxlEvent)\(\s*["']([a-z][a-z0-9_]*)["']/g,
+    /\btrackServer\(\s*[^,]+,\s*["']([a-z][a-z0-9_]*)["']/g,
+    /<PostHogTrackMount\b[^>]*\bevent=["']([a-z][a-z0-9_]*)["']/g,
+  ];
+
+  const walk = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (/\.(ts|tsx)$/.test(ent.name) && !/\.test\.tsx?$/.test(ent.name)) {
+        const src = fs.readFileSync(full, "utf8");
+        for (const re of patterns) {
+          re.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(src)) !== null) {
+            const eventName = m[1];
+            if (!catalogSet.has(eventName)) {
+              missing.push(`${eventName} (${path.relative(repoRoot, full)})`);
+            }
+          }
+        }
+      }
+    }
+  };
+
+  for (const root of appRoots) walk(root);
+
+  const dashboardsPath = path.join(repoRoot, "infra/posthog/setup-dashboards.mjs");
+  if (fs.existsSync(dashboardsPath)) {
+    const dashSrc = fs.readFileSync(dashboardsPath, "utf8");
+    const dashRe = /\bevent:\s*["']([a-z][a-z0-9_]*)["']/g;
+    let m: RegExpExecArray | null;
+    while ((m = dashRe.exec(dashSrc)) !== null) {
+      if (!catalogSet.has(m[1])) {
+        missing.push(`${m[1]} (infra/posthog/setup-dashboards.mjs)`);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    missing.sort(),
+    [],
+    `Unregistered analytics events found — add them to packages/pxl-analytics/src/events.ts:\n${missing.join("\n")}`,
+  );
+
+  // Verify duel_challenge_resolved uses its actual emitted property names.
+  const duelDef = PXL_EVENT_CATALOG.find((e) => e.event === "duel_challenge_resolved");
+  assert.ok(duelDef?.commonProperties?.includes("status"));
+  assert.ok(!duelDef?.commonProperties?.includes("resolution"));
+});
+
+test("apps/reviews strictly contains zero PostHog or @pxl/analytics references (student anonymity invariant)", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+  const reviewsDir = path.join(repoRoot, "apps/reviews");
+  const violations: string[] = [];
+
+  const checkFile = (full: string) => {
+    const src = fs.readFileSync(full, "utf8");
+    if (/posthog|@pxl\/analytics|pxl-analytics/i.test(src)) {
+      violations.push(path.relative(repoRoot, full));
+    }
+  };
+
+  const pkgPath = path.join(reviewsDir, "package.json");
+  if (fs.existsSync(pkgPath)) checkFile(pkgPath);
+
+  const walk = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(ent.name)) checkFile(full);
+    }
+  };
+  walk(path.join(reviewsDir, "src"));
+
+  assert.deepEqual(
+    violations,
+    [],
+    `apps/reviews must NEVER import or reference PostHog/@pxl/analytics: ${violations.join(", ")}`,
+  );
+});

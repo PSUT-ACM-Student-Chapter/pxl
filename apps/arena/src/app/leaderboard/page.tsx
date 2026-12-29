@@ -8,6 +8,7 @@ import { FeatureUnavailable } from "@/components/FeatureGate";
 import { formatValue, unitLabel } from "@/components/format";
 import { PaginationLinks } from "@/components/PaginationLinks";
 import { Podium } from "@/components/Podium";
+import { PostHogTrackMount } from "@/components/PostHogTrackMount";
 import { ScopeSelect } from "@/components/ScopeSelect";
 import { GP_PERIODS as PERIODS, LEADERBOARD_VIEWS as VIEWS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
@@ -482,6 +483,11 @@ export default async function LeaderboardPage({ searchParams }: PageProps<"/lead
 
   return (
     <div className="space-y-5">
+      <PostHogTrackMount
+        key={`lb:${view}:${scope.value}`}
+        event="leaderboard_tab_switched"
+        properties={{ tab: view, scope: scope.batch ? "batch" : "all" }}
+      />
       <PageHeader
         title="High Scores"
         subtitle={meta.blurb}

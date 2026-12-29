@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  classifyCompareMode,
+  classifyIdeOutputMatched,
+  classifyIdeRunOutcome,
   DEFAULT_POSTHOG_HOST,
   isAnalyticsEnabled,
   posthogHosts,
@@ -88,5 +91,82 @@ describe("resolvePostHogProxyTarget", () => {
     assert.equal(resolvePostHogProxyTarget("/ingest//evil.com/x", "", hosts), null);
     assert.equal(resolvePostHogProxyTarget("/ingest/@evil.com", "", hosts), null);
     assert.equal(resolvePostHogProxyTarget("/ingest/api/projects/", "", hosts), null);
+  });
+});
+
+describe("IDE telemetry classifiers", () => {
+  it("classifies run outcomes without exposing code or output", () => {
+    assert.equal(classifyIdeRunOutcome({ ok: false, error: "Too fast", retryAfterSec: 5 }), "rate_limited");
+    assert.equal(classifyIdeRunOutcome({ ok: false, error: "Compile failed", compile: "error: ;" }), "ce");
+    assert.equal(classifyIdeRunOutcome({ ok: false, error: "Runner offline" }), "error");
+    assert.equal(
+      classifyIdeRunOutcome({
+        ok: true,
+        compile: "",
+        runs: [{ stdout: "", stderr: "", exitCode: 0, ms: 12, verdict: "time-limit", truncated: false }],
+      }),
+      "tle",
+    );
+    assert.equal(
+      classifyIdeRunOutcome({
+        ok: true,
+        compile: "",
+        runs: [{ stdout: "", stderr: "", exitCode: 1, ms: 8, verdict: "runtime-error", truncated: false }],
+      }),
+      "re",
+    );
+    assert.equal(
+      classifyIdeRunOutcome({
+        ok: true,
+        compile: "",
+        runs: [{ stdout: "42", stderr: "", exitCode: 0, ms: 4, verdict: "accepted", truncated: false }],
+      }),
+      "ok",
+    );
+  });
+
+  it("classifies expected output matches and compare modes", () => {
+    assert.equal(
+      classifyIdeOutputMatched(
+        {
+          ok: true,
+          compile: "",
+          runs: [
+            { stdout: "1", stderr: "", exitCode: 0, ms: 2, verdict: "accepted", truncated: false },
+            { stdout: "2", stderr: "", exitCode: 0, ms: 2, verdict: "wrong-answer", truncated: false },
+          ],
+        },
+        true,
+      ),
+      false,
+    );
+    assert.equal(
+      classifyIdeOutputMatched(
+        {
+          ok: true,
+          compile: "",
+          runs: [{ stdout: "1", stderr: "", exitCode: 0, ms: 2, verdict: "accepted", truncated: false }],
+        },
+        true,
+      ),
+      true,
+    );
+    assert.equal(
+      classifyIdeOutputMatched(
+        {
+          ok: true,
+          compile: "",
+          runs: [{ stdout: "1", stderr: "", exitCode: 0, ms: 2, verdict: "ok", truncated: false }],
+        },
+        false,
+      ),
+      undefined,
+    );
+
+    assert.equal(classifyCompareMode({}), "exact");
+    assert.equal(classifyCompareMode({ ignoreWhitespace: true }), "ignore_ws");
+    assert.equal(classifyCompareMode({ floatTolerance: 1e-6 }), "float_tol");
+    assert.equal(classifyCompareMode({ ignoreCase: true }), "ignore_case");
+    assert.equal(classifyCompareMode({ ignoreWhitespace: true, ignoreCase: true }), "custom");
   });
 });

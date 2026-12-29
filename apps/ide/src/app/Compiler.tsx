@@ -56,7 +56,13 @@ import {
 import { loadSavedIcpcSession, parseIcpcHash, saveIcpcSession, type IcpcSessionCreds } from "@/lib/icpc-cockpit";
 import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts";
 import { matchIdeGlobalShortcut, useVimMode } from "@/lib/vim-mode";
-import { captureIdeEvent, identifyIdeUser } from "@/components/PostHogAnalytics";
+import { captureIdeEvent, identifyIdeUser, registerIdeSuperProperties } from "@/components/PostHogAnalytics";
+import {
+  classifyCompareMode,
+  classifyIdeOutputMatched,
+  classifyIdeRunOutcome,
+  type IdeRunnerKind,
+} from "@/lib/posthog";
 import { getSavedDisplayName, roomTokenKey, saveDisplayName } from "@/lib/collab-doc";
 import {
   buildEncodedJsonBody,
@@ -540,6 +546,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const lastSyncedFpRef = useRef<string>("");
   const lastSyncedIndexRef = useRef<SyncedWorkspaceIndex | null>(null);
   const lastSyncAtRef = useRef<number>(0);
+  const lastCloudSyncTrackedAtRef = useRef<number>(0);
+  const cloudSyncHadErrorRef = useRef<boolean>(false);
   const syncInFlightRef = useRef<boolean>(false);
   const pushInFlightRef = useRef<boolean>(false);
   const pendingPushRef = useRef<boolean>(false);
@@ -586,6 +594,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     lastSyncedFpRef.current = "";
     lastSyncedIndexRef.current = null;
     lastSyncAtRef.current = 0;
+    lastCloudSyncTrackedAtRef.current = 0;
+    cloudSyncHadErrorRef.current = false;
     syncInFlightRef.current = false;
     pushInFlightRef.current = false;
     pendingPushRef.current = false;
@@ -710,7 +720,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             setLastSyncedAt(now);
             setSyncStatus("synced");
             markConnectivityOk();
+            if (cloudSyncHadErrorRef.current || now - lastCloudSyncTrackedAtRef.current >= 60_000) {
+              cloudSyncHadErrorRef.current = false;
+              lastCloudSyncTrackedAtRef.current = now;
+              captureIdeEvent("ide_cloud_sync_ok", {
+                file_count: bounded.files.length,
+              });
+            }
           }
+        };
+
+        const trackSyncFailed = (reason: string) => {
+          if (keepalive || cloudSyncHadErrorRef.current) return;
+          cloudSyncHadErrorRef.current = true;
+          captureIdeEvent("ide_cloud_sync_failed", { reason });
         };
 
         try {
@@ -793,6 +816,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 }
                 setSyncStatus("offline");
                 markConnectivityLost();
+                trackSyncFailed(`http_${retryRes.status}`);
                 return false;
               }
               return false;
@@ -819,6 +843,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               }
               setSyncStatus("offline");
               markConnectivityLost();
+              trackSyncFailed(`http_${fallbackRes.status}`);
               return false;
             }
           }
@@ -838,12 +863,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           if (!keepalive) {
             setSyncStatus("offline");
             markConnectivityLost();
+            trackSyncFailed(`http_${res.status}`);
           }
           return false;
         } catch {
           if (!keepalive) {
             setSyncStatus("offline");
             markConnectivityLost();
+            trackSyncFailed("network_error");
           }
           return false;
         }
@@ -2246,6 +2273,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
       }
       if (shouldBlockExternal && source === "external_paste") {
+        captureIdeEvent("ide_restriction_blocked", { kind: "paste" });
         setNote({ text: "External paste is disabled during Contest Mode." });
         return false;
       }
@@ -2406,6 +2434,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       );
       setResult(null);
       setShowHistory(false);
+      captureIdeEvent("ide_history_restored", { language: rev.language, reason: rev.reason });
       setNote({ text: "Restored previous version (your prior code was saved to File History)." });
     },
     [activeId],
@@ -2612,9 +2641,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const insertTemplate = (tpl: IdeTemplate) => {
-    if (ideRestrictions.disableTemplates) return;
+    if (ideRestrictions.disableTemplates) {
+      captureIdeEvent("ide_restriction_blocked", { kind: "templates" });
+      return;
+    }
     if (!file) {
       addFile(undefined, tpl.language, tpl.code, tpl.name);
+      captureIdeEvent("ide_template_inserted", { language: tpl.language, is_default: Boolean(tpl.isDefault) });
       return;
     }
     const targetFile = file;
@@ -2627,6 +2660,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         const prevCode = targetFile.code;
         snapshotActiveFile("template");
         update({ language: tpl.language, code: tpl.code });
+        captureIdeEvent("ide_template_inserted", { language: tpl.language, is_default: Boolean(tpl.isDefault) });
         enqueueContestEvent("template_insert", { templateName: tpl.name, chars: tpl.code.length, language: tpl.language });
         setPendingConfirm(null);
         setNote({
@@ -2671,6 +2705,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const importLocalFile = async (picked: globalThis.File) => {
     if (ideRestrictions.disableUpload) {
+      captureIdeEvent("ide_restriction_blocked", { kind: "upload" });
       if (activeContest) {
         enqueueContestEvent("upload_attempt", { fileName: picked.name });
         void flushContestEvents();
@@ -2932,12 +2967,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       return;
     }
 
-    const sampleOverride =
-      override && typeof override === "object" && ("input" in override || "expected" in override)
-        ? (override as { input?: string; expected?: string })
+    const runOverride =
+      override && typeof override === "object" && ("input" in override || "expected" in override || "trigger" in override)
+        ? (override as { input?: string; expected?: string; trigger?: "button" | "shortcut" | "sample" })
         : null;
-    const effectiveInput = sampleOverride?.input ?? file.input;
-    const effectiveExpectedRaw = sampleOverride?.expected !== undefined ? sampleOverride.expected : showExpected ? file.expected : "";
+    const runTrigger: "button" | "shortcut" | "sample" =
+      runOverride?.trigger ??
+      (runOverride && ("input" in runOverride || "expected" in runOverride) ? "sample" : "button");
+    const effectiveInput = runOverride?.input ?? file.input;
+    const effectiveExpectedRaw = runOverride?.expected !== undefined ? runOverride.expected : showExpected ? file.expected : "";
     const expected = effectiveExpectedRaw.trim() ? effectiveExpectedRaw : undefined;
     const cacheKey = `${file.language}\0${file.code}\0${effectiveInput}`;
     const cachedRun = lastRunRef.current;
@@ -2960,7 +2998,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
     setShowIo(true);
     snapshotActiveFile("run");
-    captureIdeEvent("ide_run", { language: file.language, has_expected: expected !== undefined });
+    const startedAt = performance.now();
+    const compareMode = classifyCompareMode(compareOpts);
+    const trackRunComplete = (runnerKind: IdeRunnerKind, data: RunResult) => {
+      captureIdeEvent("ide_run", {
+        language: file.language,
+        runner_kind: runnerKind,
+        outcome: classifyIdeRunOutcome(data),
+        duration_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+        has_expected: expected !== undefined,
+        output_matched: classifyIdeOutputMatched(data, expected !== undefined),
+        compare_mode: compareMode,
+        trigger: runTrigger,
+      });
+    };
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
     enqueueContestSnapshot("run", file);
     if (!browserOffline) void flushContestEvents();
@@ -2976,6 +3027,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setOfflineCppCached(true);
         lastRunRef.current = { key: cacheKey, data: local };
         setResult({ language: file.language, data: local });
+        trackRunComplete("cpp_wasm", local);
         if (reason === "offline") {
           setNote({ text: "Compiled & ran offline in your browser (Clang 22)." });
         } else if (reason === "arena-down") {
@@ -2996,13 +3048,16 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
           setResult({ language: file.language, data: local });
+          trackRunComplete("pyodide_local", local);
           return;
         }
         if (typeof navigator !== "undefined" && navigator.onLine === false) {
           setNetOffline(true);
           const msg = "You're offline and Python's offline runtime isn't cached yet — run Python once while online to cache it.";
           setNote({ text: msg });
-          setResult({ language: file.language, data: { ok: false, error: msg } });
+          const errRes: RunResult = { ok: false, error: msg };
+          setResult({ language: file.language, data: errRes });
+          trackRunComplete("pyodide_local", errRes);
           return;
         }
       }
@@ -3013,7 +3068,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           if (await tryLocalCpp("offline")) return;
           const msg = "You're offline and Offline C++ isn't cached yet — click Prefs ▸ Cache offline C++ once while online.";
           setNote({ text: msg });
-          setResult({ language: file.language, data: { ok: false, error: msg } });
+          const errRes: RunResult = { ok: false, error: msg };
+          setResult({ language: file.language, data: errRes });
+          trackRunComplete("cpp_wasm", errRes);
           return;
         }
         if (preferLocalCppRef.current && !icpcTokenRef.current) {
@@ -3046,14 +3103,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
       if (outcome.data.ok) lastRunRef.current = { key: cacheKey, data: outcome.data };
       setResult({ language: file.language, data: outcome.data });
+      trackRunComplete(outcome.usedFallback ? "fallback_runner" : "native_worker", outcome.data);
     } catch {
       markConnectivityLost();
-      setResult({ language: file.language, data: { ok: false, error: "Couldn't reach the runner. Check your connection and try again." } });
+      const errRes: RunResult = { ok: false, error: "Couldn't reach the runner. Check your connection and try again." };
+      setResult({ language: file.language, data: errRes });
+      trackRunComplete("native_worker", errRes);
     } finally {
       runningRef.current = false;
       setRunning(false);
     }
-  }, [running, file, netOffline, showExpected, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress]);
+  }, [running, file, netOffline, showExpected, compareOpts, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress]);
+
+  const runFromShortcut = useCallback(() => {
+    void run({ trigger: "shortcut" });
+  }, [run]);
 
   const runSamples = useCallback(
     async (samples: { input: string; expected: string }[]): Promise<RunResult> => {
@@ -3087,7 +3151,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
       if (!browserOffline && netOffline) setNetOffline(false);
 
-      captureIdeEvent("ide_run", { language: file.language, has_expected: true });
+      const startedAt = performance.now();
+      const compareMode = classifyCompareMode(compareOpts);
+      const trackSamplesComplete = (runnerKind: IdeRunnerKind, data: RunResult) => {
+        captureIdeEvent("ide_run", {
+          language: file.language,
+          runner_kind: runnerKind,
+          outcome: classifyIdeRunOutcome(data),
+          duration_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+          has_expected: true,
+          output_matched: classifyIdeOutputMatched(data, true),
+          compare_mode: compareMode,
+          trigger: "sample",
+        });
+      };
       enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
       enqueueContestSnapshot("run", file);
       if (!browserOffline) void flushContestEvents();
@@ -3114,6 +3191,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         if (local) {
           setOfflineCppCached(true);
           rememberSampleRun(local);
+          trackSamplesComplete("cpp_wasm", local);
           if (reason === "offline") {
             setNote({ text: "Ran samples offline in your browser (Clang 22)." });
           } else if (reason === "arena-down") {
@@ -3137,19 +3215,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               pyodideUnavailable = true;
               break;
             }
-            if (!local.ok) return local;
+            if (!local.ok) {
+              trackSamplesComplete("pyodide_local", local);
+              return local;
+            }
             if (local.runs[0]) pyRuns.push(local.runs[0]);
           }
           if (!pyodideUnavailable && pyRuns.length === bounded.length) {
             const result: RunResult = { ok: true, compile: "", runs: pyRuns };
             rememberSampleRun(result);
+            trackSamplesComplete("pyodide_local", result);
             return result;
           }
           if (typeof navigator !== "undefined" && navigator.onLine === false) {
             setNetOffline(true);
             const msg = "You're offline and Python's offline runtime isn't cached yet — run Python once while online to cache it.";
             setNote({ text: msg });
-            return { ok: false, error: msg };
+            const errRes: RunResult = { ok: false, error: msg };
+            trackSamplesComplete("pyodide_local", errRes);
+            return errRes;
           }
         }
 
@@ -3160,7 +3244,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             if (local) return local;
             const msg = "You're offline and Offline C++ isn't cached yet — click Prefs ▸ Cache offline C++ once while online.";
             setNote({ text: msg });
-            return { ok: false, error: msg };
+            const errRes: RunResult = { ok: false, error: msg };
+            trackSamplesComplete("cpp_wasm", errRes);
+            return errRes;
           }
           if (preferLocalCppRef.current && !icpcTokenRef.current) {
             const local = await tryLocalCppSamples("prefer-local");
@@ -3193,19 +3279,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           }
         }
         rememberSampleRun(outcome.data);
+        trackSamplesComplete(outcome.usedFallback ? "fallback_runner" : "native_worker", outcome.data);
         return outcome.data;
       } catch {
         markConnectivityLost();
-        return {
+        const errRes: RunResult = {
           ok: false,
           error: "Couldn't reach the runner. Check your connection and try again.",
         };
+        trackSamplesComplete("native_worker", errRes);
+        return errRes;
       } finally {
         runningRef.current = false;
         setRunning(false);
       }
     },
-    [file, netOffline, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress],
+    [file, netOffline, compareOpts, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress],
   );
 
   const share = async () => {
@@ -3227,6 +3316,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   const openShareModal = () => {
     if (ideRestrictions.disableShare) {
+      captureIdeEvent("ide_restriction_blocked", { kind: "share" });
       setNote({ text: "Sharing & live rooms are disabled during Contest Mode." });
       return;
     }
@@ -3468,6 +3558,37 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
   }, [inContestMode]);
 
+  const lastContestModeSigRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!inContestMode) {
+      lastContestModeSigRef.current = null;
+      return;
+    }
+    const mode = icpcSession ? "icpc" : activeContest ? "contest_mode" : "global";
+    const disablePaste = Boolean(ideRestrictions.disableExternalPaste);
+    const disableShare = Boolean(ideRestrictions.disableShare);
+    const disableUpload = Boolean(ideRestrictions.disableUpload);
+    const disableTemplates = Boolean(ideRestrictions.disableTemplates);
+    const sig = `${mode}:${Number(disablePaste)}${Number(disableShare)}${Number(disableUpload)}${Number(disableTemplates)}`;
+    if (lastContestModeSigRef.current === sig) return;
+    lastContestModeSigRef.current = sig;
+    captureIdeEvent("ide_contest_mode_active", {
+      mode,
+      disable_paste: disablePaste,
+      disable_share: disableShare,
+      disable_upload: disableUpload,
+      disable_templates: disableTemplates,
+    });
+  }, [
+    inContestMode,
+    icpcSession,
+    activeContest,
+    ideRestrictions.disableExternalPaste,
+    ideRestrictions.disableShare,
+    ideRestrictions.disableUpload,
+    ideRestrictions.disableTemplates,
+  ]);
+
   // Close rubber duck / run reaction immediately if contest mode activates mid-session.
   useEffect(() => {
     if (!inContestMode) return;
@@ -3486,6 +3607,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   }, [showExplorer]);
   useEffect(() => {
     ioDockRef.current = ioDock;
+    registerIdeSuperProperties({ layout_mode: ioDock });
   }, [ioDock]);
   useEffect(() => {
     if (!ready) return;
@@ -4906,7 +5028,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 value={file.code}
                 language={file.language}
                 onChange={(code) => update({ code })}
-                onRun={run}
+                onRun={runFromShortcut}
                 label={`Code: ${file.name}`}
                 diagnostics={diagnostics}
                 jump={jump}
