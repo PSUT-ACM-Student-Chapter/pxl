@@ -18,9 +18,12 @@ import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { normalizeHomeLayout } from "@/lib/home-blocks";
+import { getPopularHighlights } from "@/lib/home-popular";
+import { buildQuickAccessPages } from "@/lib/home-popular-model";
 import { LOOKS } from "@/lib/looks";
+import { sanitizeNavPrefs } from "@/lib/nav-quick-access";
 import { getNotifyConfig, listNotifications, unreadNotificationCount } from "@/lib/notify";
-import { checkFeature, currentPolicy } from "@/lib/policy";
+import { allowedAdminSections, checkFeature, currentPolicy } from "@/lib/policy";
 import { semesterFor } from "@/lib/semesters";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
@@ -29,6 +32,7 @@ import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
 import { latestLiveWrappedYear } from "@/lib/wrapped";
 import { OnboardingCard } from "./_home/OnboardingCard";
+import { QuickAccessStrip } from "./_home/QuickAccessStrip";
 import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
 import { TodoCardBody } from "./_home/TodoCard";
@@ -79,7 +83,7 @@ export default async function Home() {
     latestLiveWrappedYear().catch(() => null),
     serverNow(),
     currentPolicy(),
-    needsOnboarding ? cookies() : null,
+    cookies(),
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
@@ -93,7 +97,7 @@ export default async function Home() {
   const hiddenSet = new Set(effectiveLayout.hidden);
   const canPickOnboardingTrack = Boolean(needsOnboarding && trainingGate?.writable);
 
-  const [today, members, publicHiit, trackList, onboardingData] = await Promise.all([
+  const [today, members, publicHiit, trackList, onboardingData, popularHighlights] = await Promise.all([
     isVerifiedMember
       ? todayFor(user!.id, {
           skipDuels: hiddenSet.has("duels"),
@@ -132,7 +136,30 @@ export default async function Home() {
           getNotifyConfig().catch(() => null),
         ])
       : null,
+    getPopularHighlights(policy).catch(() => []),
   ]);
+
+  const viewerScope = user?.id ?? "anon";
+  const quickAccessHidden = cookieStore.get("pxl_home_quick_hidden")?.value === viewerScope;
+  const quickAccessPages = buildQuickAccessPages({
+    signedIn: Boolean(user),
+    hasHandle: isVerifiedMember,
+    isFeatureVisible: (key) => policy.feature(key).visible,
+    can: (cap) => policy.can(cap as Parameters<typeof policy.can>[0]),
+    hasAdminAccess: allowedAdminSections(policy).length > 0,
+    wrappedYear,
+    tracks: today?.training.tracks.map((tr) => ({ slug: tr.slug, name: tr.name })) ?? [],
+  });
+  const quickAccessNode = (
+    <QuickAccessStrip
+      key={viewerScope}
+      viewerScope={viewerScope}
+      initialPrefs={user?.navPrefs ? sanitizeNavPrefs(user.navPrefs) : null}
+      initialHidden={quickAccessHidden}
+      allowedPages={quickAccessPages}
+      popular={popularHighlights}
+    />
+  );
 
   const onboardingCheck = onboardingData?.[0]?.[0] ?? null;
   const onboardingCheckLive = onboardingCheck && onboardingCheck.expiresAt.getTime() > nowMs ? onboardingCheck : null;
@@ -176,6 +203,7 @@ export default async function Home() {
           globalLayout={globalLayout}
           userLayout={user.homeLayout}
           isAdmin={policy.can("club.home_layout")}
+          quickAccess={quickAccessNode}
           todoBlock={
             todoGate?.visible
               ? {
@@ -313,6 +341,8 @@ export default async function Home() {
               <CatCrewPerch />
             </div>
           </section>
+
+          {quickAccessNode}
 
           {publicRows.map((row) =>
             Array.isArray(row) ? (

@@ -640,6 +640,7 @@ export function ArenaNavShell({
   const [headerHeight, setHeaderHeight] = useState(59);
 
   const prefsRef = useRef<StoredNavPrefs>(seedPrefs);
+  const selfDispatchRef = useRef(false);
   const lastSyncedPrefsRef = useRef<StoredNavPrefs | null>(serverPrefs);
   const hydratedScopeRef = useRef<string | null>(null);
   const hydratedServerKeyRef = useRef<string | null>(serverPrefsKey);
@@ -706,8 +707,11 @@ export function ArenaNavShell({
       prefsRef.current = next;
       try {
         window.localStorage.setItem(NAV_PREFS_STORAGE_KEY, serializeScopedNavPrefs(viewerScope, next));
+        selfDispatchRef.current = true;
+        window.dispatchEvent(new Event("pxl:nav-prefs-updated"));
+        selfDispatchRef.current = false;
       } catch {
-        // Ignore restricted storage errors.
+        selfDispatchRef.current = false;
       }
       if (!isSignedIn) return;
       if (lastSyncedPrefsRef.current && navPrefsEqual(lastSyncedPrefsRef.current, next)) {
@@ -805,9 +809,17 @@ export function ArenaNavShell({
         const parsedServer = serverPrefsKey ? sanitizeNavPrefs(JSON.parse(serverPrefsKey)) : null;
         let effective = localPrefs;
         if (isSignedIn && parsedServer) {
-          effective = parsedServer;
+          // On the control layout arm, Recent visits stay browser-local (0 DB writes) while pins
+          // sync to Postgres; preserve newer browser-local Recents instead of clobbering on reload.
+          effective =
+            !usesNavPrefs && !mismatch && raw && localPrefs.recent.length > 0
+              ? { ...parsedServer, recent: localPrefs.recent }
+              : parsedServer;
           lastSyncedPrefsRef.current = parsedServer;
-          window.localStorage.setItem(NAV_PREFS_STORAGE_KEY, serializeScopedNavPrefs(viewerScope, parsedServer));
+          window.localStorage.setItem(NAV_PREFS_STORAGE_KEY, serializeScopedNavPrefs(viewerScope, effective));
+          selfDispatchRef.current = true;
+          window.dispatchEvent(new Event("pxl:nav-prefs-updated"));
+          selfDispatchRef.current = false;
         } else if (isSignedIn && !parsedServer && !mismatch && raw && usesNavPrefs) {
           // One-time seamless migration of pre-existing browser-local prefs into `users.nav_prefs`.
           effective = localPrefs;
@@ -852,10 +864,32 @@ export function ArenaNavShell({
     return () => window.clearTimeout(timer);
   }, [pathname]);
 
+  useEffect(() => {
+    const onExternalUpdate = () => {
+      if (selfDispatchRef.current) return;
+      try {
+        const raw = window.localStorage.getItem(NAV_PREFS_STORAGE_KEY);
+        if (!raw) return;
+        const { prefs: stored, mismatch } = readScopedNavPrefs(raw, viewerScope);
+        if (mismatch) return;
+        const next: StoredNavPrefs = { ...prefsRef.current, pins: stored.pins };
+        if (navPrefsEqual(prefsRef.current, next)) return;
+        setPinnedHrefs(next.pins);
+        persistPrefs(next, { debounceMs: 500 });
+      } catch {
+        // ignore storage read errors
+      }
+    };
+    window.addEventListener("pxl:nav-prefs-updated", onExternalUpdate);
+    return () => window.removeEventListener("pxl:nav-prefs-updated", onExternalUpdate);
+  }, [viewerScope, persistPrefs]);
+
   // Activity-driven persistence: runs ONLY on genuine route/layout/scope changes (never on same-route RSC refreshes)
   // so collapsing the active section stays collapsed until the user navigates to another route or re-opens it.
+  // On the control layout arm (`!usesNavPrefs`), we still record browser-local Recent visits (0 DB writes)
+  // so Home Quick-Access and Cmd+K Recent stay fresh for every user.
   useEffect(() => {
-    if (!usesNavPrefs || chromeless || isContestLockedForUser) return;
+    if (chromeless || isContestLockedForUser) return;
     const activityKey = `${viewerScope}:${activeLayout}:${pathname}`;
     if (lastActivityKeyRef.current === activityKey) return;
     lastActivityKeyRef.current = activityKey;
@@ -863,6 +897,35 @@ export function ArenaNavShell({
     const isInitialMount = !didMountActivityRef.current;
     didMountActivityRef.current = true;
     const timer = window.setTimeout(() => {
+      if (!usesNavPrefs) {
+        try {
+          const { prefs: stored, mismatch } = readScopedNavPrefs(
+            window.localStorage.getItem(NAV_PREFS_STORAGE_KEY),
+            viewerScope,
+          );
+          const base = mismatch ? EMPTY_NAV_PREFS : stored;
+          const nextRecent = recordNavVisit(base.recent, pathname, allowedMap, 6);
+          const changed =
+            mismatch ||
+            nextRecent.length !== base.recent.length ||
+            nextRecent.some((v, i) => v !== base.recent[i]);
+          if (changed) {
+            const nextLocal: StoredNavPrefs = { ...base, recent: nextRecent };
+            prefsRef.current = nextLocal;
+            window.localStorage.setItem(
+              NAV_PREFS_STORAGE_KEY,
+              serializeScopedNavPrefs(viewerScope, nextLocal),
+            );
+            selfDispatchRef.current = true;
+            window.dispatchEvent(new Event("pxl:nav-prefs-updated"));
+            selfDispatchRef.current = false;
+          }
+        } catch {
+          selfDispatchRef.current = false;
+        }
+        return;
+      }
+
       const current = prefsRef.current;
       const nextRecent = recordNavVisit(current.recent, pathname, allowedMap, 6);
       const recentChanged =

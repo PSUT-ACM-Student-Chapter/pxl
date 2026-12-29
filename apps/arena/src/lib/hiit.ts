@@ -79,6 +79,7 @@ const loadActiveHiitSpotlightBase = cached(
         day: hiitDays.day,
         title: hiitDays.title,
         problemKey: hiitDays.problemKey,
+        groupCode: hiitDays.groupCode,
       })
       .from(hiitDays)
       .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)))
@@ -94,6 +95,22 @@ const loadActiveHiitSpotlightBase = cached(
   ["arena:hiit-spotlight"],
   { revalidate: 120, tags: ["hiit"] },
 );
+
+/** Active HIIT edition's latest unlocked day (reuses 120s cached edition/day query). */
+export async function activeHiitDaySnapshot(now: Date = new Date()) {
+  const base = await loadActiveHiitSpotlightBase();
+  if (!base) return null;
+  const today = dayKey(now);
+  const current = base.days.filter((d) => isHiitDayUnlocked(d.day, today)).at(-1) ?? null;
+  if (!current) return null;
+  return {
+    editionName: base.name,
+    dayId: current.id,
+    dayNumber: current.dayNumber,
+    problemKey: current.problemKey,
+    groupCode: current.groupCode,
+  };
+}
 
 /** Compact active HIIT summary for the Home page spotlight and top navigation dot. */
 export const hiitSpotlight = cache(async (userId?: string | null) => {
