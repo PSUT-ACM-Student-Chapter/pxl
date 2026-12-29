@@ -4,6 +4,8 @@
 // streak, max rating…) with ascending tier targets. Earning tier i stores the
 // badge id `${family}:${i}`. Progress bars, tiers and rarity all follow from that.
 
+import { PXL_RANK_TIERS } from "@pxl/rating";
+
 export type Category = "growth" | "habits" | "topics" | "contests" | "gitgud" | "duels" | "club" | "events" | "secret";
 
 export type Tier = { target: number; label?: string; desc: string };
@@ -59,6 +61,11 @@ export const RANKS = [
   { rating: 3000, name: "Legendary GM" },
 ];
 
+/** PXL Arena Rating tier milestones (Kilo -> Peta), derived directly from @pxl/rating. */
+export const ARENA_RANK_MILESTONES = PXL_RANK_TIERS.filter((t) =>
+  t.id === "kilo" || t.id === "mega" || t.id === "giga" || t.id === "tera" || t.id === "peta",
+);
+
 export const FAMILIES: Family[] = [
   // Growth
   {
@@ -67,6 +74,17 @@ export const FAMILIES: Family[] = [
     icon: "▲",
     category: "growth",
     tiers: RANKS.map((r) => ({ target: r.rating, label: r.name, desc: `Reach ${r.name} (${r.rating})` })),
+  },
+  {
+    id: "arena-rank",
+    name: "ARENA RANK",
+    icon: "❖",
+    category: "growth",
+    tiers: ARENA_RANK_MILESTONES.map((r) => ({
+      target: r.minRating,
+      label: r.name,
+      desc: `Reach ${r.name} (${r.minRating}) PXL Arena Rating`,
+    })),
   },
   { id: "high-score", name: "NEW HIGH SCORE", icon: "★", category: "growth", tiers: t3(1, 5, 15, (n) => `Set a new personal max rating ${n === 1 ? "once" : `${n} times`}`) },
   { id: "stretch", name: "STRETCH", icon: "⇡", category: "growth", tiers: [
@@ -139,6 +157,7 @@ export const FAMILIES: Family[] = [
 
   { id: "minidiv-champ", name: "MINI DIV CHAMPION", icon: "♜", category: "contests", tiers: t3(1, 5, 15, (n) => `Win ${n === 1 ? "a Mini Div" : `${n} Mini Divs`} with 3+ players`) },
   { id: "minidiv-regular", name: "MINI DIV REGULAR", icon: "▦", category: "contests", tiers: t3(3, 10, 30, (n) => `Play ${n} Mini Divs`) },
+  { id: "arena-semester-podium", name: "SEMESTER PODIUM", icon: "🏅", category: "contests", tiers: t3(1, 2, 4, (n) => `Finish Top 3 on a completed semester Arena Rating board ${n === 1 ? "once" : `${n} times`}`) },
   { id: "tournament-player", name: "TOURNAMENT CONTENDER", icon: "⛨", category: "contests", tiers: t3(1, 3, 10, (n) => `Compete in ${n === 1 ? "a tournament" : `${n} tournaments`}`) },
   { id: "tournament-podium", name: "TOURNAMENT FINALIST", icon: "🥈", category: "contests", tiers: t3(1, 3, 5, (n) => `Reach the final / top 2 in ${n === 1 ? "a tournament" : `${n} tournaments`}`) },
   { id: "tournament-champ", name: "TOURNAMENT CHAMPION", icon: "🏆", category: "contests", tiers: t3(1, 3, 5, (n) => `Win ${n === 1 ? "a tournament" : `${n} tournaments`}`) },

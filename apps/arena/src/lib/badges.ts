@@ -1,6 +1,7 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, solves, tournamentMatches, tournamentPlayers, tournaments, userBadges, users, weeklyResults, wrappedSnapshots } from "@/db";
+import { and, desc, eq, gt, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { arenaSemesterRatings, clubBadges, contests, db, duelEvents, duels, minidivPlayers, minidivs, quests, ratingChanges, semesters, solves, tournamentMatches, tournamentPlayers, tournaments, userBadges, users, weeklyResults, wrappedSnapshots } from "@/db";
+import { computeSemesterPodiumCounts } from "./arena-rating-rules";
 import { EVENT_DAY_BADGES, EVENT_PER_YEAR, EVENT_SOLVE_BADGES, EVENTS_FROM, FAMILIES, FAMILY_BY_ID, FOUNDING_CUTOFF, TOPIC_TAGS, tierName } from "./badge-catalog";
 import { holidaysOn } from "./looks";
 import { gitGudBoard, seasonStart } from "./boards";
@@ -9,8 +10,8 @@ import { completeQuestsFromSolves, expireOldQuests } from "./quests";
 import { bestTraining } from "./training";
 import { dayKey, isDoubleWeek, longestStreak, longestWeekendRun, monthStart, PENALTY_SEC, weekStart } from "./scoring";
 import { bustTag, cached } from "./cache";
-import { getKv, setKv } from "./kv";
-import { visibleMember } from "./filters";
+import { getKv, setKv, tryLock, unlock } from "./kv";
+import { notHidden, visibleMember } from "./filters";
 
 // Badge engine: measure each family for a member, store every tier reached.
 // Runs after syncs (changed members; everyone daily), after duels and imports,
@@ -66,8 +67,23 @@ async function sharedContext() {
     : [];
   const problemCount = new Map([...counts].map((r) => [Number(r.contest_id), Number(r.n)]));
 
-  const weekly = await db.select().from(weeklyResults);
-  return { rc, window, byContest, roundSolves, firstSolver, problemCount, weekly, season: await seasonStart() };
+  const [weekly, completedSemesterRatings] = await Promise.all([
+    db.select().from(weeklyResults),
+    db
+      .select({
+        semesterId: arenaSemesterRatings.semesterId,
+        userId: arenaSemesterRatings.userId,
+        rating: arenaSemesterRatings.rating,
+        maxRating: arenaSemesterRatings.maxRating,
+        ratedCount: arenaSemesterRatings.ratedCount,
+      })
+      .from(arenaSemesterRatings)
+      .innerJoin(semesters, eq(semesters.id, arenaSemesterRatings.semesterId))
+      .innerJoin(users, eq(users.id, arenaSemesterRatings.userId))
+      .where(and(eq(semesters.isCurrent, false), gt(arenaSemesterRatings.ratedCount, 0), notHidden)),
+  ]);
+  const semesterPodiums = computeSemesterPodiumCounts(completedSemesterRatings);
+  return { rc, window, byContest, roundSolves, firstSolver, problemCount, weekly, semesterPodiums, season: await seasonStart() };
 }
 
 type Ctx = Awaited<ReturnType<typeof sharedContext>>;
@@ -76,6 +92,95 @@ type Ctx = Awaited<ReturnType<typeof sharedContext>>;
 // instead of reading every member's rating changes and round solves on each view.
 const CTX_FRESH_MS = 5 * 60_000;
 let lastCtx: { at: number; ctx: Promise<Ctx> } | null = null;
+
+export function bustBadgeContext() {
+  lastCtx = null;
+}
+
+/**
+ * Lightweight targeted sync for Arena Rating badge families (`arena-rank` & `arena-semester-podium`)
+ * in 2–3 SQL queries total (zero per-user full-badge N+1 storms on publish, global recompute, or
+ * semester rollover), and supports Arena-rated members without a linked CF handle.
+ */
+export async function syncArenaRatingBadges(
+  userIds: string[],
+  opts?: { includeSemesterPodium?: boolean; lockKey?: string },
+) {
+  const uniqueIds = [...new Set(userIds.filter(Boolean))];
+  if (!uniqueIds.length) return;
+
+  if (opts?.lockKey) {
+    const locked = await tryLock(opts.lockKey, 30_000);
+    if (!locked) return;
+  }
+
+  try {
+    const [userRows, completedSemesterRows] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          arenaRating: users.arenaRating,
+          arenaMaxRating: users.arenaMaxRating,
+          arenaRatedCount: users.arenaRatedCount,
+          badgesCheckedAt: users.badgesCheckedAt,
+        })
+        .from(users)
+        .where(inArray(users.id, uniqueIds)),
+      opts?.includeSemesterPodium
+        ? db
+            .select({
+              semesterId: arenaSemesterRatings.semesterId,
+              userId: arenaSemesterRatings.userId,
+              rating: arenaSemesterRatings.rating,
+              maxRating: arenaSemesterRatings.maxRating,
+              ratedCount: arenaSemesterRatings.ratedCount,
+            })
+            .from(arenaSemesterRatings)
+            .innerJoin(semesters, eq(semesters.id, arenaSemesterRatings.semesterId))
+            .innerJoin(users, eq(users.id, arenaSemesterRatings.userId))
+            .where(and(eq(semesters.isCurrent, false), gt(arenaSemesterRatings.ratedCount, 0), notHidden))
+        : Promise.resolve([]),
+    ]);
+
+    const podiumCounts = opts?.includeSemesterPodium
+      ? computeSemesterPodiumCounts(completedSemesterRows)
+      : new Map<string, number>();
+
+    const arenaRankFamily = FAMILY_BY_ID.get("arena-rank");
+    const semesterPodiumFamily = FAMILY_BY_ID.get("arena-semester-podium");
+    const toInsert: Array<{ userId: string; badgeId: string; announced: boolean; detail: null }> = [];
+
+    for (const u of userRows) {
+      const announce = Boolean(u.badgesCheckedAt);
+      if (arenaRankFamily && (u.arenaRatedCount ?? 0) > 0) {
+        const peak = Math.max(u.arenaMaxRating ?? 0, u.arenaRating ?? 0);
+        arenaRankFamily.tiers.forEach((tier, i) => {
+          if (peak >= tier.target) {
+            toInsert.push({ userId: u.id, badgeId: `arena-rank:${i}`, announced: announce, detail: null });
+          }
+        });
+      }
+      if (semesterPodiumFamily && opts?.includeSemesterPodium) {
+        const podiums = podiumCounts.get(u.id) ?? 0;
+        semesterPodiumFamily.tiers.forEach((tier, i) => {
+          if (podiums >= tier.target) {
+            toInsert.push({ userId: u.id, badgeId: `arena-semester-podium:${i}`, announced: announce, detail: null });
+          }
+        });
+      }
+    }
+
+    if (toInsert.length > 0) {
+      await db.insert(userBadges).values(toInsert).onConflictDoNothing();
+      bustTag("badges");
+    }
+    bustBadgeContext();
+  } finally {
+    if (opts?.lockKey) {
+      await unlock(opts.lockKey);
+    }
+  }
+}
 
 function recentContext() {
   if (!lastCtx || Date.now() - lastCtx.at > CTX_FRESH_MS) {
@@ -107,6 +212,8 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
 
   // Growth
   v["level-up"] = Math.max(u.cfMaxRating ?? 0, ...rc.map((r) => r.newRating));
+  v["arena-rank"] = (u.arenaRatedCount ?? 0) > 0 ? Math.max(u.arenaMaxRating ?? 0, u.arenaRating ?? 0) : 0;
+  v["arena-semester-podium"] = ctx.semesterPodiums.get(userId) ?? 0;
   let best = 0;
   let highs = 0;
   rc.forEach((r, i) => {

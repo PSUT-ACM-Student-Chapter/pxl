@@ -36,7 +36,8 @@ export function TournamentManageConfig({ view }: { view: TournamentView }) {
   const [hardLabel, setHardLabel] = useState(cfg.hardLabel);
 
   const seatedCount = view.players.filter((p) => Boolean(p.seatLabel)).length;
-  const settingsKey = `${t.seedingMode}:${cfg.problemRule}:${cfg.teamTierDerivation}:${cfg.publicVisible}`;
+  const seedBy = t.seedBy === "arena" ? "arena" : "cf";
+  const settingsKey = `${t.seedingMode}:${seedBy}:${cfg.problemRule}:${cfg.teamTierDerivation}:${cfg.publicVisible}`;
 
   return (
     <div className="space-y-6">
@@ -45,6 +46,7 @@ export function TournamentManageConfig({ view }: { view: TournamentView }) {
         <form key={settingsKey} action={updateTournamentSettingsAction} className="space-y-4">
           <input type="hidden" name="tournamentId" value={t.id} />
           {isLocked && <input type="hidden" name="seedingMode" value={t.seedingMode} />}
+          {isLocked && <input type="hidden" name="seedBy" value={seedBy} />}
 
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -112,18 +114,36 @@ export function TournamentManageConfig({ view }: { view: TournamentView }) {
             </div>
           </div>
 
-          <div className={`grid gap-3 ${t.participantMode === "team" ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+          <div className="grid gap-3 sm:grid-cols-2">
             <label className="block space-y-1 text-xs font-medium text-ink/85">
               <span>Bracket draw mode</span>
               <select
                 name="seedingMode"
                 defaultValue={t.seedingMode}
                 disabled={isLocked}
-                className={`${fieldCls} disabled:opacity-60`}
+                className={`${fieldCls} disabled:cursor-not-allowed disabled:opacity-60`}
               >
                 <option value="seeded">Seeded (by rating)</option>
                 <option value="random">Pure Random</option>
                 <option value="pot_balanced">Pot-Balanced Random (by tier)</option>
+              </select>
+              {isLocked && (
+                <span className="block text-[11px] font-normal text-ink/65">
+                  Locked once the bracket starts.
+                </span>
+              )}
+            </label>
+
+            <label className="block space-y-1 text-xs font-medium text-ink/85">
+              <span>Rating source (seeding &amp; tiers)</span>
+              <select
+                name="seedBy"
+                defaultValue={seedBy}
+                disabled={isLocked}
+                className={`${fieldCls} disabled:cursor-not-allowed disabled:opacity-60`}
+              >
+                <option value="cf">Codeforces Rating</option>
+                <option value="arena">PXL Arena Rating (CF fallback)</option>
               </select>
               {isLocked && (
                 <span className="block text-[11px] font-normal text-ink/65">

@@ -125,5 +125,46 @@ export async function startSemester(input: { name: string; startsAt: Date; copyT
   });
   bustTag("semesters");
   bustTag("boards");
+  const refreshClosedSemesterBadges = async () => {
+    try {
+      const [
+        { bustBadgeContext, syncArenaRatingBadges },
+        { computeSemesterPodiumCounts },
+        { arenaSemesterRatings },
+        { notHidden },
+        { gt },
+      ] = await Promise.all([
+        import("./badges"),
+        import("./arena-rating-rules"),
+        import("@/db"),
+        import("./filters"),
+        import("drizzle-orm"),
+      ]);
+      bustBadgeContext();
+      const rows = await db
+        .select({
+          semesterId: arenaSemesterRatings.semesterId,
+          userId: arenaSemesterRatings.userId,
+          rating: arenaSemesterRatings.rating,
+          maxRating: arenaSemesterRatings.maxRating,
+          ratedCount: arenaSemesterRatings.ratedCount,
+        })
+        .from(arenaSemesterRatings)
+        .innerJoin(users, eq(users.id, arenaSemesterRatings.userId))
+        .where(and(eq(arenaSemesterRatings.semesterId, old.id), gt(arenaSemesterRatings.ratedCount, 0), notHidden));
+      const podiumIds = [...computeSemesterPodiumCounts(rows).keys()];
+      if (podiumIds.length > 0) {
+        await syncArenaRatingBadges(podiumIds, { includeSemesterPodium: true });
+      }
+    } catch (err) {
+      console.error("[semesters] semester podium badge refresh failed", err);
+    }
+  };
+  try {
+    const { after } = await import("next/server");
+    after(refreshClosedSemesterBadges);
+  } catch {
+    await refreshClosedSemesterBadges();
+  }
   return { ok: true as const, semester: created, previous: old };
 }

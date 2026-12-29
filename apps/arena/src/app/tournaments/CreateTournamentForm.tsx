@@ -226,7 +226,7 @@ export function CreateTournamentForm({
           </div>
 
           <label className="block space-y-1.5">
-            <span className="label text-ink/80">Min Rating (Optional)</span>
+            <span className="label text-ink/80">Min CF Rating (Optional)</span>
             <input
               name="minRating"
               type="number"
@@ -251,20 +251,33 @@ export function CreateTournamentForm({
           </label>
         </div>
 
-        {format === "swiss" && (
-          <label className="block max-w-xs space-y-1.5">
-            <span className="label text-ink/80">Number of Swiss Rounds</span>
-            <input
-              name="swissRounds"
-              type="number"
-              min={2}
-              max={7}
-              value={swissRounds}
-              onChange={(e) => setSwissRounds(Number(e.target.value))}
-              className="w-full border-2 border-control bg-surface px-3 py-2 text-sm"
-            />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block space-y-1.5">
+            <span className="label text-ink/80">Rating source (seeding &amp; tiers)</span>
+            <select
+              name="seedBy"
+              defaultValue="cf"
+              className="min-h-10 w-full border-2 border-control bg-surface px-3 py-2 text-sm text-ink focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+            >
+              <option value="cf">Codeforces Rating</option>
+              <option value="arena">PXL Arena Rating (CF fallback)</option>
+            </select>
           </label>
-        )}
+          {format === "swiss" && (
+            <label className="block space-y-1.5">
+              <span className="label text-ink/80">Number of Swiss Rounds</span>
+              <input
+                name="swissRounds"
+                type="number"
+                min={2}
+                max={7}
+                value={swissRounds}
+                onChange={(e) => setSwissRounds(Number(e.target.value))}
+                className="w-full border-2 border-control bg-surface px-3 py-2 text-sm"
+              />
+            </label>
+          )}
+        </div>
       </div>
 
       {/* Step 3: Schedule */}

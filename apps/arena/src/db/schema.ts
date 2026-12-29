@@ -1723,6 +1723,7 @@ export const tournaments = pgTable(
     problemSource: text("problem_source", { enum: ["polygon", "codeforces", "links", "mixed"] }).notNull().default("codeforces"),
     participantMode: text("participant_mode", { enum: ["solo", "team"] }).notNull().default("solo"),
     seedingMode: text("seeding_mode", { enum: ["seeded", "random", "pot_balanced"] }).notNull().default("seeded"),
+    seedBy: text("seed_by", { enum: ["cf", "arena"] }).notNull().default("cf"),
     drawSeed: text("draw_seed"),
     tierConfig: jsonb("tier_config")
       .$type<{

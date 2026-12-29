@@ -104,6 +104,7 @@ export async function publishSourceRatingAction(
   sourceType: "icpc" | "tournament",
   sourceId: string,
   revalidateHref?: string,
+  announceDiscord = true,
 ): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
   if (!isValidSourceType(sourceType) || !isValidUuid(sourceId)) {
     return { ok: false, error: "Invalid rating source reference." };
@@ -111,12 +112,19 @@ export async function publishSourceRatingAction(
   const { user: actor } = await requireCapability("ratings.manage");
   const write = await guardFeatureWrite("arena_ratings");
   if (!write.ok) return { ok: false, error: write.error };
-  const res = await publishSourceRatingEvent(actor, sourceType, sourceId);
+  const safePublicPath =
+    typeof revalidateHref === "string" && SAFE_REVALIDATE_HREF_RE.test(revalidateHref)
+      ? revalidateHref.replace(/\/admin$/i, "")
+      : undefined;
+  const res = await publishSourceRatingEvent(actor, sourceType, sourceId, {
+    announceDiscord,
+    path: safePublicPath,
+  });
   if (!res.ok) return res;
   revalidateRatingPaths(revalidateHref);
   return {
     ok: true,
-    message: `Published Arena Ratings for ${res.ratedCount} participant${res.ratedCount === 1 ? "" : "s"} (replayed ${res.totalEvents} total event${res.totalEvents === 1 ? "" : "s"}).`,
+    message: `Published Arena Ratings for ${res.ratedCount} participant${res.ratedCount === 1 ? "" : "s"} (replayed ${res.totalEvents} total event${res.totalEvents === 1 ? "" : "s"})${res.announced ? " and posted highlights to Discord." : "."}`,
   };
 }
 

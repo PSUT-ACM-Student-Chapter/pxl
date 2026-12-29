@@ -522,7 +522,14 @@ export function UnifiedContestCreator({
                   </select>
                 </label>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className={labelCls}>
+                  <span>Rating source (seeding &amp; tiers)</span>
+                  <select name="seedBy" defaultValue="cf" className={inputCls}>
+                    <option value="cf">Codeforces Rating</option>
+                    <option value="arena">PXL Arena Rating (CF fallback)</option>
+                  </select>
+                </label>
                 <label className={labelCls}>
                   <span>Max entries</span>
                   <select name="maxPlayers" defaultValue="16" className={inputCls}>

@@ -151,6 +151,22 @@ export type DiscordYearSummary = {
   botInsights?: PersonalBotAndPetsInsights | null;
 };
 
+export type ArenaRatingYearSummary = {
+  eventsPlayed: number;
+  startRating: number | null;
+  endRating: number;
+  peakRating: number;
+  netGain: number;
+  peakTier: string;
+  bestMascotClass: {
+    id: string;
+    name: string;
+    bestPerformance: number;
+    bestRank: number;
+    events: number;
+  } | null;
+};
+
 export type ArenaYearSummary = {
   // Activity flag so UI knows whether to spotlight Arena Chronicles prominently
   isArenaActive: boolean;
@@ -196,6 +212,8 @@ export type ArenaYearSummary = {
   shopItemsBought: number;
   shopGpSpent: number;
   soloRate: number | null; // % of marked solves that were solo
+  /** PXL Arena Rating yearly arc (optional for older cached snapshots). */
+  arenaRating?: ArenaRatingYearSummary | null;
 };
 
 export type WrappedArchetype = {

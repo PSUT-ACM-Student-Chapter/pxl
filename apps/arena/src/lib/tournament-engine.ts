@@ -83,24 +83,84 @@ export function parseTournamentProblemInput(raw: string): ParsedTournamentProble
   return null;
 }
 
+export type TournamentSeedBy = "cf" | "arena";
+
+export function normalizeSeedBy(raw: unknown): TournamentSeedBy {
+  return raw === "arena" ? "arena" : "cf";
+}
+
 export type SeedCandidate = {
   userId: string;
+  /** Codeforces rating (also used as fallback when `seedBy === "arena"` and player is Arena-unrated). */
   rating: number | null;
+  /** PXL Arena rating (used when `seedBy === "arena"`). */
+  arenaRating?: number | null;
   registeredAt: Date;
 };
 
 export type SeededPlayer = SeedCandidate & { seed: number; effectiveRating: number };
 
-/** Auto-seed players by Codeforces rating descending (unrated at bottom), ties by earlier registration. */
-export function seedPlayers(players: SeedCandidate[]): SeededPlayer[] {
+/** Resolve effective seeding rating for a candidate given `seedBy` ("cf" or "arena" with CF fallback). */
+export function resolveEffectiveSeedRating(
+  candidate: { rating: number | null; arenaRating?: number | null },
+  seedBy: TournamentSeedBy = "cf",
+): number {
+  if (seedBy === "arena" && candidate.arenaRating != null && candidate.arenaRating > 0) {
+    return candidate.arenaRating;
+  }
+  return candidate.rating != null && candidate.rating > 0 ? candidate.rating : 0;
+}
+
+/**
+ * Derive a team entry's `{ rating, arenaRating }` from its roster without granting an
+ * unearned Arena-rated tie-break when the team's highest rating came from a CF fallback.
+ */
+export function resolveTeamSeedRatings(
+  members: ReadonlyArray<{ rating: number | null; arenaRating?: number | null }>,
+): { rating: number | null; arenaRating: number | null } {
+  if (!members.length) return { rating: null, arenaRating: null };
+  let maxCf = 0;
+  let maxEffectiveArena = 0;
+  let maxFromArena = false;
+  for (const m of members) {
+    const cf = m.rating != null && m.rating > 0 ? m.rating : 0;
+    if (cf > maxCf) maxCf = cf;
+    const hasArena = m.arenaRating != null && m.arenaRating > 0;
+    const eff = hasArena ? m.arenaRating! : cf;
+    if (eff > maxEffectiveArena || (eff === maxEffectiveArena && hasArena)) {
+      maxEffectiveArena = eff;
+      maxFromArena = hasArena;
+    }
+  }
+  return {
+    rating: maxCf > 0 ? maxCf : null,
+    arenaRating: maxFromArena && maxEffectiveArena > 0 ? maxEffectiveArena : null,
+  };
+}
+
+/**
+ * Auto-seed players by rating descending (unrated at bottom), with deterministic tie-breaking:
+ * 1. Effective rating descending (`arenaRating` with CF fallback when `seedBy === "arena"`, else CF rating)
+ * 2. When `seedBy === "arena"`, Arena-rated players edge out CF-fallback players on an exact rating tie
+ * 3. Earlier registration timestamp ascending
+ * 4. Canonical `userId` ASCII ascending
+ */
+export function seedPlayers(players: SeedCandidate[], seedBy: TournamentSeedBy = "cf"): SeededPlayer[] {
   return [...players]
     .sort((a, b) => {
-      const ra = a.rating ?? 0;
-      const rb = b.rating ?? 0;
+      const ra = resolveEffectiveSeedRating(a, seedBy);
+      const rb = resolveEffectiveSeedRating(b, seedBy);
       if (rb !== ra) return rb - ra;
-      return a.registeredAt.getTime() - b.registeredAt.getTime();
+      if (seedBy === "arena") {
+        const hasA = a.arenaRating != null && a.arenaRating > 0 ? 1 : 0;
+        const hasB = b.arenaRating != null && b.arenaRating > 0 ? 1 : 0;
+        if (hasB !== hasA) return hasB - hasA;
+      }
+      const timeDiff = a.registeredAt.getTime() - b.registeredAt.getTime();
+      if (timeDiff !== 0) return timeDiff;
+      return a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0;
     })
-    .map((p, i) => ({ ...p, seed: i + 1, effectiveRating: p.rating ?? 0 }));
+    .map((p, i) => ({ ...p, seed: i + 1, effectiveRating: resolveEffectiveSeedRating(p, seedBy) }));
 }
 
 /** Next power of 2 >= n (clamped to at least 2, up to 32). */
@@ -627,9 +687,10 @@ export function seedParticipants(
   players: readonly SmartSeedCandidate[],
   mode: TournamentSeedingMode,
   drawSeed: string,
+  seedBy: TournamentSeedBy = "cf",
 ): SeededPlayer[] {
   if (mode === "seeded") {
-    return seedPlayers([...players]);
+    return seedPlayers([...players], seedBy);
   }
   const canonical = [...players].sort((a, b) => compareAscii(a.userId, b.userId));
   const rng = seededRng(drawSeed || "pxl-default-seed");
@@ -638,7 +699,7 @@ export function seedParticipants(
     return deterministicShuffle(canonical, rng).map((p, i) => ({
       ...p,
       seed: i + 1,
-      effectiveRating: p.rating ?? 0,
+      effectiveRating: resolveEffectiveSeedRating(p, seedBy),
     }));
   }
 
@@ -659,7 +720,7 @@ export function seedParticipants(
   return [...hardPot, ...mediumPot, ...easyPot].map((p, i) => ({
     ...p,
     seed: i + 1,
-    effectiveRating: p.rating ?? 0,
+    effectiveRating: resolveEffectiveSeedRating(p, seedBy),
   }));
 }
 

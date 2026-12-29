@@ -196,11 +196,12 @@ export function ArenaRatingPublishPanel({
   rankLadder: RankLadderPresetId;
   provisionalCount: number;
   onPreview: () => Promise<{ ok: true; preview: PublishPreviewPayload } | { ok: false; error: string }>;
-  onPublish: () => Promise<{ ok: true; message: string } | { ok: false; error: string }>;
+  onPublish: (announceDiscord?: boolean) => Promise<{ ok: true; message: string } | { ok: false; error: string }>;
   onVoid: () => Promise<{ ok: true; message: string } | { ok: false; error: string }>;
 }) {
   const [pending, startTransition] = useTransition();
   const [pendingAction, setPendingAction] = useState<"preview" | "publish" | "void" | null>(null);
+  const [announceDiscord, setAnnounceDiscord] = useState(true);
   const [confirmVoid, setConfirmVoid] = useState(false);
   const [preview, setPreview] = useState<PublishPreviewPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -234,7 +235,7 @@ export function ArenaRatingPublishPanel({
     setPendingAction("publish");
     startTransition(async () => {
       try {
-        const res = await onPublish();
+        const res = await onPublish(!isPublished && announceDiscord);
         if (!res.ok) setError(res.error);
         else {
           setFlash(res.message);
@@ -314,6 +315,23 @@ export function ArenaRatingPublishPanel({
           ) : null}
         </div>
       </div>
+
+      {canPublish && !isPublished ? (
+        <label
+          className={`inline-flex min-h-8 items-center gap-2 text-xs text-ink/80 pointer-coarse:min-h-11 ${
+            isBusy ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={announceDiscord}
+            onChange={(e) => setAnnounceDiscord(e.target.checked)}
+            disabled={isBusy}
+            className="h-4 w-4 shrink-0 accent-acm focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+          />
+          <span>Post podium, top gainers &amp; tier promotions to Discord (sent once)</span>
+        </label>
+      ) : null}
 
       {!canPublish ? (
         <Inset tone="neutral">

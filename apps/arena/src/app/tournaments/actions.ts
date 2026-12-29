@@ -35,6 +35,7 @@ import {
 } from "@/lib/tournaments";
 import {
   normalizeParticipantMode,
+  normalizeSeedBy,
   normalizeSeedingMode,
   normalizeSkillTier,
   type TournamentDifficulty,
@@ -117,6 +118,7 @@ export async function createTournamentAction(form: FormData) {
   const problemSource = normalizeProblemSource(form.get("problemSource"), "codeforces");
   const participantMode = normalizeParticipantMode(form.get("participantMode"));
   const seedingMode = normalizeSeedingMode(form.get("seedingMode"));
+  const seedBy = normalizeSeedBy(form.get("seedBy"));
   const res = await createTournament(user.id, {
     title: String(form.get("title") ?? ""),
     description: String(form.get("description") ?? ""),
@@ -145,6 +147,7 @@ export async function createTournamentAction(form: FormData) {
     problemSource,
     participantMode,
     seedingMode,
+    seedBy,
   });
   if (!res.ok) redirect(flashUrl("/tournaments?tab=create", res.error, true));
   const title = String(form.get("title") ?? "").trim();
@@ -393,11 +396,14 @@ export async function updateTournamentSettingsAction(form: FormData) {
   const back = `/tournaments/${id}?tab=manage`;
   const rawSeeding = form.get("seedingMode");
   const seedingMode = rawSeeding != null ? normalizeSeedingMode(rawSeeding) : undefined;
+  const rawSeedBy = form.get("seedBy");
+  const seedBy = rawSeedBy != null ? normalizeSeedBy(rawSeedBy) : undefined;
   const problemRule = form.get("problemRule") === "round_escalating" ? "round_escalating" : "tier_matrix";
   const teamTierDerivation = form.get("teamTierDerivation") === "avg" ? "avg" : "max";
   const publicVisible = form.get("publicVisible") === "on";
   const res = await updateTournamentSettings(id, {
     seedingMode,
+    seedBy,
     tierConfig: {
       easyLabel: String(form.get("easyLabel") ?? "").trim(),
       mediumLabel: String(form.get("mediumLabel") ?? "").trim(),
@@ -410,7 +416,7 @@ export async function updateTournamentSettingsAction(form: FormData) {
   revalidatePath(`/tournaments/${id}`);
   revalidatePath("/tournaments");
   if (!res.ok) redirect(flashUrl(back, res.error, true));
-  if (isStaff) await logAdmin(manager, "tournament.settings", id, `${res.seedingMode}/${problemRule}`);
+  if (isStaff) await logAdmin(manager, "tournament.settings", id, `${res.seedingMode}/${res.seedBy}/${problemRule}`);
   redirect(flashUrl(back, "Saved tier labels, matching rules, and draw settings."));
 }
 

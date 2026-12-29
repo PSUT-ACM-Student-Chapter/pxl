@@ -102,7 +102,13 @@ export default async function TournamentDetailPage({
           : "Open to all ratings";
 
   const drawModeLabel =
-    t.seedingMode === "random" ? "Pure Random" : t.seedingMode === "pot_balanced" ? "Pot-Balanced" : "Seeded";
+    t.seedingMode === "random"
+      ? "Pure Random draw"
+      : t.seedingMode === "pot_balanced"
+        ? "Pot-Balanced draw"
+        : t.seedBy === "arena"
+          ? "Seeded draw (PXL Arena Rating)"
+          : "Seeded draw (CF Rating)";
 
   return (
     <div className="space-y-6">
@@ -262,7 +268,7 @@ export default async function TournamentDetailPage({
           <div data-focus-hide="true" className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line/50 bg-panel px-4 py-2.5 text-xs text-ink/80">
               <div className="flex flex-wrap gap-4">
-                <span>{drawModeLabel} draw · {gateLabel}</span>
+                <span>{drawModeLabel} · {gateLabel}</span>
                 {(tierCfg.publicVisible || isManager) && (
                   <span>
                     Tiers: 🟢 {tierCfg.easyLabel} &lt; {t.easyMaxRating} · 🟡 {tierCfg.mediumLabel} &lt; {t.mediumMaxRating} · 🔴 {tierCfg.hardLabel} ≥ {t.mediumMaxRating}
