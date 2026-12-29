@@ -115,4 +115,41 @@ describe("icpc-print-packet", () => {
     const bookletDoc = await PDFDocument.load(bookletBytes);
     assert.equal(bookletDoc.getPageCount(), 3);
   });
+
+  it("omits the contestant login QR on Page 2 when omitLoginQr is enabled for camera-less lab PCs", async () => {
+    const team = {
+      id: "t1",
+      name: "Lab PC Team",
+      affiliation: "PSUT",
+      category: "official",
+      lab: "Lab 301",
+      seat: "PC-12",
+      loginUsername: "team01",
+      passcode: "SECRET-42",
+      members: [{ displayName: "Student A", email: null }],
+    };
+    const common = {
+      contest: { slug: "test-contest", title: "Test Contest", startsAtLabel: "10 Dec, 10:00" },
+      baseUrl: "https://arena.psutacm.com",
+      loginUrl: "https://arena.psutacm.com/c/TEST",
+      teams: [team],
+      problems: [],
+      hideLabSeat: false,
+      problemsetOnly: false,
+      includeProblemPages: false,
+      includeFullStatements: false,
+      duplexBlankBack: false,
+      watermark: false,
+    };
+
+    const withQrBytes = await buildPrintPacketPdf({ ...common, omitLoginQr: false });
+    const withoutQrBytes = await buildPrintPacketPdf({ ...common, omitLoginQr: true });
+
+    const withQrDoc = await PDFDocument.load(withQrBytes);
+    const withoutQrDoc = await PDFDocument.load(withoutQrBytes);
+    assert.equal(withQrDoc.getPageCount(), 2);
+    assert.equal(withoutQrDoc.getPageCount(), 2);
+    // Omitting the Page 2 login QR drops hundreds of QR vector drawing ops, shrinking the PDF noticeably.
+    assert.ok(withoutQrBytes.byteLength < withQrBytes.byteLength);
+  });
 });

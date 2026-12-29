@@ -62,6 +62,7 @@ export async function GET(
   const includeFullStatements = parseBoolParam(url.searchParams.get("includeFullStatements"), true);
   const duplexBlankBack = parseBoolParam(url.searchParams.get("duplexBlankBack"), true);
   const watermark = parseBoolParam(url.searchParams.get("watermark"), true);
+  const omitLoginQr = parseBoolParam(url.searchParams.get("omitLoginQr"), false);
   const download = parseBoolParam(url.searchParams.get("download"), false);
 
   const activeNow = globalForPdfGate.__pxlActivePrintPdfBuilds ?? 0;
@@ -141,6 +142,7 @@ export async function GET(
       includeFullStatements,
       duplexBlankBack,
       watermark,
+      omitLoginQr,
     });
 
     const safeSlug = contest.slug.replace(/[^a-zA-Z0-9_-]/g, "") || "contest";

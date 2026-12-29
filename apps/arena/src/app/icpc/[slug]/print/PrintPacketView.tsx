@@ -250,6 +250,7 @@ export function PrintPacketView({
   const [problemsetOnly, setProblemsetOnly] = useState(false);
   const [duplexBlankBack, setDuplexBlankBack] = useState(true);
   const [watermark, setWatermark] = useState(true);
+  const [omitLoginQr, setOmitLoginQr] = useState(false);
 
   const polygonPdfModeActive =
     usePolygonPdfs && problemsWithPdfCount > 0 && (problemsetOnly || includeFullStatements);
@@ -330,6 +331,7 @@ export function PrintPacketView({
     params.set("includeFullStatements", includeFullStatements ? "1" : "0");
     params.set("duplexBlankBack", duplexBlankBack ? "1" : "0");
     params.set("watermark", watermark ? "1" : "0");
+    params.set("omitLoginQr", omitLoginQr ? "1" : "0");
     if (download) params.set("download", "1");
     return `/api/icpc/${encodedSlug}/print-pdf?${params.toString()}`;
   };
@@ -463,6 +465,14 @@ export function PrintPacketView({
                   onChange={(e) => setWatermark(e.target.checked)}
                 />
                 <span>Watermark inside pages ({hideLabSeat ? "Team" : "Team · Lab · Seat"})</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={omitLoginQr}
+                  onChange={(e) => setOmitLoginQr(e.target.checked)}
+                />
+                <span>Hide contestant login QR (for camera-less lab PCs)</span>
               </label>
             </>
           )}
@@ -711,19 +721,21 @@ export function PrintPacketView({
 
                   <div className="flex flex-wrap items-center justify-between gap-4 border border-neutral-400 bg-neutral-50 p-3 text-sm">
                     <p className="min-w-0 flex-1">
-                      <strong>How to sign in:</strong> Open <span className="font-mono font-semibold">{loginUrl}</span> on your lab PC (or scan the QR) and enter your Username &amp; Passcode above — or sign in with any teammate&apos;s Arena account.
+                      <strong>How to sign in:</strong> Open <span className="font-mono font-semibold">{loginUrl}</span> on your lab PC{omitLoginQr ? "" : " (or scan the QR)"} and enter your Username &amp; Passcode above — or sign in with any teammate&apos;s Arena account.
                     </p>
-                    <div className="flex shrink-0 items-center gap-2 border border-black bg-white p-1.5">
-                      <QrCode
-                        value={loginUrl}
-                        size={88}
-                        ecc="M"
-                        label={`Contest Lab Login QR: ${loginUrl}`}
-                      />
-                      <span className="max-w-[78px] font-mono text-[10px] font-bold uppercase leading-tight">
-                        SCAN FOR LAB LOGIN
-                      </span>
-                    </div>
+                    {!omitLoginQr && (
+                      <div className="flex shrink-0 items-center gap-2 border border-black bg-white p-1.5">
+                        <QrCode
+                          value={loginUrl}
+                          size={88}
+                          ecc="M"
+                          label={`Contest Lab Login QR: ${loginUrl}`}
+                        />
+                        <span className="max-w-[78px] font-mono text-[10px] font-bold uppercase leading-tight">
+                          SCAN FOR LAB LOGIN
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {includeProblemPages && problems.length > 0 && (

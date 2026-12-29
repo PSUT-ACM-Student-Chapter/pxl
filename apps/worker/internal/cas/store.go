@@ -20,9 +20,13 @@ import (
 )
 
 const (
-	MaxBatchBytes   = 64 * 1024 * 1024 // 64 MiB uncompressed safety ceiling per batch
-	MaxObjectBytes  = 32 * 1024 * 1024 // 32 MiB max single testcase/blob
-	DefaultMaxBytes = 4 * 1024 * 1024 * 1024
+	MaxBatchBytes            = 64 * 1024 * 1024 // 64 MiB uncompressed safety ceiling per batch
+	MaxObjectBytes           = 32 * 1024 * 1024 // 32 MiB max single testcase/blob
+	DefaultMaxBytes          = 4 * 1024 * 1024 * 1024
+	CompileCachePinnedMarker = ".pxl-pinned"
+	StudentCompileTTL        = 5 * time.Minute
+	OverBudgetCompileMinAge  = 3 * time.Minute // above 180s max job runtime cap
+	PinnedCompileTTL         = 24 * time.Hour  // keeps active contest checkers warm; reclaims old contests
 )
 
 // Digest is a compact 32-byte SHA-256 key (half the memory of a 64-char hex string, zero GC pointers).
@@ -84,8 +88,9 @@ type Store struct {
 	diskMu     sync.Mutex // serializes object rename (Put) vs unlink (PruneLRU) without blocking warm reads
 	idxMu      sync.RWMutex
 	index      map[Digest]*casEntry
-	lruHead    *casEntry // most recently used
-	lruTail    *casEntry // least recently used
+	pinned     map[Digest]struct{} // active-contest manifests/blobs protected from LRU eviction
+	lruHead    *casEntry           // most recently used
+	lruTail    *casEntry           // least recently used
 	totalBytes int64
 
 	mu           sync.RWMutex
@@ -112,6 +117,7 @@ func Open(rootDir string, maxBytes int64) (*Store, error) {
 		compileCacheDir: filepath.Join(abs, "compile-cache"),
 		maxBytes:        maxBytes,
 		index:           make(map[Digest]*casEntry, 256),
+		pinned:          make(map[Digest]struct{}),
 	}
 	for _, d := range []string{s.rootDir, s.objectsRoot, s.tmpDir, s.compileCacheDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -659,6 +665,35 @@ func (s *Store) TmpDir() string {
 	return s.tmpDir
 }
 
+// PinCompileCacheDir marks a compile-cache directory (such as a compiled custom checker)
+// as pinned so PruneLRU keeps it warm for the entire contest while aggressively pruning
+// unpinned student submission binaries.
+func PinCompileCacheDir(dir string) error {
+	return os.WriteFile(filepath.Join(dir, CompileCachePinnedMarker), []byte("pinned\n"), 0o600)
+}
+
+// SetPinnedHashes replaces the set of active-contest CAS hashes protected from LRU eviction.
+// Callers pass the union of active contest manifests and testcase blobs from prewarm targets.
+func (s *Store) SetPinnedHashes(hashes []string) {
+	next := make(map[Digest]struct{}, len(hashes))
+	for _, h := range hashes {
+		if d, ok := ParseDigest(h); ok {
+			next[d] = struct{}{}
+		}
+	}
+	s.idxMu.Lock()
+	s.pinned = next
+	s.idxMu.Unlock()
+}
+
+// PinnedCount returns the number of currently pinned active-contest CAS digests.
+func (s *Store) PinnedCount() int {
+	s.idxMu.RLock()
+	n := len(s.pinned)
+	s.idxMu.RUnlock()
+	return n
+}
+
 // MarkWarmManifest records a problem manifest hash as warm in local CAS for affinity hints.
 func (s *Store) MarkWarmManifest(manifestHash string) {
 	if !ValidHash(manifestHash) {
@@ -686,22 +721,32 @@ func (s *Store) WarmManifests() []string {
 }
 
 type cachedFile struct {
-	path  string
-	size  int64
-	mtime time.Time
+	path   string
+	size   int64
+	mtime  time.Time
+	pinned bool
 }
 
-// PruneLRU evicts oldest CAS objects (via the O(1) in-memory LRU list), oldest compile-cache entries,
-// and orphaned tmp/ staging files older than 1 hour. Entries touched within the last 10 minutes are
-// never evicted so active in-flight jobs (max 180s hard cap) never experience use-after-delete races.
+// PruneLRU evicts oldest unpinned CAS objects (via the O(1) in-memory LRU list), unpinned student
+// compile-cache entries older than StudentCompileTTL (5 min) or above budget (>3 min), idle
+// .pxl-pinned custom checkers unused for >PinnedCompileTTL (24h), and orphaned tmp/ staging files
+// older than 1 hour. CAS entries touched within the last 10 minutes are never evicted so active
+// in-flight jobs (max 180s hard cap) never experience use-after-delete races.
 func (s *Store) PruneLRU() (int, error) {
-	return s.pruneLRUWithAge(10 * time.Minute)
+	return s.pruneLRUWithPolicy(10*time.Minute, StudentCompileTTL, OverBudgetCompileMinAge, PinnedCompileTTL)
 }
 
 func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
+	return s.pruneLRUWithPolicy(minEvictAge, minEvictAge, minEvictAge, PinnedCompileTTL)
+}
+
+func (s *Store) pruneLRUWithPolicy(minEvictAge, studentCompileTTL, overBudgetCompileMinAge, pinnedCompileTTL time.Duration) (int, error) {
 	removed := 0
 	now := time.Now()
 	evictCutoff := now.Add(-minEvictAge)
+	studentCompileCutoff := now.Add(-studentCompileTTL)
+	overBudgetCutoff := now.Add(-overBudgetCompileMinAge)
+	pinnedCompileCutoff := now.Add(-pinnedCompileTTL)
 
 	// 1. Prune orphaned tmp files/dirs older than 1 hour.
 	staleCutoff := now.Add(-1 * time.Hour)
@@ -719,7 +764,7 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 		}
 	}
 
-	// 2. Prune CAS objects above maxBytes from the in-memory LRU tail in O(evicted) with zero WalkDir/stat scans.
+	// 2. Prune unpinned CAS objects above maxBytes from the in-memory LRU tail in O(evicted) with zero WalkDir/stat scans.
 	var candidates []Digest
 	s.idxMu.RLock()
 	overBudget := s.totalBytes > s.maxBytes
@@ -730,6 +775,10 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 			if cur.lastTouched.After(evictCutoff) {
 				// List is ordered MRU -> LRU; everything closer to head is even newer.
 				break
+			}
+			if _, isPinned := s.pinned[cur.digest]; isPinned {
+				// Active-contest blobs stay pinned for the duration of the contest; keep scanning for unpinned entries.
+				continue
 			}
 			candidates = append(candidates, cur.digest)
 			projected -= cur.size
@@ -750,7 +799,8 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 		s.diskMu.Lock()
 		s.idxMu.Lock()
 		live, exists := s.index[dg]
-		if !exists || live.lastTouched.After(evictCutoff) {
+		_, isPinned := s.pinned[dg]
+		if !exists || isPinned || live.lastTouched.After(evictCutoff) {
 			s.idxMu.Unlock()
 			s.diskMu.Unlock()
 			continue
@@ -765,7 +815,10 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 		s.diskMu.Unlock()
 	}
 
-	// 3. Prune compile-cache directories above 25% of maxBytes (capped cleanly for small quotas).
+	// 3. Prune compile-cache directories:
+	//    - Unpinned student submission binaries expire after studentCompileTTL (5 min) even below budget (~90% disk savings).
+	//    - Pinned entries (.pxl-pinned custom checkers) stay warm for the full contest and expire only after pinnedCompileTTL (24h idle).
+	//    - If remaining entries still exceed 25% of maxBytes, evict oldest unpinned entries older than overBudgetCompileMinAge (3m).
 	compileBudget := s.maxBytes / 4
 	if s.maxBytes >= 256*1024*1024 && compileBudget < 64*1024*1024 {
 		compileBudget = 64 * 1024 * 1024
@@ -792,8 +845,12 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 				dirPath := filepath.Join(bucketPath, k.Name())
 				var dirSize int64
 				var latest time.Time
+				isPinned := false
 				if info, iErr := k.Info(); iErr == nil {
 					latest = info.ModTime()
+				}
+				if pinInfo, pErr := os.Lstat(filepath.Join(dirPath, CompileCachePinnedMarker)); pErr == nil && pinInfo.Mode().IsRegular() {
+					isPinned = true
 				}
 				_ = filepath.WalkDir(dirPath, func(_ string, d os.DirEntry, wErr error) error {
 					if wErr != nil || d.IsDir() {
@@ -808,35 +865,59 @@ func (s *Store) pruneLRUWithAge(minEvictAge time.Duration) (int, error) {
 					return nil
 				})
 				compileTotal += dirSize
-				cacheDirs = append(cacheDirs, cachedFile{path: dirPath, size: dirSize, mtime: latest})
+				cacheDirs = append(cacheDirs, cachedFile{path: dirPath, size: dirSize, mtime: latest, pinned: isPinned})
 			}
 		}
 	}
+
+	evictCompileDir := func(d cachedFile, cutoff time.Time, allowPinned bool) bool {
+		if d.pinned && !allowPinned {
+			return false
+		}
+		if d.mtime.After(cutoff) {
+			return false
+		}
+		// Re-stat right before rename so a concurrent readCachedArtifact / readCachedChecker hit is never evicted.
+		if freshDir, sErr := os.Stat(d.path); sErr != nil || freshDir.ModTime().After(cutoff) {
+			return false
+		}
+		// Atomic rename into tmp/ before RemoveAll so concurrent readers never see half-deleted artifacts.
+		var rnd [6]byte
+		_, _ = rand.Read(rnd[:])
+		evictPath := filepath.Join(s.tmpDir, fmt.Sprintf("evict-%s", hex.EncodeToString(rnd[:])))
+		if err := os.Rename(d.path, evictPath); err == nil {
+			_ = removeTreeWritable(evictPath)
+			compileTotal -= d.size
+			removed++
+			return true
+		}
+		return false
+	}
+
+	remaining := cacheDirs[:0]
+	for _, d := range cacheDirs {
+		if d.pinned {
+			if !d.mtime.After(pinnedCompileCutoff) && evictCompileDir(d, pinnedCompileCutoff, true) {
+				continue
+			}
+		} else if !d.mtime.After(studentCompileCutoff) {
+			if evictCompileDir(d, studentCompileCutoff, false) {
+				continue
+			}
+		}
+		remaining = append(remaining, d)
+	}
+
 	if compileTotal > compileBudget {
-		sort.Slice(cacheDirs, func(i, j int) bool {
-			return cacheDirs[i].mtime.Before(cacheDirs[j].mtime)
+		sort.Slice(remaining, func(i, j int) bool {
+			return remaining[i].mtime.Before(remaining[j].mtime)
 		})
 		targetCompile := int64(float64(compileBudget) * 0.80)
-		for _, d := range cacheDirs {
+		for _, d := range remaining {
 			if compileTotal <= targetCompile {
 				break
 			}
-			if d.mtime.After(evictCutoff) {
-				continue
-			}
-			// Re-stat right before rename so a concurrent readCachedArtifact hit is never evicted.
-			if freshDir, sErr := os.Stat(d.path); sErr != nil || freshDir.ModTime().After(evictCutoff) {
-				continue
-			}
-			// Atomic rename into tmp/ before RemoveAll so concurrent readers never see half-deleted artifacts.
-			var rnd [6]byte
-			_, _ = rand.Read(rnd[:])
-			evictPath := filepath.Join(s.tmpDir, fmt.Sprintf("evict-%s", hex.EncodeToString(rnd[:])))
-			if err := os.Rename(d.path, evictPath); err == nil {
-				_ = removeTreeWritable(evictPath)
-				compileTotal -= d.size
-				removed++
-			}
+			evictCompileDir(d, overBudgetCutoff, false)
 		}
 	}
 

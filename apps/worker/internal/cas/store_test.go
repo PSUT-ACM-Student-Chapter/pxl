@@ -310,4 +310,179 @@ func TestStoreConcurrentPutAndPruneLRU(t *testing.T) {
 	}
 }
 
+func TestPruneLRUPinnedBlobsAndStudentCompileTTL(t *testing.T) {
+	dir := t.TempDir()
+	// 4096B total cap -> 1024B compile-cache budget
+	store, err := Open(dir, 4096)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// 1. Seed three aged (>30m) CAS blobs exceeding budget: pin the oldest one and leave the others unpinned.
+	hPinned, _ := store.Put(bytes.Repeat([]byte("P"), 2200), "")
+	hUnpinnedOld, _ := store.Put(bytes.Repeat([]byte("U"), 2200), "")
+	hRecent, _ := store.Put(bytes.Repeat([]byte("R"), 1500), "")
+
+	t40 := time.Now().Add(-40 * time.Minute)
+	t30 := time.Now().Add(-30 * time.Minute)
+	pPinned, _ := store.ObjectPath(hPinned)
+	pUnpinnedOld, _ := store.ObjectPath(hUnpinnedOld)
+	_ = os.Chtimes(pPinned, t40, t40)
+	_ = os.Chtimes(pUnpinnedOld, t30, t30)
+
+	// Re-open to hydrate aged mtimes, then pin hPinned.
+	store, err = Open(dir, 4096)
+	if err != nil {
+		t.Fatalf("Re-open: %v", err)
+	}
+	store.SetPinnedHashes([]string{hPinned, "not-a-valid-hash"})
+	if got := store.PinnedCount(); got != 1 {
+		t.Fatalf("expected PinnedCount()==1, got %d", got)
+	}
+
+	// 2. Seed compile-cache entries BELOW the 1024B budget:
+	//    - aged student binary (7m old, >5m StudentCompileTTL) -> must be pruned even under budget
+	//    - fresh student binary (1m old) -> must survive
+	//    - aged pinned custom checker (40m old, .pxl-pinned) -> must survive
+	kStudentOld := SHA256Hex([]byte("student-old"))
+	kStudentFresh := SHA256Hex([]byte("student-fresh"))
+	kCheckerPinned := SHA256Hex([]byte("checker-pinned"))
+
+	dStudentOld, _ := store.CompileCacheDir(kStudentOld)
+	dStudentFresh, _ := store.CompileCacheDir(kStudentFresh)
+	dCheckerPinned, _ := store.CompileCacheDir(kCheckerPinned)
+	for _, d := range []string{dStudentOld, dStudentFresh, dCheckerPinned} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", d, err)
+		}
+	}
+
+	fStudentOld := filepath.Join(dStudentOld, "main")
+	fStudentFresh := filepath.Join(dStudentFresh, "main")
+	fCheckerBin := filepath.Join(dCheckerPinned, "checker")
+	_ = os.WriteFile(fStudentOld, bytes.Repeat([]byte("s"), 200), 0o600)
+	_ = os.WriteFile(fStudentFresh, bytes.Repeat([]byte("f"), 200), 0o600)
+	_ = os.WriteFile(fCheckerBin, bytes.Repeat([]byte("c"), 200), 0o600)
+	if err := PinCompileCacheDir(dCheckerPinned); err != nil {
+		t.Fatalf("PinCompileCacheDir: %v", err)
+	}
+
+	t7 := time.Now().Add(-7 * time.Minute)
+	_ = os.Chtimes(fStudentOld, t7, t7)
+	_ = os.Chtimes(dStudentOld, t7, t7)
+
+	_ = os.Chtimes(fCheckerBin, t40, t40)
+	_ = os.Chtimes(filepath.Join(dCheckerPinned, CompileCachePinnedMarker), t40, t40)
+	_ = os.Chtimes(dCheckerPinned, t40, t40)
+
+	removed, err := store.PruneLRU()
+	if err != nil {
+		t.Fatalf("PruneLRU: %v", err)
+	}
+	if removed < 2 {
+		t.Fatalf("expected >=2 removals (unpinned old CAS blob + aged student binary), got %d", removed)
+	}
+	if !store.Has(hPinned) {
+		t.Fatalf("expected pinned active-contest CAS blob to survive PruneLRU")
+	}
+	if store.Has(hUnpinnedOld) {
+		t.Fatalf("expected unpinned aged CAS blob to be evicted")
+	}
+	if !store.Has(hRecent) {
+		t.Fatalf("expected recent CAS blob to survive")
+	}
+	if _, err := os.Stat(dStudentOld); !os.IsNotExist(err) {
+		t.Fatalf("expected unpinned student binary older than 5m to be pruned even under compile budget")
+	}
+	if _, err := os.Stat(fStudentFresh); err != nil {
+		t.Fatalf("expected fresh student binary (<5m) to survive: %v", err)
+	}
+	if _, err := os.Stat(fCheckerBin); err != nil {
+		t.Fatalf("expected .pxl-pinned custom checker to survive PruneLRU: %v", err)
+	}
+
+	// Clearing pins allows hPinned to be evicted once contest ends (seed another fresh blob so store is over 4096B).
+	store.SetPinnedHashes(nil)
+	if store.PinnedCount() != 0 {
+		t.Fatalf("expected PinnedCount()==0 after clearing")
+	}
+	_, _ = store.Put(bytes.Repeat([]byte("N"), 1200), "")
+	if _, err := store.PruneLRU(); err != nil {
+		t.Fatalf("PruneLRU after unpin: %v", err)
+	}
+	if store.Has(hPinned) {
+		t.Fatalf("expected previously pinned CAS blob to be evicted once pins are cleared")
+	}
+}
+
+func TestPruneLRUOverBudgetCompileCacheAndIdlePinnedChecker(t *testing.T) {
+	dir := t.TempDir()
+	// 4096B total cap -> 1024B compile-cache budget
+	store, err := Open(dir, 4096)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// 1. Over-budget unpinned binary aged 4m (<5m StudentCompileTTL, >3m OverBudgetCompileMinAge) must be evicted in Pass 2.
+	kMidAge := SHA256Hex([]byte("student-4m-overbudget"))
+	kActive := SHA256Hex([]byte("student-1m-active"))
+	kStalePinned := SHA256Hex([]byte("checker-stale-30h"))
+	kWarmPinned := SHA256Hex([]byte("checker-warm-2h"))
+
+	dMidAge, _ := store.CompileCacheDir(kMidAge)
+	dActive, _ := store.CompileCacheDir(kActive)
+	dStalePinned, _ := store.CompileCacheDir(kStalePinned)
+	dWarmPinned, _ := store.CompileCacheDir(kWarmPinned)
+	for _, d := range []string{dMidAge, dActive, dStalePinned, dWarmPinned} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", d, err)
+		}
+	}
+
+	fMidAge := filepath.Join(dMidAge, "main")
+	fActive := filepath.Join(dActive, "main")
+	fStalePinned := filepath.Join(dStalePinned, "checker")
+	fWarmPinned := filepath.Join(dWarmPinned, "checker")
+	_ = os.WriteFile(fMidAge, bytes.Repeat([]byte("m"), 800), 0o600)
+	_ = os.WriteFile(fActive, bytes.Repeat([]byte("a"), 800), 0o600)
+	_ = os.WriteFile(fStalePinned, bytes.Repeat([]byte("s"), 200), 0o600)
+	_ = os.WriteFile(fWarmPinned, bytes.Repeat([]byte("w"), 200), 0o600)
+	_ = PinCompileCacheDir(dStalePinned)
+	_ = PinCompileCacheDir(dWarmPinned)
+
+	t4m := time.Now().Add(-4 * time.Minute)
+	_ = os.Chtimes(fMidAge, t4m, t4m)
+	_ = os.Chtimes(dMidAge, t4m, t4m)
+
+	t30h := time.Now().Add(-30 * time.Hour)
+	_ = os.Chtimes(fStalePinned, t30h, t30h)
+	_ = os.Chtimes(filepath.Join(dStalePinned, CompileCachePinnedMarker), t30h, t30h)
+	_ = os.Chtimes(dStalePinned, t30h, t30h)
+
+	t2h := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(fWarmPinned, t2h, t2h)
+	_ = os.Chtimes(filepath.Join(dWarmPinned, CompileCachePinnedMarker), t2h, t2h)
+	_ = os.Chtimes(dWarmPinned, t2h, t2h)
+
+	removed, err := store.PruneLRU()
+	if err != nil {
+		t.Fatalf("PruneLRU: %v", err)
+	}
+	if removed < 2 {
+		t.Fatalf("expected >=2 removals (4m over-budget student binary + 30h idle pinned checker), got %d", removed)
+	}
+	if _, err := os.Stat(dMidAge); !os.IsNotExist(err) {
+		t.Fatalf("expected 4m unpinned binary to be evicted when compile-cache exceeds budget")
+	}
+	if _, err := os.Stat(fActive); err != nil {
+		t.Fatalf("expected <3m active student binary to survive: %v", err)
+	}
+	if _, err := os.Stat(dStalePinned); !os.IsNotExist(err) {
+		t.Fatalf("expected >24h idle pinned checker to be reclaimed")
+	}
+	if _, err := os.Stat(fWarmPinned); err != nil {
+		t.Fatalf("expected 2h warm pinned checker to survive: %v", err)
+	}
+}
+
 
