@@ -384,3 +384,127 @@ test("renderAttendanceEmailTemplate matches renderAttendanceEmail and renders sa
   );
   assert.ok(withFallback.html.includes("custom@psutacm.com"));
 });
+
+test("unified email templates render themed banners, shared PSUT ACM footer, and match server renderer", async () => {
+  const {
+    DEFAULT_EMAIL_FOOTER_TAGLINE,
+    EMAIL_TEMPLATE_IDS,
+    EMAIL_TEMPLATES,
+    defaultEmailTemplateForCategory,
+    renderNotificationEmailTemplate,
+  } = await import("./email-templates");
+  const { readNotifyOverrides, sanitizeEmailFooterNote } = await import("./notify-rules");
+
+  // Every preset renders cleanly with its themed banner, shared club footer links, and starter metadata
+  for (const id of EMAIL_TEMPLATE_IDS) {
+    const spec = EMAIL_TEMPLATES[id];
+    const rendered = renderNotificationEmailTemplate({
+      category: "events",
+      title: "Spring Kickoff",
+      body: "Join us in Auditorium A!\nBring your laptop.",
+      url: "/contests",
+      emailTemplate: id,
+    });
+    assert.ok(rendered.subject.startsWith(spec.subjectPrefix), `subject prefix for ${id}`);
+    assert.ok(rendered.html.includes(escapeHtml(spec.bannerTitle)), `banner title for ${id}`);
+    assert.ok(rendered.html.includes(escapeHtml(spec.ctaLabel)), `cta label for ${id}`);
+    assert.ok(rendered.html.includes(DEFAULT_EMAIL_FOOTER_TAGLINE), `default footer tagline for ${id}`);
+    assert.ok(rendered.html.includes("PXL Arena"), `arena quick link for ${id}`);
+    assert.ok(rendered.html.includes("Contests"), `contests quick link for ${id}`);
+    assert.ok(rendered.html.includes("PXL IDE"), `ide quick link for ${id}`);
+  }
+
+  // Category -> template auto-mapping
+  assert.equal(defaultEmailTemplateForCategory("training"), "training");
+  assert.equal(defaultEmailTemplateForCategory("duels"), "contest");
+  assert.equal(defaultEmailTemplateForCategory("events"), "event");
+  assert.equal(defaultEmailTemplateForCategory("reminders"), "reminder");
+  assert.equal(defaultEmailTemplateForCategory("admin_ops"), "announcement");
+
+  // Custom banner, CTA, and footer note are escaped against XSS and matched between client/server renderers
+  const customInput = {
+    to: "student@std.psut.edu.jo",
+    category: "events" as const,
+    title: "ICPC Tryouts <2026>",
+    body: "Line 1\nLine 2",
+    url: "/contests",
+    emailTemplate: "contest" as const,
+    emailBannerLabel: '<img src=x onerror=alert(1)> ROUND 1',
+    emailCtaLabel: 'JOIN <NOW> ▶',
+    footerNote: "PSUT ACM · Spring 2026 <Season>\r\nInjected",
+    discordInviteUrl: "https://discord.gg/psut-acm",
+    socialLinks: {
+      instagram: "https://instagram.com/psutacm",
+    },
+    replyTo: "acm@psut.edu.jo",
+    forced: true,
+  };
+  const fromClient = renderNotificationEmailTemplate(customInput, { fallbackReplyTo: "acm-club@std.psut.edu.jo" });
+  const fromServer = renderNotificationEmail(customInput);
+  assert.equal(fromClient.subject, fromServer.subject);
+  assert.equal(fromClient.html, fromServer.html);
+  assert.equal(fromClient.text, fromServer.text);
+  assert.ok(!fromClient.html.includes("<img "));
+  assert.ok(fromClient.html.includes("&lt;img src=x onerror=alert(1)&gt; ROUND 1"));
+  assert.ok(fromClient.html.includes("JOIN &lt;NOW&gt; ▶"));
+  assert.ok(fromClient.html.includes("PSUT ACM · Spring 2026 &lt;Season&gt; Injected"));
+
+  // Preview mode strips all href attributes so links inside sandboxed preview iframe are inert
+  const preview = renderNotificationEmailTemplate(customInput, { preview: true });
+  assert.ok(!preview.html.includes("href="));
+  assert.ok(preview.html.includes('aria-disabled="true"'));
+
+  // Sanitizer & readNotifyOverrides enforce template allowlist and strip control characters
+  assert.equal(sanitizeEmailFooterNote("  Hello\r\n\tWorld \x00 "), "Hello World");
+  assert.equal(sanitizeEmailFooterNote("   "), null);
+
+  const fd = new FormData();
+  fd.set("notifyEmailTemplate", "welcome");
+  fd.set("notifyEmailBanner", "Spring\nLaunch");
+  fd.set("notifyEmailCta", "START\r\nNOW");
+  const validOverrides = readNotifyOverrides(fd);
+  assert.equal(validOverrides.emailTemplate, "welcome");
+  assert.equal(validOverrides.emailBannerLabel, "Spring Launch");
+  assert.equal(validOverrides.emailCtaLabel, "START NOW");
+
+  const badFd = new FormData();
+  badFd.set("notifyEmailTemplate", "__proto__");
+  badFd.set("notifyEmailBanner", "X".repeat(120));
+  badFd.set("notifyEmailCta", "Y".repeat(90));
+  badFd.set("notifyTitle", new Blob(["ignored"]) as unknown as File);
+  const badOverrides = readNotifyOverrides(badFd);
+  assert.equal(badOverrides.emailTemplate, undefined);
+  assert.equal(badOverrides.emailBannerLabel?.length, 60);
+  assert.equal(badOverrides.emailCtaLabel?.length, 48);
+  assert.equal(badOverrides.title, undefined);
+
+  // Security & parity regressions: unsafe unsubscribeUrl rejected, default replyTo matches server, control chars & CRLF cleaned
+  const unsafeUnsub = renderNotificationEmailTemplate({
+    category: "events",
+    title: "Hello\x00\x07\r\nWorld",
+    body: "Line 1\r\nLine 2\rLine 3",
+    unsubscribeUrl: "javascript:alert(1)",
+  });
+  assert.deepEqual(unsafeUnsub.headers, {});
+  assert.ok(!unsafeUnsub.html.includes("javascript:"));
+  assert.ok(!/[\x00-\x1f\x7f]/.test(unsafeUnsub.subject));
+  assert.ok(!unsafeUnsub.html.includes("\r"));
+  assert.ok(unsafeUnsub.html.includes("Line 1<br />Line 2<br />Line 3"));
+  assert.ok(unsafeUnsub.html.includes("acm-club@std.psut.edu.jo"));
+
+  const crlfUnsub = renderNotificationEmailTemplate({
+    category: "events",
+    title: "Check",
+    body: "Ok",
+    unsubscribeUrl: "https://arena.psutacm.com/unsub\r\nBcc:evil@example.com",
+  });
+  assert.deepEqual(crlfUnsub.headers, {});
+
+  const invalidRuntimeTpl = renderNotificationEmailTemplate({
+    category: "training",
+    title: "Runtime check",
+    body: "Safe fallback",
+    emailTemplate: "__proto__" as unknown as (typeof EMAIL_TEMPLATE_IDS)[number],
+  });
+  assert.equal(invalidRuntimeTpl.templateId, defaultEmailTemplateForCategory("training"));
+});

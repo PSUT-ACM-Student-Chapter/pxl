@@ -919,6 +919,7 @@ async function notifyAddedFormEntryRecipients(params: {
           url,
           discordInviteUrl: notifyCfg?.discordInviteUrl ?? null,
           socialLinks: notifyCfg?.socialLinks ?? null,
+          footerNote: notifyCfg?.emailFooterNote ?? null,
           replyTo: notifyCfg?.replyToEmail ?? null,
           forced: true,
         }));
@@ -3259,6 +3260,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
         url: `/forms/${form.slug}`,
         discordInviteUrl: notifyCfg?.discordInviteUrl ?? null,
         socialLinks: notifyCfg?.socialLinks ?? null,
+        footerNote: notifyCfg?.emailFooterNote ?? null,
         replyTo: notifyCfg?.replyToEmail ?? null,
         forced: true,
       });
@@ -3700,6 +3702,7 @@ export async function sendFormAttendanceEmailsAction(
           replyTo: notifyCfg.replyToEmail ?? null,
           discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
           socialLinks: notifyCfg.socialLinks ?? null,
+          footerNote: notifyCfg.emailFooterNote ?? null,
         });
         if (recipient.userId) {
           notifyCandidates.push({

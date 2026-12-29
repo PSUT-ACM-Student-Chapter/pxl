@@ -24,6 +24,7 @@ import {
   absoluteUrl,
   emailConfigured,
   emailReplyTo,
+  type EmailTemplateId,
   type NotificationEmailInput,
   sendEmail,
   sendEmailBatch,
@@ -40,6 +41,7 @@ import {
   type NotifyPrefs,
   resolveChannels,
   sanitizeDiscordInviteUrl,
+  sanitizeEmailFooterNote,
   sanitizeNotificationUrl,
   sanitizeReplyToEmail,
   sanitizeSocialLinks,
@@ -74,6 +76,7 @@ export async function getNotifyConfig(): Promise<NotifyGlobalConfig> {
       discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
       socialLinks: sanitizeSocialLinks(parsed.socialLinks),
       replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail) ?? defaultReply,
+      emailFooterNote: sanitizeEmailFooterNote(parsed.emailFooterNote),
     };
   } catch {
     return base;
@@ -96,6 +99,7 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
           discordInviteUrl: sanitizeDiscordInviteUrl(parsed.discordInviteUrl),
           socialLinks: sanitizeSocialLinks(parsed.socialLinks),
           replyToEmail: sanitizeReplyToEmail(parsed.replyToEmail) ?? defaultReply,
+          emailFooterNote: sanitizeEmailFooterNote(parsed.emailFooterNote),
         };
       } catch {
         current = base;
@@ -116,6 +120,10 @@ export async function saveNotifyConfig(patch: Partial<NotifyGlobalConfig>): Prom
         patch.replyToEmail !== undefined
           ? (sanitizeReplyToEmail(patch.replyToEmail) ?? defaultReply)
           : (current.replyToEmail ?? defaultReply),
+      emailFooterNote:
+        patch.emailFooterNote !== undefined
+          ? sanitizeEmailFooterNote(patch.emailFooterNote)
+          : (current.emailFooterNote ?? null),
     };
     const serialized = JSON.stringify(next);
     await tx
@@ -141,6 +149,12 @@ export type NotifyInput = {
   dedupeKey?: string | null;
   /** Optional custom Discord message (defaults to `**title**\nbody\nurl`). */
   discordText?: string;
+  /** Optional themed email template preset (defaults to category match). */
+  emailTemplate?: EmailTemplateId | null;
+  /** Optional custom email banner headline. */
+  emailBannerLabel?: string | null;
+  /** Optional custom email CTA button label. */
+  emailCtaLabel?: string | null;
   /** Admin-only override: bypasses user opt-outs (still respects admin global channel switches). */
   critical?: boolean;
   /** Admin/committee override: send Email even when Discord DM is active. */
@@ -372,7 +386,11 @@ export async function notifyMany(userIds: string[], input: NotifyInput): Promise
       discordInviteUrl: global.discordInviteUrl ?? null,
       socialLinks: global.socialLinks,
       replyTo: global.replyToEmail ?? null,
+      footerNote: global.emailFooterNote ?? null,
       forced: Boolean(input.forceEmail),
+      emailTemplate: input.emailTemplate ?? null,
+      emailBannerLabel: input.emailBannerLabel ?? null,
+      emailCtaLabel: input.emailCtaLabel ?? null,
     }));
 
     let emailError: string | undefined;
@@ -737,6 +755,9 @@ export async function sendBroadcast(
     body: string;
     url?: string | null;
     discordText?: string;
+    emailTemplate?: EmailTemplateId | null;
+    emailBannerLabel?: string | null;
+    emailCtaLabel?: string | null;
     critical?: boolean;
     forceEmail?: boolean;
     onlyChannels?: NotifyChannel[];
@@ -750,7 +771,7 @@ export async function sendBroadcast(
   const channelsKey = [...(opts.onlyChannels ?? [])].sort().join(",");
   const hash = createHash("sha256")
     .update(
-      `${actorId}:${opts.scope}:${opts.category}:${opts.title}:${opts.body}:${opts.discordText ?? ""}:${opts.url ?? ""}:${channelsKey}:${Boolean(opts.critical)}:${Boolean(opts.forceEmail)}:${bucket}`,
+      `${actorId}:${opts.scope}:${opts.category}:${opts.title}:${opts.body}:${opts.discordText ?? ""}:${opts.emailTemplate ?? ""}:${opts.emailBannerLabel ?? ""}:${opts.emailCtaLabel ?? ""}:${opts.url ?? ""}:${channelsKey}:${Boolean(opts.critical)}:${Boolean(opts.forceEmail)}:${bucket}`,
     )
     .digest("hex")
     .slice(0, 16);
@@ -762,6 +783,9 @@ export async function sendBroadcast(
     body: opts.body,
     url: opts.url,
     discordText: opts.discordText,
+    emailTemplate: opts.emailTemplate,
+    emailBannerLabel: opts.emailBannerLabel,
+    emailCtaLabel: opts.emailCtaLabel,
     actorId,
     trackSlug,
     dedupeKey,

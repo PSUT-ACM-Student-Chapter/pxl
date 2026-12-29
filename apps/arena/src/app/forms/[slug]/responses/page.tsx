@@ -424,6 +424,7 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
     effectiveReplyTo: sanitizeReplyToEmail(notifyCfg.replyToEmail) ?? emailReplyTo(),
     discordInviteUrl: notifyCfg.discordInviteUrl ?? null,
     socialLinks: notifyCfg.socialLinks ?? null,
+    emailFooterNote: notifyCfg.emailFooterNote ?? null,
     emailConfigured: emailConfigured(),
     emailChannelEnabled: notifyCfg.channels.email,
     canConfigureSettings: actor.isAdmin || actor.isDeveloper,

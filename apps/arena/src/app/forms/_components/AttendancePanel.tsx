@@ -1,9 +1,9 @@
 "use client";
 
+import { Dialog } from "@pxl/ui/Dialog";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useTransition } from "react";
-import { ConfirmModal } from "@/components/ConfirmButton";
 import { Pagination } from "@/components/Pagination";
 import { renderAttendanceEmailTemplate } from "@/lib/email-templates";
 import {
@@ -59,6 +59,7 @@ export type AttendanceWorkspaceData = {
   effectiveReplyTo: string;
   discordInviteUrl: string | null;
   socialLinks: ClubSocialLinks | null;
+  emailFooterNote?: string | null;
   emailConfigured: boolean;
   emailChannelEnabled: boolean;
   canConfigureSettings: boolean;
@@ -212,9 +213,11 @@ export function AttendancePanel({
     };
   }, [data.socialLinks, data.discordInviteUrl]);
 
-  // Lazy-render the exact HTML email template only while the inline preview is open
+  const activePreviewMessage = confirmOpen ? customMessage : previewMessage;
+
+  // Lazy-render the exact HTML email template when inline preview or confirm modal is open
   const emailPreview = useMemo(() => {
-    if (!showPreview) return null;
+    if (!showPreview && !confirmOpen) return null;
 
     const findReachable = (rows: SerializedAttendanceRow[], wantTeam: boolean | null) =>
       rows.find((r) => r.recipients.length > 0 && (wantTeam === null || r.isTeam === wantTeam)) ?? null;
@@ -248,12 +251,13 @@ export function AttendancePanel({
         isTeam,
         eventWhen: data.eventWhen,
         eventLocation: data.eventLocation,
-        customMessage: previewMessage.trim() || null,
+        customMessage: activePreviewMessage.trim() || null,
         confirmUrl: `/forms/${data.formSlug}/attendance?preview=confirm`,
         declineUrl: `/forms/${data.formSlug}/attendance?preview=decline`,
         replyTo: data.replyToEmail,
         discordInviteUrl: data.discordInviteUrl,
         socialLinks: data.socialLinks,
+        footerNote: data.emailFooterNote ?? null,
       },
       {
         fallbackReplyTo: data.effectiveReplyTo,
@@ -278,6 +282,7 @@ export function AttendancePanel({
     };
   }, [
     showPreview,
+    confirmOpen,
     previewVariant,
     scopePreview.targeted,
     data.rows,
@@ -289,8 +294,9 @@ export function AttendancePanel({
     data.effectiveReplyTo,
     data.discordInviteUrl,
     data.socialLinks,
+    data.emailFooterNote,
     hasTeamStructure,
-    previewMessage,
+    activePreviewMessage,
   ]);
 
   // Pre-index search text once per row so keystrokes stay instant
@@ -1134,32 +1140,95 @@ export function AttendancePanel({
         />
       )}
 
-      <ConfirmModal
+      <Dialog
         open={confirmOpen}
-        danger={false}
-        title="SEND ATTENDANCE CONFIRMATION"
-        confirmLabel={`SEND ${scopePreview.totalEmails} EMAIL${scopePreview.totalEmails === 1 ? "" : "S"}`}
-        message={(() => {
-          const intro = `Send ${scopePreview.totalEmails} attendance confirmation email${scopePreview.totalEmails === 1 ? "" : "s"} covering ${scopePreview.reachableResponses} registration${scopePreview.reachableResponses === 1 ? "" : "s"}?`;
-          const bullets = [
-            scopePreview.arenaAccounts > 0
-              ? `${scopePreview.arenaAccounts} matched Arena account${scopePreview.arenaAccounts === 1 ? "" : "s"} will also receive an In-App notification & Discord DM (when enabled & linked).`
-              : null,
-            scopePreview.fromStudentId > 0
-              ? `${scopePreview.fromStudentId} email${scopePreview.fromStudentId === 1 ? "" : "s"} resolved automatically via Student ID.`
-              : null,
-            scopePreview.skippedNoEmail > 0
-              ? `${scopePreview.skippedNoEmail} registration${scopePreview.skippedNoEmail === 1 ? "" : "s"} have no email and will be skipped.`
-              : null,
-            data.replyToEmail
-              ? `Student replies will go to: ${data.replyToEmail}`
-              : "No global Reply-To email is configured yet (you can set one in Admin → Notifications).",
-          ].filter((b): b is string => Boolean(b));
-          return `${intro}\n\n${bullets.map((b) => `• ${b}`).join("\n")}`;
-        })()}
-        onConfirm={executeSend}
-        onCancel={() => setConfirmOpen(false)}
-      />
+        onClose={() => {
+          if (!sendPending) setConfirmOpen(false);
+        }}
+        title="PREVIEW & SEND ATTENDANCE CONFIRMATION"
+        size="lg"
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={sendPending}
+              onClick={() => setConfirmOpen(false)}
+              className="btn btn-ghost !px-3.5 !py-2 !text-[8px]"
+            >
+              CANCEL
+            </button>
+            <button
+              type="button"
+              disabled={sendPending || !canSend}
+              onClick={executeSend}
+              className="btn !px-4 !py-2 !text-[8px] disabled:opacity-50"
+            >
+              {sendPending
+                ? "SENDING…"
+                : `✉ CONFIRM & SEND ${scopePreview.totalEmails} EMAIL${scopePreview.totalEmails === 1 ? "" : "S"}`}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3.5">
+          <p className="text-xs leading-relaxed text-ink">
+            Review the exact email below before sending{" "}
+            <strong className="text-title">
+              {scopePreview.totalEmails} email{scopePreview.totalEmails === 1 ? "" : "s"}
+            </strong>{" "}
+            covering{" "}
+            <strong className="text-title">
+              {scopePreview.reachableResponses} registration{scopePreview.reachableResponses === 1 ? "" : "s"}
+            </strong>
+            .
+          </p>
+
+          <ul className="space-y-1 border-2 border-line/20 bg-panel px-3 py-2 text-[11px] text-ink/85">
+            {scopePreview.arenaAccounts > 0 && (
+              <li>
+                • {scopePreview.arenaAccounts} matched Arena account{scopePreview.arenaAccounts === 1 ? "" : "s"} will
+                also receive an In-App notification &amp; Discord DM (when enabled &amp; linked).
+              </li>
+            )}
+            {scopePreview.fromStudentId > 0 && (
+              <li>
+                • {scopePreview.fromStudentId} email{scopePreview.fromStudentId === 1 ? "" : "s"} resolved automatically
+                via Student ID.
+              </li>
+            )}
+            {scopePreview.skippedNoEmail > 0 && (
+              <li>
+                • {scopePreview.skippedNoEmail} registration{scopePreview.skippedNoEmail === 1 ? "" : "s"} have no email
+                and will be skipped.
+              </li>
+            )}
+            <li>
+              •{" "}
+              {data.replyToEmail
+                ? `Student replies will go to ${data.replyToEmail}.`
+                : `Replies will default to ${data.effectiveReplyTo} (customizable in Admin → Notifications).`}
+            </li>
+          </ul>
+
+          {emailPreview && (
+            <div className="overflow-hidden border-2 border-line bg-panel shadow-[2px_2px_0_0_var(--color-shadow)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/20 bg-surface px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-pixel text-[7px] uppercase text-ink/65">SUBJECT: </span>
+                  <strong className="break-words text-title">{emailPreview.subject}</strong>
+                </div>
+                <span className="font-mono text-[11px] text-ink/70">{emailPreview.sampleLabel}</span>
+              </div>
+              <iframe
+                title="Attendance confirmation email pre-send preview"
+                srcDoc={emailPreview.html}
+                sandbox=""
+                className="h-[min(360px,48dvh)] w-full border-0 bg-[#f4efe6]"
+              />
+            </div>
+          )}
+        </div>
+      </Dialog>
     </div>
   );
 }
