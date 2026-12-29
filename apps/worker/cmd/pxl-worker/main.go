@@ -25,6 +25,7 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/clustersync"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/coordinator"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/doctor"
+	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/loadtest"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/peercas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/runner"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/sandbox"
@@ -66,6 +67,10 @@ func main() {
 		if err := runCoordinator(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker coordinator: %v", err)
 		}
+	case "loadtest":
+		if err := runLoadtest(os.Args[2:]); err != nil {
+			log.Fatalf("pxl-worker loadtest: %v", err)
+		}
 	case "join":
 		if err := runJoin(os.Args[2:]); err != nil {
 			log.Fatalf("pxl-worker: %v", err)
@@ -78,11 +83,12 @@ func main() {
 
 func printUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process] [--peer-site <lan-site>] [--peer-listen 0.0.0.0:8092 --peer-advertise http://<lan-ip>:8092]")
+	fmt.Println("  PXL_WORKER_TOKEN=... pxl-worker join --arenas <url1,url2> [--name <name>] [--pool reference|official|ide|emergency] [--slots N] [--cas-dir /var/lib/pxl-cas] [--cas-max-gb 4] [--isolation auto|isolate|process] [--peer-site <lan-site>] [--peer-listen 0.0.0.0:8092 --peer-advertise http://<lan-ip>:8092]")
 	fmt.Println("  pxl-worker cas-proxy --upstream <url> [--listen 0.0.0.0:8090] [--cas-dir /var/lib/pxl-cas-proxy] [--cas-max-gb 16]")
 	fmt.Println("  PXL_NODE_TOKEN=... pxl-worker cluster-sync --primary <url> --local <url> --contest-id <uuid> [--health-listen 127.0.0.1:8095]")
 	fmt.Println("  PXL_PROJECTOR_KEY=... pxl-worker sse-relay --upstream <url> --slug <contest-slug> [--listen 0.0.0.0:8096] [--max-clients 10000]")
 	fmt.Println("  PXL_COORDINATOR_SECRET=... pxl-worker coordinator [--arena <url>] [--listen 127.0.0.1:8097] [--max-queue 10000] [--grace-sec 7]")
+	fmt.Println("  pxl-worker loadtest --url <staging-url> --slug <contest-slug> [--teams 300] [--duration 60s] [--submits-per-min 180] [--ide-runs-per-min 100]")
 	fmt.Println("  pxl-worker doctor [--cas-dir /var/lib/pxl-cas] [--json]")
 	fmt.Println("  pxl-worker calibrate")
 	fmt.Println("  pxl-worker version")
@@ -965,4 +971,70 @@ func runCoordinator(args []string) error {
 		bgWg.Wait()
 		return nil
 	}
+}
+
+func runLoadtest(args []string) error {
+	fs := flag.NewFlagSet("loadtest", flag.ExitOnError)
+	urlFlag := fs.String("url", "", "Staging Arena or Slim LAN base URL (never point at production!)")
+	slugFlag := fs.String("slug", "", "Target ICPC contest slug")
+	teamsFlag := fs.Int("teams", 300, "Number of concurrent virtual teams to simulate")
+	durationFlag := fs.Duration("duration", 60*time.Second, "Total stress-test duration")
+	pollFlag := fs.Duration("poll-interval", 10*time.Second, "ETag polling interval per team")
+	submitsFlag := fs.Int("submits-per-min", 180, "Global submission burst rate per minute across all teams")
+	ideRunsFlag := fs.Int("ide-runs-per-min", 100, "Global IDE sample-run burst rate per minute across all teams")
+	prefixFlag := fs.String("username-prefix", "team", "Team username prefix (e.g. team -> team001..team300)")
+	passwordFlag := fs.String("password", os.Getenv("PXL_LOADTEST_PASSWORD"), "Shared staging team password (or set PXL_LOADTEST_PASSWORD)")
+	tokensFileFlag := fs.String("tokens-file", "", "Optional newline-separated Bearer tokens file (skips /login)")
+	problemFlag := fs.String("problem-id", "", "Optional problem UUID for submissions (auto-discovered from /state if empty)")
+	fetchPDFFlag := fs.Bool("fetch-pdf", true, "Download kickoff statement/problemset PDF once per team")
+	hiddenFracFlag := fs.Float64("hidden-tab-fraction", 0.25, "Fraction of teams simulating hidden-tab SSE pause/resume (0..1)")
+	jsonFlag := fs.Bool("json", false, "Emit machine-readable JSON report")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var tokens []string
+	if strings.TrimSpace(*tokensFileFlag) != "" {
+		raw, err := os.ReadFile(strings.TrimSpace(*tokensFileFlag))
+		if err != nil {
+			return fmt.Errorf("read tokens-file: %w", err)
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if tok := strings.TrimSpace(line); tok != "" && !strings.HasPrefix(tok, "#") {
+				tokens = append(tokens, tok)
+			}
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	rep, err := loadtest.Run(ctx, loadtest.Config{
+		BaseURL:           *urlFlag,
+		Slug:              *slugFlag,
+		Teams:             *teamsFlag,
+		Duration:          *durationFlag,
+		PollInterval:      *pollFlag,
+		SubmitsPerMin:     *submitsFlag,
+		IdeRunsPerMin:     *ideRunsFlag,
+		UsernamePrefix:    *prefixFlag,
+		Password:          *passwordFlag,
+		Tokens:            tokens,
+		SubmitProblemID:   *problemFlag,
+		FetchPDF:          *fetchPDFFlag,
+		HiddenTabFraction: *hiddenFracFlag,
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonFlag {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	fmt.Print(rep.FormatSummary())
+	if rep.TotalErrors > 0 {
+		return fmt.Errorf("loadtest finished with %d HTTP/network errors", rep.TotalErrors)
+	}
+	return nil
 }

@@ -1173,6 +1173,7 @@ export function IcpcCockpit({
   const activeProbId = activeProblem?.id ?? null;
   const activeProbVersion = activeProblem?.statementVersion ?? 0;
   const activeProbHasPdf = Boolean(activeProblem?.hasStatementPdf);
+  const activeProbPdfUrl = activeProblem?.statementPdfUrl ?? null;
   const activeProbHasText = Boolean(activeProblem?.hasStatementText);
   const canUseLocalStatementCache = Boolean(
     state &&
@@ -1293,7 +1294,13 @@ export function IcpcCockpit({
       setPdfError(false);
       setPdfLoading(true);
 
-      void fetchIcpcStatementBlobUrl(arenaOrigin, creds, activeProbId, activeProbVersion)
+      void fetchIcpcStatementBlobUrl(
+        arenaOrigin,
+        creds,
+        activeProbId,
+        activeProbVersion,
+        activeProbPdfUrl,
+      )
         .then((url) => {
           if (cancelled) {
             if (url) URL.revokeObjectURL(url);
@@ -1323,6 +1330,7 @@ export function IcpcCockpit({
     activeProbId,
     activeProbVersion,
     activeProbHasPdf,
+    activeProbPdfUrl,
     arenaOrigin,
     creds,
     pdfRetrySeq,

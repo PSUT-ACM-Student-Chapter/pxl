@@ -417,8 +417,20 @@ export async function fetchIcpcStatementBlobUrl(
   creds: IcpcSessionCreds,
   problemId: string,
   version: number,
+  signedPdfPath?: string | null,
 ): Promise<string | null> {
   try {
+    if (
+      typeof signedPdfPath === "string" &&
+      signedPdfPath.startsWith("/api/icpc/") &&
+      !signedPdfPath.includes("://")
+    ) {
+      const cdnRes = await fetch(`${arenaOrigin}${signedPdfPath}`);
+      if (cdnRes.ok) {
+        const blob = await cdnRes.blob();
+        return URL.createObjectURL(blob);
+      }
+    }
     const res = await fetch(buildIcpcStatementUrl(arenaOrigin, creds.slug, problemId, version, "pdf"), {
       headers: authHeaders(creds.token),
     });

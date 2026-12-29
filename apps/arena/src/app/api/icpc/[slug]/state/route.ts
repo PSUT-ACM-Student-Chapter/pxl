@@ -32,6 +32,12 @@ import {
 } from "@/lib/icpc-rules";
 import { jsonWithEtag } from "@/lib/icpc-etag";
 import { resolveIcpcApiActor } from "@/lib/icpc-ide-auth";
+import { computeProblemsetBookletVersion } from "@/lib/icpc-problemset-booklet";
+import {
+  buildSignedProblemsetPdfPath,
+  buildSignedStatementPdfPath,
+  mintStatementPdfToken,
+} from "@/lib/icpc-statement-token";
 import { canActorViewSubmissionDetails } from "@/lib/icpc-submissions";
 import { normalizeIdeRestrictions } from "@/lib/ide-contest-rules";
 import { ideCorsHeaders, ideOptionsResponse } from "@/lib/ide-cors";
@@ -227,6 +233,17 @@ export async function GET(
   const canViewSubmissionDetails = await canActorViewSubmissionDetails(contest, actor, undefined, {
     allowOwnPostContest: effective.ownTeamCodeAvailable,
   });
+  const statementsUnlocked = contestStarted;
+  const nowSec = Math.floor(effective.nowMs / 1000);
+  const problemsetPdfToken =
+    statementsUnlocked && problems.length > 0
+      ? mintStatementPdfToken({
+          contestId: contest.id,
+          target: "booklet",
+          version: computeProblemsetBookletVersion(problems, contest),
+          nowSec,
+        })
+      : null;
 
   const bodyWithoutNow = {
     ok: true as const,
@@ -240,6 +257,9 @@ export async function GET(
       status: effective.status,
       isFrozen: effective.isEffectivelyFrozen,
       contestLockdown,
+      ...(problemsetPdfToken
+        ? { problemsetPdfUrl: buildSignedProblemsetPdfPath(contest.slug, problemsetPdfToken) }
+        : {}),
       idePolicy: contest.idePolicy,
       ideRestrictions: normalizeIdeRestrictions(contest.ideRestrictions),
       judgingMode: contest.judgingMode,
@@ -272,6 +292,15 @@ export async function GET(
     },
     problems: problems.map((p, idx) => {
       const stats = canSeeSolveCounts && solveStatsByProblemId ? solveStatsByProblemId[p.id] : null;
+      const statementPdfToken =
+        statementsUnlocked && p.statementPath
+          ? mintStatementPdfToken({
+              contestId: contest.id,
+              target: p.id,
+              version: String(p.statementVersion),
+              nowSec,
+            })
+          : null;
       return {
         id: p.id,
         letter: p.letter,
@@ -283,6 +312,9 @@ export async function GET(
         memoryLimitMb: p.memoryLimitMb,
         statementVersion: p.statementVersion,
         hasStatementPdf: Boolean(p.statementPath),
+        ...(statementPdfToken
+          ? { statementPdfUrl: buildSignedStatementPdfPath(contest.slug, p.id, statementPdfToken) }
+          : {}),
         hasStatementText: Boolean(statementAvail[idx]),
         samples: p.samples,
         ...(stats
