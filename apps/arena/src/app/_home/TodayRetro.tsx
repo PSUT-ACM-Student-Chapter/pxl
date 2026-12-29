@@ -59,6 +59,7 @@ export function TodayRetro({
   globalLayout,
   userLayout,
   isAdmin,
+  quickAccess,
   todoBlock,
   updatesBlock,
   liveFeedBlock,
@@ -70,6 +71,7 @@ export function TodayRetro({
   globalLayout: HomeLayoutConfig;
   userLayout: { order: string[]; hidden: string[] } | null;
   isAdmin: boolean;
+  quickAccess?: React.ReactNode;
   todoBlock?: HomeBlockEntry;
   updatesBlock: HomeBlockEntry;
   liveFeedBlock: HomeBlockEntry;
@@ -229,6 +231,7 @@ export function TodayRetro({
           </>
         }
       />
+      {quickAccess}
       <CoachNudge
         pending={t.coaching.pending}
         nudge={t.coaching.nudge}

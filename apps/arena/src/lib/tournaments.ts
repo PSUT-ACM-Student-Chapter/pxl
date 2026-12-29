@@ -140,13 +140,17 @@ export type TournamentBanner = {
   cta: string;
 };
 
-/**
- * Site-wide banner for active tournaments (live brackets, open registration,
- * or a freshly crowned champion within the last 24 hours).
- */
-export const activeTournamentBanner = cached(
-  async (): Promise<TournamentBanner | null> => {
-    const active = await db
+export type ActiveTournamentSummary = {
+  id: string;
+  title: string;
+  status: "running" | "registration";
+  currentRound: number;
+  totalRounds: number;
+};
+
+const loadActiveTournamentRows = cached(
+  async () =>
+    db
       .select({
         id: tournaments.id,
         title: tournaments.title,
@@ -159,7 +163,32 @@ export const activeTournamentBanner = cached(
       .from(tournaments)
       .where(or(eq(tournaments.status, "running"), eq(tournaments.status, "registration")))
       .orderBy(desc(tournaments.createdAt))
-      .limit(4);
+      .limit(4),
+  ["arena:active-tournaments-rows"],
+  { revalidate: 60, tags: ["tournaments"] },
+);
+
+/** Top running or open-registration tournament summary for Home highlights. */
+export async function activeTournamentHighlight(): Promise<ActiveTournamentSummary | null> {
+  const rows = await loadActiveTournamentRows();
+  const top = rows.find((t) => t.status === "running") ?? rows.find((t) => t.status === "registration");
+  if (!top) return null;
+  return {
+    id: top.id,
+    title: top.title,
+    status: top.status === "running" ? "running" : "registration",
+    currentRound: top.currentRound,
+    totalRounds: top.totalRounds,
+  };
+}
+
+/**
+ * Site-wide banner for active tournaments (live brackets, open registration,
+ * or a freshly crowned champion within the last 24 hours).
+ */
+export const activeTournamentBanner = cached(
+  async (): Promise<TournamentBanner | null> => {
+    const active = await loadActiveTournamentRows();
 
     const running = active.filter((t) => t.status === "running");
     if (running.length === 1) {

@@ -873,7 +873,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             theme={theme}
           />
         )}
-        {!isContestLockedForUser && <CommandPalette pages={searchEntries(viewer)} />}
+        {!isContestLockedForUser && (
+          <CommandPalette
+            key={user?.id ?? "anon"}
+            pages={searchEntries(viewer)}
+            viewerScope={user?.id ?? "anon"}
+            initialPrefs={user?.navPrefs ? sanitizeNavPrefs(user.navPrefs) : null}
+          />
+        )}
         {!contestLockdown && !isContestLockedForUser && <LookFx look={look.look} on={look.on} />}
         {!contestLockdown && !isContestLockedForUser && <IdleScreensaverProvider />}
         {/* December: gifts with the member's solved problems fall with the snowflakes (more solves, more gifts). */}

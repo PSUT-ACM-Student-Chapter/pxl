@@ -2,7 +2,14 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { resolveQuickPaletteEntries } from "@/lib/home-popular-model";
 import { matchPages, type SearchEntry } from "@/lib/nav";
+import {
+  EMPTY_NAV_PREFS,
+  NAV_PREFS_STORAGE_KEY,
+  readScopedNavPrefs,
+  type StoredNavPrefs,
+} from "@/lib/nav-quick-access";
 import { matchesBoSecretQuery, PANDA_SUMMON_EVENT } from "@/lib/panda";
 
 // Ctrl/⌘+K (or the search button): jump to any page or tab you can open
@@ -22,7 +29,15 @@ const cfProblemHref = (key: string) => {
 const DIR_KEY = "pxl:directory:v1";
 const DIR_TTL_MS = 5 * 60_000;
 
-export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
+export function CommandPalette({
+  pages,
+  viewerScope = "anon",
+  initialPrefs = null,
+}: {
+  pages: SearchEntry[];
+  viewerScope?: string;
+  initialPrefs?: StoredNavPrefs | null;
+}) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -30,42 +45,74 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   const [directory, setDirectory] = useState<DirectoryEntry[] | null>(null);
   const [found, setFound] = useState<Found | null>(null);
   const [active, setActive] = useState(0);
-
-  const loadDirectory = () => {
-    if (directory) return;
-    try {
-      const raw = localStorage.getItem(DIR_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { at: number; rows: DirectoryEntry[] };
-        if (Date.now() - parsed.at < DIR_TTL_MS && Array.isArray(parsed.rows)) {
-          setDirectory(parsed.rows);
-          return;
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-    fetch("/api/directory")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((rows: DirectoryEntry[] | null) => {
-        if (!rows) return;
-        setDirectory(rows);
-        try {
-          localStorage.setItem(DIR_KEY, JSON.stringify({ at: Date.now(), rows }));
-        } catch {
-          // ignore storage quota
-        }
-      })
-      .catch(() => {});
-  };
-
-  const open = () => {
-    dialog.current?.showModal();
-    input.current?.select();
-    loadDirectory();
-  };
+  const [navPrefs, setNavPrefs] = useState<StoredNavPrefs>(() => initialPrefs ?? EMPTY_NAV_PREFS);
+  const directoryRef = useRef<DirectoryEntry[] | null>(directory);
+  const viewerScopeRef = useRef(viewerScope);
+  const initialPrefsRef = useRef(initialPrefs);
 
   useEffect(() => {
+    directoryRef.current = directory;
+  }, [directory]);
+
+  useEffect(() => {
+    viewerScopeRef.current = viewerScope;
+    initialPrefsRef.current = initialPrefs;
+  }, [viewerScope, initialPrefs]);
+
+  useEffect(() => {
+    const loadDirectory = () => {
+      if (directoryRef.current) return;
+      try {
+        const raw = localStorage.getItem(DIR_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { at: number; rows: DirectoryEntry[] };
+          if (Date.now() - parsed.at < DIR_TTL_MS && Array.isArray(parsed.rows)) {
+            directoryRef.current = parsed.rows;
+            setDirectory(parsed.rows);
+            return;
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      fetch("/api/directory")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((rows: DirectoryEntry[] | null) => {
+          if (!rows) return;
+          directoryRef.current = rows;
+          setDirectory(rows);
+          try {
+            localStorage.setItem(DIR_KEY, JSON.stringify({ at: Date.now(), rows }));
+          } catch {
+            // ignore storage quota
+          }
+        })
+        .catch(() => {});
+    };
+
+    const refreshQuickPrefs = () => {
+      const fallback = initialPrefsRef.current ?? EMPTY_NAV_PREFS;
+      try {
+        const raw = localStorage.getItem(NAV_PREFS_STORAGE_KEY);
+        if (!raw) {
+          setNavPrefs(fallback);
+          return;
+        }
+        const { prefs, mismatch } = readScopedNavPrefs(raw, viewerScopeRef.current);
+        setNavPrefs(mismatch ? fallback : prefs);
+      } catch {
+        setNavPrefs(fallback);
+      }
+    };
+
+    const open = () => {
+      if (dialog.current?.open) return;
+      refreshQuickPrefs();
+      dialog.current?.showModal();
+      input.current?.select();
+      loadDirectory();
+    };
+
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -80,8 +127,7 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pxl:search", onOpen);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [directory]);
+  }, []);
 
   // Ask the server for problems & IDE files once typing pauses (members are filtered locally).
   useEffect(() => {
@@ -103,9 +149,11 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   const results = useMemo<Result[]>(() => {
     const raw = q.trim();
     const term = raw.toLowerCase();
+    const quick = !term ? resolveQuickPaletteEntries(pages, navPrefs, 4) : null;
+    const quickItems: Result[] = quick ? [...quick.pinned, ...quick.recent] : [];
     const pageHits = !term
       ? pages
-          .filter((p) => !p.external)
+          .filter((p) => !p.external && !quick?.seenHrefs.has(p.href))
           .slice(0, 7)
           .map((p) => ({ ...p, group: "Pages" }))
       : matchPages(pages, term)
@@ -114,7 +162,7 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
     const appHits = (!term ? pages.filter((p) => p.external) : matchPages(pages, term).filter((p) => p.external)).map(
       (p) => ({ ...p, group: "Apps & Portals" }),
     );
-    const combinedPages = [...pageHits, ...appHits];
+    const combinedPages = [...quickItems, ...pageHits, ...appHits];
     if (term.length < 2) return combinedPages;
     const memberHits = directory
       ? directory
@@ -135,7 +183,14 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
       ...(cfOk && !exactMember ? [{ href: `/u/${encodeURIComponent(cfHandle)}`, label: cfHandle, hint: "scout Codeforces handle (live)", group: "Codeforces" }] : []),
       ...(found?.problems ?? []).map((p) => ({ href: cfProblemHref(p.key), label: `${p.key.replace("-", "")} · ${p.name}`, hint: `${p.rating ?? "unrated"} · open on Codeforces ↗`, group: "Problems" })),
     ];
-  }, [q, found, pages, directory]);
+  }, [q, found, pages, directory, navPrefs]);
+
+  const safeActive = Math.min(active, Math.max(0, results.length - 1));
+
+  useEffect(() => {
+    if (!dialog.current?.open || results.length === 0) return;
+    document.getElementById(`palette-${safeActive}`)?.scrollIntoView({ block: "nearest" });
+  }, [safeActive, results.length]);
 
   const go = (r: Result | undefined) => {
     if (!r) return;
@@ -149,15 +204,16 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    const last = Math.max(0, results.length - 1);
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(a + 1, Math.max(0, results.length - 1)));
+      setActive((a) => Math.min(Math.min(a, last) + 1, last));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => Math.max(a - 1, 0));
+      setActive((a) => Math.max(Math.min(a, last) - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      go(results[active]);
+      go(results[safeActive]);
     }
   };
 
@@ -181,7 +237,7 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
           role="combobox"
           aria-expanded="true"
           aria-controls="palette-results"
-          aria-activedescendant={results[active] ? `palette-${active}` : undefined}
+          aria-activedescendant={results[safeActive] ? `palette-${safeActive}` : undefined}
           aria-label="Search pages, members and problems"
           value={q}
           onChange={(e) => {
@@ -198,17 +254,25 @@ export function CommandPalette({ pages }: { pages: SearchEntry[] }) {
         {results.length === 0 && <li className="px-3 py-4 font-sans text-sm text-ink/70">No matches. Try a handle, a problem like 1754A, or a page.</li>}
         {results.map((r, i) => (
           <li key={`${r.group}-${r.href}`} role="presentation">
-            {(i === 0 || results[i - 1].group !== r.group) && <p className="px-3 pt-2 pb-1 font-sans text-xs font-semibold text-ink/70 uppercase">{r.group}</p>}
+            {(i === 0 || results[i - 1].group !== r.group) && (
+              <p
+                className={`px-3 pb-1 font-sans text-xs font-semibold text-ink/70 uppercase ${
+                  i > 0 ? "mt-1 border-t border-line-soft pt-2.5" : "pt-2"
+                }`}
+              >
+                {r.group}
+              </p>
+            )}
             <div
               id={`palette-${i}`}
               role="option"
-              aria-selected={i === active}
+              aria-selected={i === safeActive}
               onMouseMove={() => setActive(i)}
               onClick={() => go(r)}
-              className={`cursor-pointer px-3 py-2 font-sans ${i === active ? "bg-acm text-white" : ""}`}
+              className={`cursor-pointer px-3 py-2 font-sans ${i === safeActive ? "bg-acm text-white" : ""}`}
             >
               <span className="block text-sm font-semibold">{r.label}</span>
-              <span className={`block text-xs ${i === active ? "text-white/85" : "text-ink/70"}`}>{r.hint}</span>
+              <span className={`block text-xs ${i === safeActive ? "text-white/85" : "text-ink/70"}`}>{r.hint}</span>
             </div>
           </li>
         ))}
