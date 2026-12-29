@@ -334,3 +334,29 @@ test("applyWorkspaceFilePatch updates existing files in-place, appends new files
   ]);
   assert.equal(overflow.ok, false);
 });
+
+test("parseWorkspacePayload preserves valid template updatedAt and strips invalid timestamps", () => {
+  const now = 1_700_000_000_000;
+  const res = parseWorkspacePayload(
+    {
+      files: [],
+      folders: [],
+      templates: [
+        { id: "t1", name: "Fast", language: "cpp", code: "// fast", updatedAt: 1_700_000_000_123.9 },
+        { id: "t2", name: "BadTs", language: "cpp", code: "// bad", updatedAt: -5 },
+      ],
+      trash: [
+        { kind: "template", id: "t3", name: "Old", language: "cpp", code: "// old", updatedAt: 1_699_999_000_000, deletedAt: now - 1000 },
+      ],
+    },
+    now,
+  );
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.data.templates[0].updatedAt, 1_700_000_000_123);
+  assert.equal(res.data.templates[1].updatedAt, undefined);
+  assert.equal(res.data.trash?.[0].kind, "template");
+  if (res.data.trash?.[0].kind === "template") {
+    assert.equal(res.data.trash[0].updatedAt, 1_699_999_000_000);
+  }
+});

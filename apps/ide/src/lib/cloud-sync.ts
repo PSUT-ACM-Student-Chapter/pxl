@@ -41,21 +41,149 @@ export function workspaceEndpointUrl(arenaOrigin: string): string {
   return `${arenaOrigin.replace(/\/+$/, "")}/api/ide/workspace`;
 }
 
+export const MAX_TOMBSTONES = 200;
+
+export type DeletedTombstone = {
+  kind: "file" | "folder" | "template" | "room";
+  id: string;
+  /** Folder path (when kind === "folder") so cloud folders + nested files match reliably. */
+  path?: string;
+  /** IDs of files inside a permanently purged folder. */
+  fileIds?: string[];
+  /** Nested subfolder paths inside a permanently purged folder. */
+  subfolders?: string[];
+  deletedAt: number;
+};
+
+export type MergeWorkspacesOptions = {
+  tombstones?: readonly DeletedTombstone[];
+  /** Set false when merging another account's workspace or importing a backup so local deletions don't suppress cloud items. */
+  applyLocalDeletions?: boolean;
+  /** ID of an auto-spawned starter file created when the user deleted their last local file. */
+  autoSpawnedStarterId?: string | null;
+};
+
+export type AccountSwitchDecision = "same_or_first" | "clean_switch" | "conflict_prompt";
+
+/** Determine whether incoming Arena sign-in is the same account, a clean switch, or requires user confirmation. */
+export function detectAccountSwitch(opts: {
+  incomingUserId: string;
+  lastUserId: string | null;
+  localFp: string;
+  lastSyncedFp: string;
+  localIsBlank: boolean;
+}): AccountSwitchDecision {
+  if (!opts.lastUserId || opts.lastUserId === opts.incomingUserId) return "same_or_first";
+  if (opts.localIsBlank) return "clean_switch";
+  if (opts.lastSyncedFp !== "" && opts.localFp === opts.lastSyncedFp) return "clean_switch";
+  return "conflict_prompt";
+}
+
+export function normalizeDeletedTombstones(
+  items: readonly unknown[] | undefined,
+  now = Date.now(),
+): DeletedTombstone[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const byKey = new Map<string, DeletedTombstone>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const obj = raw as Record<string, unknown>;
+    const kind = obj.kind;
+    if (kind !== "file" && kind !== "folder" && kind !== "template" && kind !== "room") continue;
+    const id = typeof obj.id === "string" ? obj.id.trim().slice(0, 80) : "";
+    if (!id) continue;
+    const deletedAt =
+      typeof obj.deletedAt === "number" && Number.isFinite(obj.deletedAt) ? Math.floor(obj.deletedAt) : null;
+    if (deletedAt === null || now - deletedAt >= TRASH_TTL_MS) continue;
+    const path = kind === "folder" && typeof obj.path === "string" ? normalizeFolder(obj.path) : undefined;
+    const fileIds =
+      kind === "folder" && Array.isArray(obj.fileIds)
+        ? Array.from(
+            new Set(obj.fileIds.filter((fid: unknown): fid is string => typeof fid === "string" && fid.length > 0)),
+          ).slice(0, MAX_CLOUD_FILES)
+        : undefined;
+    const subfolders =
+      kind === "folder" && path && Array.isArray(obj.subfolders)
+        ? Array.from(
+            new Set(
+              obj.subfolders
+                .map((s: unknown) => (typeof s === "string" ? normalizeFolder(s) : undefined))
+                .filter((s: string | undefined): s is string => Boolean(s && s.startsWith(`${path}/`))),
+            ),
+          )
+        : undefined;
+    const clean: DeletedTombstone = {
+      kind,
+      id,
+      ...(path ? { path } : {}),
+      ...(fileIds && fileIds.length > 0 ? { fileIds } : {}),
+      ...(subfolders && subfolders.length > 0 ? { subfolders } : {}),
+      deletedAt,
+    };
+    const key = `${kind}:${id}`;
+    const existing = byKey.get(key);
+    if (!existing || clean.deletedAt > existing.deletedAt) {
+      byKey.set(key, clean);
+    }
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => b.deletedAt - a.deletedAt)
+    .slice(0, MAX_TOMBSTONES);
+}
+
+export function parseStoredTombstones(raw: string | null, now = Date.now()): DeletedTombstone[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return normalizeDeletedTombstones(parsed, now);
+  } catch {
+    return [];
+  }
+}
+
+export function tombstoneFromTrashItem(item: TrashItem, now = Date.now()): DeletedTombstone {
+  const deletedAt = Math.max(Math.floor(now), Math.floor(item.deletedAt));
+  if (item.kind === "folder") {
+    const fileIds = item.files.map((f) => f.id).filter(Boolean);
+    return {
+      kind: "folder",
+      id: item.id,
+      path: item.path,
+      ...(fileIds.length > 0 ? { fileIds } : {}),
+      ...(item.subfolders && item.subfolders.length > 0 ? { subfolders: item.subfolders } : {}),
+      deletedAt,
+    };
+  }
+  return {
+    kind: item.kind,
+    id: item.id,
+    deletedAt,
+  };
+}
+
+export function clearMatchingTombstones(
+  tombstones: readonly DeletedTombstone[],
+  restored: TrashItem,
+): DeletedTombstone[] {
+  if (tombstones.length === 0) return [];
+  if (restored.kind === "folder") {
+    const restoredFileIds = new Set(restored.files.map((f) => f.id));
+    return tombstones.filter((t) => {
+      if (t.kind === "folder" && (t.id === restored.id || t.path === restored.path)) return false;
+      if (t.kind === "file" && restoredFileIds.has(t.id)) return false;
+      return true;
+    });
+  }
+  return tombstones.filter((t) => !(t.kind === restored.kind && t.id === restored.id));
+}
+
 function isStarterCode(file: IdeFile): boolean {
   const trimmed = file.code.trim();
   return trimmed === "" || trimmed === TEMPLATES[file.language].trim();
 }
 
-/** True when local storage only holds the initial untouched single starter file and no folders/templates/trash. */
-export function isDefaultBlankWorkspace(
-  files: readonly IdeFile[],
-  folders: readonly string[],
-  templates: readonly IdeTemplate[],
-  trash: readonly TrashItem[] = [],
-): boolean {
-  if (folders.length > 0 || templates.length > 0 || trash.length > 0) return false;
-  if (files.length !== 1) return false;
-  const f = files[0];
+export function isUntouchedStarterFile(f: IdeFile): boolean {
   return (
     !f.folder &&
     (f.name === "main" || f.name === "main.cpp") &&
@@ -66,6 +194,19 @@ export function isDefaultBlankWorkspace(
     !f.timer &&
     f.code.trim() === TEMPLATES.cpp.trim()
   );
+}
+
+/** True when local storage only holds the initial untouched single starter file and no folders/templates/trash/tombstones. */
+export function isDefaultBlankWorkspace(
+  files: readonly IdeFile[],
+  folders: readonly string[],
+  templates: readonly IdeTemplate[],
+  trash: readonly TrashItem[] = [],
+  tombstones: readonly DeletedTombstone[] = [],
+): boolean {
+  if (folders.length > 0 || templates.length > 0 || trash.length > 0 || tombstones.length > 0) return false;
+  if (files.length !== 1) return false;
+  return isUntouchedStarterFile(files[0]);
 }
 
 function fileSignature(f: IdeFile): string {
@@ -117,25 +258,53 @@ function normalizeTrashList(items: readonly TrashItem[] | undefined, now: number
   return out.slice(0, MAX_TRASH);
 }
 
+function recordMaxTimestamp(map: Map<string, number>, key: string, ts: number): void {
+  const prev = map.get(key);
+  if (prev === undefined || ts > prev) map.set(key, ts);
+}
+
+function lookupFolderDeletionAt(map: Map<string, number>, folderPath: string | undefined): number | undefined {
+  const clean = normalizeFolder(folderPath);
+  if (!clean) return undefined;
+  const parts = clean.split("/");
+  let maxAt: number | undefined;
+  let cur = "";
+  for (const part of parts) {
+    cur = cur ? `${cur}/${part}` : part;
+    const at = map.get(cur);
+    if (at !== undefined && (maxAt === undefined || at > maxAt)) maxAt = at;
+  }
+  return maxAt;
+}
+
 /**
  * Merge cloud workspace with local browser workspace without losing local-only or diverged edits:
  * - If cloud is empty, keeps local files/folders/templates/trash and marks `needsUpload: true`.
- * - If local is the untouched starter workspace, adopts cloud cleanly.
+ * - If local is the untouched starter workspace (with no trash or purge tombstones), adopts cloud cleanly.
+ * - Symmetric timestamp-wins tombstones: items moved to Trash or permanently purged locally before sign-in
+ *   suppress older cloud copies (and purged items are removed from cloud Trash), while newer remote edits
+ *   or restores still win over older deletions.
+ * - Auto-spawned untouched starter `main.cpp` created after deleting the last file is not uploaded into
+ *   a non-empty cloud workspace.
  * - For files present on both sides (matched by id or folder+name):
  *   - Identical content: merges histories, picks richer timer, keeps name/folder from newer `updatedAt`.
  *   - One side is untouched starter and the other has real code: real code wins.
  *   - Both sides have different real code: newer `updatedAt` wins (cloud wins on tie),
  *     and the losing version is preserved chronologically in `history` with `reason: "conflict"`.
- * - Files deleted on another device (`cloudTrash` newer than `localFile.updatedAt`) are not resurrected.
  * - Caps merged files to `MAX_CLOUD_FILES` so sync can never fail with HTTP 400.
  */
 export function mergeWorkspaces(
   local: { files: IdeFile[]; folders: string[]; templates: IdeTemplate[]; trash?: TrashItem[] },
   cloud: CloudWorkspaceData | null,
   now = Date.now(),
+  options?: MergeWorkspacesOptions,
 ): WorkspaceSnapshot & { needsUpload: boolean; conflictCount: number } {
+  const applyLocalDeletions = options?.applyLocalDeletions !== false;
   const localTrash = normalizeTrashList(local.trash, now);
   const cloudTrash = normalizeTrashList(cloud?.trash, now);
+  const activeTombstones = applyLocalDeletions ? normalizeDeletedTombstones(options?.tombstones, now) : [];
+  const effectiveLocalTrash = applyLocalDeletions ? localTrash : [];
+
   const cloudHasContent = Boolean(
     cloud && (cloud.files.length > 0 || cloud.folders.length > 0 || cloud.templates.length > 0 || cloudTrash.length > 0),
   );
@@ -146,12 +315,12 @@ export function mergeWorkspaces(
       folders: local.folders,
       templates: local.templates,
       trash: localTrash,
-      needsUpload: !isDefaultBlankWorkspace(local.files, local.folders, local.templates, localTrash),
+      needsUpload: !isDefaultBlankWorkspace(local.files, local.folders, local.templates, localTrash, activeTombstones),
       conflictCount: 0,
     };
   }
 
-  const localIsBlank = isDefaultBlankWorkspace(local.files, local.folders, local.templates, localTrash);
+  const localIsBlank = isDefaultBlankWorkspace(local.files, local.folders, local.templates, localTrash, activeTombstones);
   if (localIsBlank && cloud.files.length > 0) {
     return {
       files: cloud.files,
@@ -163,12 +332,77 @@ export function mergeWorkspaces(
     };
   }
 
-  const cloudTrashedFileDeletedAt = new Map<string, number>();
-  for (const item of cloudTrash) {
-    if (item.kind === "file") cloudTrashedFileDeletedAt.set(item.id, item.deletedAt);
+  const parsedCloudUpdatedAt = cloud.updatedAt ? Date.parse(cloud.updatedAt) : NaN;
+  const cloudFallbackUpdatedAt = Number.isFinite(parsedCloudUpdatedAt) && parsedCloudUpdatedAt > 0 ? parsedCloudUpdatedAt : 0;
+
+  // Build local deletion maps (Trash + 30-day permanent-delete tombstones) for symmetric suppression.
+  const localDeletedFileAt = new Map<string, number>();
+  const localDeletedFolderAt = new Map<string, number>();
+  const localDeletedTemplateAt = new Map<string, number>();
+  const purgedTrashAt = new Map<string, number>();
+
+  for (const item of effectiveLocalTrash) {
+    if (item.kind === "file") {
+      recordMaxTimestamp(localDeletedFileAt, item.id, item.deletedAt);
+    } else if (item.kind === "template") {
+      recordMaxTimestamp(localDeletedTemplateAt, item.id, item.deletedAt);
+    } else if (item.kind === "folder") {
+      recordMaxTimestamp(localDeletedFolderAt, item.path, item.deletedAt);
+      for (const sub of item.subfolders ?? []) recordMaxTimestamp(localDeletedFolderAt, sub, item.deletedAt);
+      for (const f of item.files) recordMaxTimestamp(localDeletedFileAt, f.id, item.deletedAt);
+    }
   }
 
-  const mergedFiles: IdeFile[] = cloud.files.map((f) => ({ ...f }));
+  for (const tomb of activeTombstones) {
+    recordMaxTimestamp(purgedTrashAt, `${tomb.kind}:${tomb.id}`, tomb.deletedAt);
+    if (tomb.kind === "file") {
+      recordMaxTimestamp(localDeletedFileAt, tomb.id, tomb.deletedAt);
+    } else if (tomb.kind === "template") {
+      recordMaxTimestamp(localDeletedTemplateAt, tomb.id, tomb.deletedAt);
+    } else if (tomb.kind === "folder") {
+      if (tomb.path) {
+        recordMaxTimestamp(localDeletedFolderAt, tomb.path, tomb.deletedAt);
+        recordMaxTimestamp(purgedTrashAt, `folder-path:${tomb.path}`, tomb.deletedAt);
+      }
+      for (const sub of tomb.subfolders ?? []) recordMaxTimestamp(localDeletedFolderAt, sub, tomb.deletedAt);
+      for (const fid of tomb.fileIds ?? []) recordMaxTimestamp(localDeletedFileAt, fid, tomb.deletedAt);
+    }
+  }
+
+  const cloudTrashedFileDeletedAt = new Map<string, number>();
+  const cloudTrashedTemplateDeletedAt = new Map<string, number>();
+  const cloudTrashedFolderDeletedAt = new Map<string, number>();
+  for (const item of cloudTrash) {
+    if (item.kind === "file") {
+      recordMaxTimestamp(cloudTrashedFileDeletedAt, item.id, item.deletedAt);
+    } else if (item.kind === "template") {
+      recordMaxTimestamp(cloudTrashedTemplateDeletedAt, item.id, item.deletedAt);
+    } else if (item.kind === "folder") {
+      recordMaxTimestamp(cloudTrashedFolderDeletedAt, item.path, item.deletedAt);
+      for (const sub of item.subfolders ?? []) recordMaxTimestamp(cloudTrashedFolderDeletedAt, sub, item.deletedAt);
+      for (const f of item.files) recordMaxTimestamp(cloudTrashedFileDeletedAt, f.id, item.deletedAt);
+    }
+  }
+
+  let needsUpload = false;
+  let conflictCount = 0;
+
+  // Suppress cloud files matched by local Trash / purge tombstones using timestamp-wins semantics.
+  const mergedFiles: IdeFile[] = [];
+  for (const cf of cloud.files) {
+    const fileDel = localDeletedFileAt.get(cf.id);
+    const folderDel = lookupFolderDeletionAt(localDeletedFolderAt, cf.folder);
+    const delAt =
+      fileDel !== undefined && folderDel !== undefined ? Math.max(fileDel, folderDel) : (fileDel ?? folderDel);
+    const itemUpdatedAt = cf.updatedAt ?? cloudFallbackUpdatedAt;
+    if (delAt !== undefined && delAt >= itemUpdatedAt) {
+      needsUpload = true;
+      continue;
+    }
+    mergedFiles.push({ ...cf });
+  }
+
+  const survivingCloudFilesCount = mergedFiles.length;
   const indexById = new Map<string, number>();
   const indexBySig = new Map<string, number>();
   mergedFiles.forEach((f, idx) => {
@@ -176,15 +410,35 @@ export function mergeWorkspaces(
     indexBySig.set(fileSignature(f), idx);
   });
 
-  let needsUpload = false;
-  let conflictCount = 0;
+  const hasLocalDeletionContext = effectiveLocalTrash.length > 0 || activeTombstones.length > 0;
 
   if (!localIsBlank) {
     for (const localFile of local.files) {
       const matchIdx = indexById.get(localFile.id) ?? indexBySig.get(fileSignature(localFile));
       if (matchIdx === undefined) {
+        // Starter placeholder guard: never upload an untouched starter file auto-spawned by deleting
+        // the last local file when the cloud workspace still has surviving files.
+        // (`autoSpawnedStarterId` is cleared by Compiler on first user edit, so it also covers custom default templates.)
+        const isAutoSpawnedPlaceholder =
+          (Boolean(options?.autoSpawnedStarterId) &&
+            localFile.id === options?.autoSpawnedStarterId &&
+            !localFile.folder &&
+            localFile.input === "" &&
+            localFile.expected === "" &&
+            !localFile.history?.length &&
+            !localFile.timer) ||
+          (local.files.length === 1 && hasLocalDeletionContext && isUntouchedStarterFile(localFile));
+        if (isAutoSpawnedPlaceholder && survivingCloudFilesCount > 0) {
+          continue;
+        }
+
         // Don't resurrect a file that another device deleted more recently than our last local edit.
-        const trashedAt = cloudTrashedFileDeletedAt.get(localFile.id);
+        const cloudFileDel = cloudTrashedFileDeletedAt.get(localFile.id);
+        const cloudFolderDel = lookupFolderDeletionAt(cloudTrashedFolderDeletedAt, localFile.folder);
+        const trashedAt =
+          cloudFileDel !== undefined && cloudFolderDel !== undefined
+            ? Math.max(cloudFileDel, cloudFolderDel)
+            : (cloudFileDel ?? cloudFolderDel);
         if (trashedAt !== undefined && trashedAt >= (localFile.updatedAt ?? 0)) {
           continue;
         }
@@ -285,37 +539,138 @@ export function mergeWorkspaces(
           .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
           .slice(0, MAX_CLOUD_FILES);
 
-  const folderSet = new Set<string>(cloud.folders);
+  // Track folders that still hold surviving files (including ancestors) so we never orphan active files.
+  const foldersWithSurvivingFiles = new Set<string>();
+  for (const f of finalFiles) {
+    const clean = normalizeFolder(f.folder);
+    if (!clean) continue;
+    const parts = clean.split("/");
+    let cur = "";
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      foldersWithSurvivingFiles.add(cur);
+    }
+  }
+
+  const folderSet = new Set<string>();
+  for (const folder of cloud.folders) {
+    const clean = normalizeFolder(folder);
+    if (!clean) continue;
+    const delAt = lookupFolderDeletionAt(localDeletedFolderAt, clean);
+    // Empty folders hold no per-folder updatedAt; suppress when locally deleted unless a surviving file lives inside.
+    if (delAt !== undefined && !foldersWithSurvivingFiles.has(clean)) {
+      needsUpload = true;
+      continue;
+    }
+    folderSet.add(clean);
+  }
   for (const folder of local.folders) {
-    if (!folderSet.has(folder)) {
-      folderSet.add(folder);
+    const clean = normalizeFolder(folder);
+    if (!clean) continue;
+    // Symmetric guard: do not resurrect an empty folder that another device moved to cloud Trash.
+    const cloudDelAt = lookupFolderDeletionAt(cloudTrashedFolderDeletedAt, clean);
+    if (cloudDelAt !== undefined && !foldersWithSurvivingFiles.has(clean)) {
+      continue;
+    }
+    if (!folderSet.has(clean)) {
+      folderSet.add(clean);
       needsUpload = true;
     }
   }
 
-  const tplIds = new Set(cloud.templates.map((t) => t.id));
-  const extraTemplates = local.templates.filter((t) => !tplIds.has(t.id));
-  if (extraTemplates.length > 0) needsUpload = true;
+  const mergedTemplates: IdeTemplate[] = [];
+  const tplIdxById = new Map<string, number>();
+  for (const ct of cloud.templates) {
+    const delAt = localDeletedTemplateAt.get(ct.id);
+    const tplUpdatedAt = ct.updatedAt ?? cloudFallbackUpdatedAt;
+    if (delAt !== undefined && delAt >= tplUpdatedAt) {
+      needsUpload = true;
+      continue;
+    }
+    tplIdxById.set(ct.id, mergedTemplates.length);
+    mergedTemplates.push({ ...ct });
+  }
+
+  for (const lt of local.templates) {
+    const existingIdx = tplIdxById.get(lt.id);
+    if (existingIdx !== undefined) {
+      const ct = mergedTemplates[existingIdx];
+      const localTime = lt.updatedAt ?? 0;
+      const cloudTime = ct.updatedAt ?? cloudFallbackUpdatedAt;
+      if (
+        localTime > cloudTime &&
+        (lt.name !== ct.name || lt.code !== ct.code || lt.language !== ct.language || Boolean(lt.isDefault) !== Boolean(ct.isDefault))
+      ) {
+        mergedTemplates[existingIdx] = { ...lt };
+        needsUpload = true;
+      }
+      continue;
+    }
+    const cloudTrashedAt = cloudTrashedTemplateDeletedAt.get(lt.id);
+    if (cloudTrashedAt !== undefined && cloudTrashedAt >= (lt.updatedAt ?? 0)) {
+      continue;
+    }
+    tplIdxById.set(lt.id, mergedTemplates.length);
+    mergedTemplates.push({ ...lt });
+    needsUpload = true;
+  }
 
   const mergedFolders = [...folderSet];
-  const mergedTemplates = [...cloud.templates, ...extraTemplates];
-
-  const activeFileIds = new Set(finalFiles.map((f) => f.id));
-  const activeTplIds = new Set(mergedTemplates.map((t) => t.id));
+  const activeFileById = new Map(finalFiles.map((f) => [f.id, f]));
+  const activeTplById = new Map(mergedTemplates.map((t) => [t.id, t]));
   const activeFolderSet = new Set(mergedFolders);
-  const cloudTrashIds = new Set(cloudTrash.map((t) => t.id));
 
+  // Filter cloud Trash against permanent-delete tombstones and locally restored items.
+  const survivingCloudTrash: TrashItem[] = [];
+  for (const ct of cloudTrash) {
+    const purgedAt =
+      purgedTrashAt.get(`${ct.kind}:${ct.id}`) ??
+      (ct.kind === "folder" ? purgedTrashAt.get(`folder-path:${ct.path}`) : undefined);
+    if (purgedAt !== undefined && purgedAt >= ct.deletedAt) {
+      needsUpload = true;
+      continue;
+    }
+    if (ct.kind === "file") {
+      const activeFile = activeFileById.get(ct.id);
+      if (activeFile && (activeFile.updatedAt ?? 0) > ct.deletedAt) {
+        needsUpload = true;
+        continue;
+      }
+    } else if (ct.kind === "template") {
+      const activeTpl = activeTplById.get(ct.id);
+      if (activeTpl && (activeTpl.updatedAt ?? 0) > ct.deletedAt) {
+        needsUpload = true;
+        continue;
+      }
+    } else if (ct.kind === "folder") {
+      if (activeFolderSet.has(ct.path)) {
+        const hasNewerFileInFolder =
+          ct.files.length === 0 ||
+          finalFiles.some((f) => {
+            const nf = normalizeFolder(f.folder);
+            return (nf === ct.path || Boolean(nf?.startsWith(`${ct.path}/`))) && (f.updatedAt ?? 0) > ct.deletedAt;
+          });
+        if (hasNewerFileInFolder) {
+          needsUpload = true;
+          continue;
+        }
+      }
+    }
+    survivingCloudTrash.push(ct);
+  }
+
+  const cloudTrashIds = new Set(survivingCloudTrash.map((t) => t.id));
   const extraTrash = localTrash.filter((t) => {
     if (cloudTrashIds.has(t.id)) return false;
-    // If another device already restored this item, don't resurrect it into trash.
-    if (t.kind === "file" && activeFileIds.has(t.id)) return false;
-    if (t.kind === "template" && activeTplIds.has(t.id)) return false;
+    // If a newer remote edit/restore kept this item active, don't keep it in Trash.
+    if (t.kind === "file" && activeFileById.has(t.id)) return false;
+    if (t.kind === "template" && activeTplById.has(t.id)) return false;
     if (t.kind === "folder" && activeFolderSet.has(t.path)) return false;
     return true;
   });
   if (extraTrash.length > 0) needsUpload = true;
 
-  const mergedTrash = [...cloudTrash, ...extraTrash]
+  const mergedTrash = [...survivingCloudTrash, ...extraTrash]
     .sort((a, b) => b.deletedAt - a.deletedAt)
     .slice(0, MAX_TRASH);
 

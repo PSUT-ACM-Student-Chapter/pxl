@@ -114,7 +114,8 @@ export async function canAccessContestSession(
 // Format: base64url(payloadJson).hmac(payloadB64)
 // ---------------------------------------------------------------------------
 
-const IDE_TOKEN_TTL_MS = 12 * 3600_000;
+export const IDE_TOKEN_TTL_MS = 12 * 3600_000;
+export const IDE_COOKIE_TOKEN_TTL_MS = 2 * 3600_000;
 
 type IdeIdentityPayload = {
   uid: string;
@@ -123,20 +124,33 @@ type IdeIdentityPayload = {
   caps?: IdeCapability[];
 };
 
-export function mintIdeToken(
+export function mintIdeTokenWithExpiry(
   user: Pick<User, "id" | "sessionVersion">,
-  claims?: { caps?: readonly IdeCapability[] },
-): string {
+  claims?: { caps?: readonly IdeCapability[]; ttlMs?: number },
+  now = Date.now(),
+): { token: string; expiresAt: string; expiresAtMs: number } {
   const caps = claims?.caps?.length ? Array.from(new Set(claims.caps)) : undefined;
+  const ttlMs =
+    typeof claims?.ttlMs === "number" && Number.isFinite(claims.ttlMs) && claims.ttlMs > 0
+      ? Math.min(Math.floor(claims.ttlMs), IDE_TOKEN_TTL_MS)
+      : IDE_TOKEN_TTL_MS;
+  const exp = now + ttlMs;
   const payload: IdeIdentityPayload = {
     uid: user.id,
     v: user.sessionVersion,
-    exp: Date.now() + IDE_TOKEN_TTL_MS,
+    exp,
     ...(caps ? { caps } : {}),
   };
   const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = hmac(`ide-token:${b64}`);
-  return `${b64}.${sig}`;
+  return { token: `${b64}.${sig}`, expiresAt: new Date(exp).toISOString(), expiresAtMs: exp };
+}
+
+export function mintIdeToken(
+  user: Pick<User, "id" | "sessionVersion">,
+  claims?: { caps?: readonly IdeCapability[]; ttlMs?: number },
+): string {
+  return mintIdeTokenWithExpiry(user, claims).token;
 }
 
 export async function verifyIdeToken(token: string | null | undefined) {

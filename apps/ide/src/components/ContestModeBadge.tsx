@@ -44,6 +44,7 @@ export function ContestModeBadge({
   globalContestOpen,
   onJoinWithCode,
   onDisconnectArena,
+  onBeforeSignIn,
 }: {
   arenaOrigin: string;
   returnOrigin?: string | null;
@@ -57,6 +58,7 @@ export function ContestModeBadge({
   globalContestOpen: boolean;
   onJoinWithCode: (code: string) => void;
   onDisconnectArena: () => void;
+  onBeforeSignIn?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [codeDraft, setCodeDraft] = useState("");
@@ -111,6 +113,7 @@ export function ContestModeBadge({
       ) : globalContestOpen && !user ? (
         <a
           href={launchUrl}
+          onClick={onBeforeSignIn}
           className="inline-flex h-8 items-center gap-1.5 border-2 border-amber bg-amber/20 px-2 font-mono text-xs font-bold text-amber hover:bg-amber hover:text-navy"
           title="An ACM Contest Mode session is active — sign in with Arena to join"
         >
@@ -142,6 +145,7 @@ export function ContestModeBadge({
       ) : (
         <a
           href={launchUrl}
+          onClick={onBeforeSignIn}
           className="inline-flex h-8 items-center gap-1.5 border-2 border-paper/40 px-2 font-mono text-xs text-paper/85 hover:border-phosphor hover:text-phosphor"
           title="Sign in with your PXL Arena account to sync your files across devices"
         >
@@ -246,7 +250,14 @@ export function ContestModeBadge({
                 </button>
               </form>
               <div className="border-t border-line/20 pt-2">
-                <button type="button" onClick={onDisconnectArena} className="text-[11px] text-signal hover:underline">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onDisconnectArena();
+                  }}
+                  className="text-[11px] text-signal hover:underline"
+                >
                   Disconnect Arena account
                 </button>
               </div>
