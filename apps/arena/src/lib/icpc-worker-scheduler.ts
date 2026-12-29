@@ -33,6 +33,7 @@ import {
 } from "./icpc-coordinator-client";
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
+import { getIcpcScalingSettingsSync } from "./icpc-scaling-settings";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
 import { LeaseExpirationMinHeap } from "./icpc-lease-heap";
 import {
@@ -2990,7 +2991,8 @@ export async function runIdeCodeOnNativeWorkers(params: {
     };
   }
 
-  if (ideWaiters.size >= MAX_IDE_WAITERS) {
+  const maxWaiters = getIcpcScalingSettingsSync().maxIdeWaiters || MAX_IDE_WAITERS;
+  if (ideWaiters.size >= maxWaiters) {
     return { ok: false, error: "Too many concurrent IDE runs right now. Please try again shortly." };
   }
 

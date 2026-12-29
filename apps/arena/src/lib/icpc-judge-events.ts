@@ -28,7 +28,7 @@ type SubscriptionEntry = {
   onEvict?: () => void;
 };
 
-export const MAX_LISTENERS_PER_CONTEST = 64;
+export const MAX_LISTENERS_PER_CONTEST = 256;
 export const MAX_LISTENERS_PER_ACTOR = 4;
 export const MAX_TRACKED_CONTESTS = 128;
 

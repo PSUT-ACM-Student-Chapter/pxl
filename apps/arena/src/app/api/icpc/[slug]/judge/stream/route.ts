@@ -3,6 +3,10 @@ import {
   isIcpcJudgeActorStillAuthorized,
   resolveIcpcJudgeActor,
 } from "@/lib/icpc-judge-auth";
+import {
+  jitteredSseLifetimeMs,
+  SSE_KEEPALIVE_FRAME,
+} from "@/lib/icpc-contestant-events";
 import { subscribeIcpcJudgeEvents, type IcpcJudgeEvent } from "@/lib/icpc-judge-events";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +14,6 @@ export const dynamic = "force-dynamic";
 const KEEPALIVE_MS = 25_000;
 const AUTH_RECHECK_EVERY_TICKS = 3; // Re-verify auth roughly every 75s on open streams
 const MAX_CONSECUTIVE_AUTH_ERRORS = 2;
-const MAX_STREAM_MS = 30 * 60_000; // Bound max stream lifetime; EventSource auto-reconnects if still authorized
 const encoder = new TextEncoder();
 
 /**
@@ -40,15 +43,16 @@ export async function GET(
   }
 
   const nowMs = Date.now();
+  const maxStreamMs = jitteredSseLifetimeMs();
   const seatRemainingMs =
-    actor.kind === "seat" ? Date.parse(actor.seatExpiresAtIso) - nowMs : MAX_STREAM_MS;
+    actor.kind === "seat" ? Date.parse(actor.seatExpiresAtIso) - nowMs : maxStreamMs;
   if (!Number.isFinite(seatRemainingMs) || seatRemainingMs <= 0) {
     return Response.json(
       { ok: false, error: "Unauthorized." },
       { status: 401, headers: { "Cache-Control": "private, no-store" } },
     );
   }
-  const streamLifetimeMs = Math.max(1_000, Math.min(MAX_STREAM_MS, seatRemainingMs));
+  const streamLifetimeMs = Math.max(1_000, Math.min(maxStreamMs, seatRemainingMs));
 
   // Capture identity once during request handling so periodic checks never depend on cookies() / React.cache().
   const identity =
@@ -64,13 +68,17 @@ export async function GET(
       let keepaliveTicks = 0;
       let consecutiveAuthErrors = 0;
 
-      const sendRaw = (chunk: string) => {
+      const sendBytes = (bytes: Uint8Array) => {
         if (closed) return;
         try {
-          controller.enqueue(encoder.encode(chunk));
+          controller.enqueue(bytes);
         } catch {
           teardown();
         }
+      };
+
+      const sendRaw = (chunk: string) => {
+        sendBytes(encoder.encode(chunk));
       };
 
       const onEvent = (evt: IcpcJudgeEvent) => {
@@ -107,6 +115,9 @@ export async function GET(
       });
 
       lifetimeTimer = setTimeout(teardown, streamLifetimeMs);
+      if (typeof lifetimeTimer === "object" && "unref" in lifetimeTimer && typeof lifetimeTimer.unref === "function") {
+        lifetimeTimer.unref();
+      }
 
       keepaliveTimer = setInterval(() => {
         if (closed) return;
@@ -119,7 +130,7 @@ export async function GET(
               if (!stillAuthorized) {
                 teardown();
               } else {
-                sendRaw(": keepalive\n\n");
+                sendBytes(SSE_KEEPALIVE_FRAME);
               }
             })
             .catch(() => {
@@ -128,13 +139,16 @@ export async function GET(
               if (consecutiveAuthErrors >= MAX_CONSECUTIVE_AUTH_ERRORS) {
                 teardown();
               } else {
-                sendRaw(": keepalive\n\n");
+                sendBytes(SSE_KEEPALIVE_FRAME);
               }
             });
           return;
         }
-        sendRaw(": keepalive\n\n");
+        sendBytes(SSE_KEEPALIVE_FRAME);
       }, KEEPALIVE_MS);
+      if (typeof keepaliveTimer === "object" && "unref" in keepaliveTimer && typeof keepaliveTimer.unref === "function") {
+        keepaliveTimer.unref();
+      }
 
       cleanup = teardown;
       request.signal.addEventListener("abort", teardown, { once: true });

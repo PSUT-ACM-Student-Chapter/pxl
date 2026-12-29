@@ -89,7 +89,7 @@ type PendingBatch = {
   timer: ReturnType<typeof setTimeout> | null;
 };
 
-export const MAX_BALLOON_LISTENERS_PER_CONTEST = 64;
+export const MAX_BALLOON_LISTENERS_PER_CONTEST = 256;
 export const MAX_BALLOON_LISTENERS_PER_ACTOR = 3;
 export const MAX_BALLOON_TRACKED_CONTESTS = 128;
 export const BALLOON_COALESCE_WINDOW_MS = 250;

@@ -66,6 +66,7 @@ import {
   parseCodeArchivePolicy,
   type IcpcCodeArchivePolicy,
 } from "./icpc-code-policy";
+import { getIcpcScalingSettings } from "./icpc-scaling-settings";
 import { getKv } from "./kv";
 
 export { computeDomjudgeFreezeBeforeEndMs, DOMJUDGE_DURATION_HEADROOM_MS };
@@ -433,7 +434,10 @@ export async function computeCachedContestScoreboard(
   ) => PreSerializedEtagPayload;
 }> {
   const freezeCutoffMs = effective.isEffectivelyFrozen ? effective.effectiveFreezeCutoffMs : null;
-  const ttlMs = opts.ttlMs ?? SCOREBOARD_CACHE_TTL_MS;
+  const ttlMs =
+    opts.ttlMs ??
+    (await getIcpcScalingSettings().catch(() => null))?.scoreboardCacheTtlMs ??
+    SCOREBOARD_CACHE_TTL_MS;
   const viewKey = opts.publicOnly ? "public" : "staff";
   const isNative = isNativeBackedContest(contest.judgeBackend);
 
