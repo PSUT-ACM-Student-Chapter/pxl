@@ -94,6 +94,7 @@ func TestLocalUIServerSecurityAndPairing(t *testing.T) {
 	defer mockArena.Close()
 
 	baseCfg := DefaultWorkerConfig("/tmp/cas")
+	baseCfg.Arenas = mockArena.URL
 	baseCfg.PeerSite = "psut-lab-a"
 	state := NewRuntimeState("0.5.0", "/tmp/pxl-worker.env", baseCfg)
 	var applied WorkerConfig
@@ -142,22 +143,28 @@ func TestLocalUIServerSecurityAndPairing(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin POST, got %d", respCross.StatusCode)
 	}
 
-	// 4. Reject invalid Arena URLs (userinfo / query / bad scheme).
-	badSetup, _ := json.Marshal(map[string]any{
-		"authMode":    "pair",
-		"pairingCode": "123-456",
-		"arenas":      "https://user:pass@arena.example?foo=bar",
-	})
-	reqBadURL, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/setup", bytes.NewReader(badSetup))
-	reqBadURL.Header.Set("Content-Type", "application/json")
-	reqBadURL.Header.Set("X-PXL-CSRF", srv.CSRFToken())
-	respBadURL, err := http.DefaultClient.Do(reqBadURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	respBadURL.Body.Close()
-	if respBadURL.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 on invalid Arena URL, got %d", respBadURL.StatusCode)
+	// 4. Reject invalid Arena URLs (userinfo / query / metadata IP) and untrusted pairing hosts (SSRF).
+	for _, badArena := range []string{
+		"https://user:pass@arena.example?foo=bar",
+		"http://169.254.169.254",
+		"https://untrusted-ssrf.example",
+	} {
+		badSetup, _ := json.Marshal(map[string]any{
+			"authMode":    "pair",
+			"pairingCode": "123-456",
+			"arenas":      badArena,
+		})
+		reqBadURL, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/setup", bytes.NewReader(badSetup))
+		reqBadURL.Header.Set("Content-Type", "application/json")
+		reqBadURL.Header.Set("X-PXL-CSRF", srv.CSRFToken())
+		respBadURL, err := http.DefaultClient.Do(reqBadURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respBadURL.Body.Close()
+		if respBadURL.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 on invalid/untrusted Arena URL %q, got %d", badArena, respBadURL.StatusCode)
+		}
 	}
 
 	// 5. Valid 6-digit pairing with blank name does NOT send OS hostname override, preserves PeerSite & Admin name, saves secret, and NEVER echoes it in /api/status.

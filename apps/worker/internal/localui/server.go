@@ -34,11 +34,12 @@ type Controls struct {
 
 // Server serves the loopback-only embedded Local Web UI for zero-CLI worker setup and monitoring (#731).
 type Server struct {
-	state       *RuntimeState
-	controls    Controls
-	csrfToken   string
-	scriptNonce string
-	indexBytes  []byte
+	state              *RuntimeState
+	controls           Controls
+	csrfToken          string
+	scriptNonce        string
+	indexBytes         []byte
+	trustedPairOrigins map[string]string
 }
 
 func randomHexToken(nBytes int) string {
@@ -52,12 +53,30 @@ func NewServer(state *RuntimeState, controls Controls) *Server {
 	nonce := randomHexToken(16)
 	rendered := strings.Replace(embeddedIndexHTML, "__PXL_CSRF_TOKEN__", csrf, 1)
 	rendered = strings.Replace(rendered, "__PXL_SCRIPT_NONCE__", nonce, 1)
+
+	// Immutable allowlist of Arena origins that POST /api/setup may contact synchronously
+	// during 6-digit pairing (prevents SSRF to arbitrary hosts from HTTP request bodies).
+	trusted := map[string]string{
+		"https://arena.psutacm.com":     "https://arena.psutacm.com",
+		"https://arena-dev.psutacm.com": "https://arena-dev.psutacm.com",
+		"http://localhost:3000":         "http://localhost:3000",
+		"http://127.0.0.1:3000":         "http://127.0.0.1:3000",
+	}
+	if state != nil {
+		for _, raw := range strings.Split(state.ConfigCopy().Arenas, ",") {
+			if valid, err := client.ValidateArenaURL(raw); err == nil {
+				trusted[strings.ToLower(valid)] = valid
+			}
+		}
+	}
+
 	return &Server{
-		state:       state,
-		controls:    controls,
-		csrfToken:   csrf,
-		scriptNonce: nonce,
-		indexBytes:  []byte(rendered),
+		state:              state,
+		controls:           controls,
+		csrfToken:          csrf,
+		scriptNonce:        nonce,
+		indexBytes:         []byte(rendered),
+		trustedPairOrigins: trusted,
 	}
 }
 
@@ -296,9 +315,17 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter the 6-digit pairing code from Arena Admin Studio."})
 			return
 		}
+		trustedOrigin, ok := s.trustedPairOrigins[strings.ToLower(cleanEndpoints[0])]
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":    false,
+				"error": "Pairing codes can only be redeemed against https://arena.psutacm.com, https://arena-dev.psutacm.com, or Arena URLs pre-configured in PXL_ARENAS / pxl-worker.env. For a custom host, restart with PXL_ARENAS=<url> or use the Worker Token tab.",
+			})
+			return
+		}
 		pairCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		// Only override the Admin's chosen worker name when the operator explicitly typed one.
-		paired, err := client.PairWithCode(pairCtx, cleanEndpoints[0], code, strings.TrimSpace(req.Name))
+		paired, err := client.PairWithCode(pairCtx, trustedOrigin, code, strings.TrimSpace(req.Name))
 		cancel()
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})

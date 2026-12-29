@@ -611,7 +611,7 @@ type PairResponse struct {
 }
 
 // ValidateArenaURL validates a worker's Arena base URL (strictly http/https, non-empty host,
-// no embedded credentials, query string, or fragment).
+// no embedded credentials, query string, or fragment, and blocks cloud metadata / link-local IPs).
 func ValidateArenaURL(raw string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if base == "" {
@@ -623,6 +623,12 @@ func ValidateArenaURL(raw string) (string, error) {
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", fmt.Errorf("arena URL %q must not contain credentials, query parameters, or fragments", raw)
+	}
+	hostname := strings.Trim(strings.ToLower(parsed.Hostname()), "[]")
+	if ip := net.ParseIP(hostname); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || hostname == "fd00:ec2::254" {
+			return "", fmt.Errorf("arena URL host %q is not allowed", hostname)
+		}
 	}
 	return base, nil
 }
