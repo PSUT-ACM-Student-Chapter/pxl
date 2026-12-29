@@ -1,0 +1,134 @@
+name: ICPC Lab CI & Releases
+
+on:
+  pull_request:
+    paths:
+      - "tools/icpc-lab/**"
+      - ".github/workflows/icpc-lab.yml"
+      - ".github/workflows/icpc-lab-release.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "tools/icpc-lab/**"
+      - ".github/workflows/icpc-lab.yml"
+      - ".github/workflows/icpc-lab-release.yml"
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. icpc-lab-v0.1.0) to publish standalone cross-platform binaries"
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag (e.g. icpc-lab-v0.1.0) to publish standalone binaries on GitHub Releases"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: icpc-lab-ci-${{ github.ref }}-${{ inputs.release_tag || 'ci' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/icpc-lab
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Vet & compile-check (Linux, macOS & Windows)
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=darwin GOARCH=arm64 go vet ./...
+      - name: Test (with race detector)
+        run: go test -race -v ./...
+      - name: Build standalone cross-platform binaries
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          mkdir -p dist
+          if [ -n "$RELEASE_TAG" ]; then
+            if ! [[ "$RELEASE_TAG" =~ ^icpc-lab-v[0-9A-Za-z._-]+$ ]]; then
+              echo "Error: release_tag must match icpc-lab-v* (got: $RELEASE_TAG)" >&2
+              exit 1
+            fi
+            VER="$RELEASE_TAG"
+          else
+            VER="dev"
+          fi
+          LDFLAGS="-s -w -X main.Version=${VER}"
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/icpc-lab-linux-amd64 ./cmd/icpc-lab
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/icpc-lab-linux-arm64 ./cmd/icpc-lab
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/icpc-lab-darwin-arm64 ./cmd/icpc-lab
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/icpc-lab-darwin-amd64 ./cmd/icpc-lab
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o dist/icpc-lab-windows-amd64.exe ./cmd/icpc-lab
+          (cd dist && sha256sum icpc-lab-linux-amd64 icpc-lab-linux-arm64 icpc-lab-darwin-arm64 icpc-lab-darwin-amd64 icpc-lab-windows-amd64.exe > SHA256SUMS.txt)
+      - name: Smoke test Linux binary & launcher script
+        run: |
+          bash -n start-lab.sh
+          ./dist/icpc-lab-linux-amd64 version
+          ./dist/icpc-lab-linux-amd64 help
+      - name: Upload standalone release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: icpc-lab-release-assets
+          path: |
+            tools/icpc-lab/dist/icpc-lab-linux-amd64
+            tools/icpc-lab/dist/icpc-lab-linux-arm64
+            tools/icpc-lab/dist/icpc-lab-darwin-arm64
+            tools/icpc-lab/dist/icpc-lab-darwin-amd64
+            tools/icpc-lab/dist/icpc-lab-windows-amd64.exe
+            tools/icpc-lab/dist/SHA256SUMS.txt
+          retention-days: 30
+
+  release:
+    needs: test
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: icpc-lab-release-assets
+          path: release-assets
+      - name: Publish public GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release_tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if ! [[ "$TAG" =~ ^icpc-lab-v[0-9A-Za-z._-]+$ ]]; then
+            echo "Error: release tag must match icpc-lab-v* (got: $TAG)" >&2
+            exit 1
+          fi
+          NOTES="Standalone PXL ICPC Lab binaries with embedded Live Web UI & Topology Canvas (zero repo clone, zero Docker, zero Node required).
+
+          ### Quick Start (No Repo Needed)
+          1. Download the binary for your OS below.
+          2. In your staging/LAN Arena, open **Admin → Load-Test Studio** and click **Download .lab-manifest.json**.
+          3. Run \`./icpc-lab serve --manifest ./lab-manifest.json\` (or run \`./icpc-lab serve\` and drop the manifest into http://127.0.0.1:7070).
+
+          ### Included Assets
+          - \`icpc-lab-linux-amd64\` / \`icpc-lab-linux-arm64\` — Static Linux binaries
+          - \`icpc-lab-darwin-arm64\` / \`icpc-lab-darwin-amd64\` — macOS Apple Silicon & Intel binaries
+          - \`icpc-lab-windows-amd64.exe\` — Native Windows binary
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for verification"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --target "$TARGET_SHA" \
+              --title "PXL ICPC Lab $TAG (Standalone Live UI)" \
+              --notes "$NOTES"
+          fi

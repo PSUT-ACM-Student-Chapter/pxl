@@ -49,6 +49,9 @@ type LoadConfig struct {
 	DupRetryPct       int            `json:"dupRetryPct"`
 	ReuseMemo         bool           `json:"reuseMemo"`
 	TargetRatioLanPct int            `json:"targetRatioLanPct"`
+	PollIntervalSec   int            `json:"pollIntervalSec"`
+	HiddenTabPct      int            `json:"hiddenTabPct"`
+	FetchPDF          bool           `json:"fetchPdf"`
 	Mix               corpus.Mix     `json:"mix"`
 	AutoRamp          AutoRampConfig `json:"autoRamp"`
 }
@@ -61,6 +64,9 @@ func DefaultLoadConfig() LoadConfig {
 		DupRetryPct:       5,
 		ReuseMemo:         false,
 		TargetRatioLanPct: 0,
+		PollIntervalSec:   0,
+		HiddenTabPct:      0,
+		FetchPDF:          false,
 		Mix:               corpus.DefaultMix(),
 		AutoRamp: AutoRampConfig{
 			Enabled:         false,
@@ -103,6 +109,42 @@ func (c *LoadConfig) Clamp() {
 	}
 	if c.TargetRatioLanPct > 100 {
 		c.TargetRatioLanPct = 100
+	}
+	if c.PollIntervalSec < 0 {
+		c.PollIntervalSec = 0
+	}
+	if c.PollIntervalSec > 60 {
+		c.PollIntervalSec = 60
+	}
+	if c.HiddenTabPct < 0 {
+		c.HiddenTabPct = 0
+	}
+	if c.HiddenTabPct > 100 {
+		c.HiddenTabPct = 100
+	}
+	if c.Mix.AC < 0 {
+		c.Mix.AC = 0
+	}
+	if c.Mix.WA < 0 {
+		c.Mix.WA = 0
+	}
+	if c.Mix.TLE < 0 {
+		c.Mix.TLE = 0
+	}
+	if c.Mix.MLE < 0 {
+		c.Mix.MLE = 0
+	}
+	if c.Mix.RTE < 0 {
+		c.Mix.RTE = 0
+	}
+	if c.Mix.CE < 0 {
+		c.Mix.CE = 0
+	}
+	if c.Mix.GrayZone < 0 {
+		c.Mix.GrayZone = 0
+	}
+	if c.Mix.Killer < 0 {
+		c.Mix.Killer = 0
 	}
 	if c.AutoRamp.StepSubsPerMin <= 0 {
 		c.AutoRamp.StepSubsPerMin = 40
@@ -210,9 +252,25 @@ type Stats struct {
 	IdeShed503          int64            `json:"ideShed503"`
 	IdeRateLimited429   int64            `json:"ideRateLimited429"`
 	IdeErrors           int64            `json:"ideErrors"`
+	PollRequests        int64            `json:"pollRequests"`
+	PollConditional     int64            `json:"pollConditional"`
+	Poll304             int64            `json:"poll304"`
+	PollErrors          int64            `json:"pollErrors"`
+	ReadPollErrors      int64            `json:"readPollErrors"`
+	LowChurnPollCond    int64            `json:"lowChurnPollCond"`
+	LowChurnPoll304     int64            `json:"lowChurnPoll304"`
+	LowChurnCacheHitPct float64          `json:"lowChurnCacheHitPct"`
+	CacheHitRatioPct    float64          `json:"cacheHitRatioPct"`
+	StateP95Ms          int64            `json:"stateP95Ms"`
+	ScoreboardP95Ms     int64            `json:"scoreboardP95Ms"`
+	PdfRequests         int64            `json:"pdfRequests"`
+	PdfErrors           int64            `json:"pdfErrors"`
 	ErrorRatePct        float64          `json:"errorRatePct"`
 	VerdictCounts       map[string]int64 `json:"verdictCounts"`
 }
+
+// ErrEngineRunning is returned when an operation (such as swapping manifests) requires stopping load first.
+var ErrEngineRunning = fmt.Errorf("engine is running; stop load first")
 
 type ManifestSummary struct {
 	Loaded               bool   `json:"loaded"`
@@ -228,6 +286,8 @@ type ManifestSummary struct {
 	ProblemCount         int    `json:"problemCount"`
 	TeamCount            int    `json:"teamCount"`
 	HasWorkerTokens      bool   `json:"hasWorkerTokens"`
+	HasArenaControl      bool   `json:"hasArenaControl"`
+	HasTelemetryBridge   bool   `json:"hasTelemetryBridge"`
 }
 
 // Snapshot is the complete JSON payload returned by GET /api/state to the Live Web UI.
@@ -242,6 +302,8 @@ type Snapshot struct {
 	Series            []MetricSample                  `json:"series"`
 	Invariants        []InvariantCheck                `json:"invariants"`
 	ArenaHealth       ArenaHealthStatus               `json:"arenaHealth"`
+	ArenaControl      *ArenaControlStatus             `json:"arenaControl,omitempty"`
+	TelemetryBridge   TelemetryBridgeStatus           `json:"telemetryBridge"`
 	LanHealth         SidecarHealthStatus             `json:"lanHealth"`
 	CasProxyHealth    SidecarHealthStatus             `json:"casProxyHealth"`
 	ClusterSyncHealth SidecarHealthStatus             `json:"clusterSyncHealth"`
@@ -314,33 +376,44 @@ type Engine struct {
 	httpClient *http.Client
 	sseClient  *http.Client
 
-	mu       sync.RWMutex
-	closed   bool
-	manifest *Manifest
-	toxi     *toxiproxy.Client
-	cfg      LoadConfig
+	lifecycleMu sync.Mutex // serializes Start / StopLoad / Close / SetManifest transitions
+	mu          sync.RWMutex
+	closed      bool
+	manifest    *Manifest
+	toxi        *toxiproxy.Client
+	cfg         LoadConfig
 
 	running        bool
 	startedAt      *time.Time
 	activeScenario string
+	runCtx         context.Context
 	runCancel      context.CancelFunc
 	runWg          sync.WaitGroup
 	burstWg        sync.WaitGroup
+
+	// Optional CLI override for Arena live telemetry bridge
+	telemetryURLOverride   string
+	telemetryTokenOverride string
+	telemetryBridge        TelemetryBridgeStatus
+	telemetryInFlight      atomic.Bool
+	discoveredPdfURL       string
+	arenaControl           *ArenaControlStatus
 
 	// Background health sampler lifecycle
 	bgCancel context.CancelFunc
 	bgWg     sync.WaitGroup
 
 	// SSE dynamic pool management (protected by sseMu)
-	sseMu           sync.Mutex
-	sseCancels      []context.CancelFunc
-	sseWg           sync.WaitGroup
-	coveredTeamCap  atomic.Int64 // number of leading teams with active SSE verdict listeners
+	sseMu          sync.Mutex
+	sseCancels     []context.CancelFunc
+	sseWg          sync.WaitGroup
+	coveredTeamCap atomic.Int64 // number of leading teams with active SSE verdict listeners
 
 	// Metrics & tracked submissions
 	nonceCounter atomic.Int64
 	teamCursor   atomic.Uint64
 	probCursor   atomic.Uint64
+	pollCursor   atomic.Uint64
 	sseConnected atomic.Int64
 
 	submitAttempts      int64
@@ -361,10 +434,29 @@ type Engine struct {
 	ideShed503          int64
 	ideRateLimited429   int64
 	ideErrors           int64
+	pollRequests        int64
+	pollConditional     int64
+	poll304             int64
+	pollErrors          int64
+	lowChurnPollCond    int64
+	lowChurnPoll304     int64
+	statePollCount      int64
+	statePoll304        int64
+	statePollErr        int64
+	boardPollCount      int64
+	boardPoll304        int64
+	boardPollErr        int64
+	clarsPollCount      int64
+	clarsPoll304        int64
+	clarsPollErr        int64
+	pdfRequests         int64
+	pdfErrors           int64
 	verdictCounts       map[string]int64
 	submitLat           latencyRing
 	verdictLat          latencyRing
 	scoreboardLagLat    latencyRing
+	stateLat            latencyRing
+	scoreboardLat       latencyRing
 	trackedSubs         map[string]*trackedSubmission
 	trackedOrder        []string
 	mismatches          []VerdictMismatch
@@ -418,6 +510,8 @@ func New(m *Manifest) (*Engine, error) {
 		submitLat:        newLatencyRing(maxLatencyWindow),
 		verdictLat:       newLatencyRing(maxLatencyWindow),
 		scoreboardLagLat: newLatencyRing(maxLatencyWindow),
+		stateLat:         newLatencyRing(maxLatencyWindow),
+		scoreboardLat:    newLatencyRing(maxLatencyWindow),
 		trackedSubs:      map[string]*trackedSubmission{},
 		prevSampleAt:     time.Now(),
 	}
@@ -438,11 +532,13 @@ func New(m *Manifest) (*Engine, error) {
 
 // Close stops all active load, SSE streams, zombie workers, and background pollers.
 func (e *Engine) Close() {
+	e.lifecycleMu.Lock()
 	e.mu.Lock()
 	e.closed = true
 	e.mu.Unlock()
+	e.stopLoadLocked(false)
+	e.lifecycleMu.Unlock()
 
-	e.StopLoad()
 	e.burstWg.Wait()
 	e.reconcileSSEPool(0)
 	e.sseWg.Wait()
@@ -455,27 +551,74 @@ func (e *Engine) Close() {
 	e.sseClient.CloseIdleConnections()
 }
 
-func (e *Engine) SetManifest(m *Manifest) error {
+func (e *Engine) setManifest(m *Manifest, onlyIfEmpty bool) (bool, error) {
 	if err := m.Validate(); err != nil {
-		return err
+		return false, err
 	}
 	var tc *toxiproxy.Client
 	if m.ToxiproxyURL != "" {
 		var err error
 		tc, err = toxiproxy.New(m.ToxiproxyURL)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 	cp := *m
 	cp.Problems = append([]ProblemRef(nil), m.Problems...)
 	cp.Teams = append([]TeamRef(nil), m.Teams...)
+
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+
+	// Wait for any standalone TriggerBurst goroutines tied to the prior manifest before swapping.
+	e.burstWg.Wait()
+
 	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return false, fmt.Errorf("engine is closed")
+	}
+	if e.running {
+		e.mu.Unlock()
+		return false, ErrEngineRunning
+	}
+	if onlyIfEmpty && e.manifest != nil {
+		e.mu.Unlock()
+		return false, nil
+	}
+	replacing := e.manifest != nil
 	e.manifest = &cp
 	e.toxi = tc
+	e.discoveredPdfURL = ""
+	e.arenaControl = nil
+	e.telemetryBridge = TelemetryBridgeStatus{}
+	e.arenaHealth = ArenaHealthStatus{}
+	e.lanHealth = SidecarHealthStatus{}
+	e.casProxyHealth = SidecarHealthStatus{}
+	e.clusterSyncHealth = SidecarHealthStatus{}
+	e.parity = ParityStatus{}
+	e.toxiProxies = nil
+	if replacing {
+		e.resetStatsLocked()
+	}
 	e.mu.Unlock()
+
+	// Tear down any lingering SSE watchers or zombie worker tied to a previous contest manifest.
+	e.zombie.Stop()
+	e.reconcileSSEPool(0)
+
 	e.addEvent("info", fmt.Sprintf("Loaded manifest for contest %q (%d problems, %d teams) -> %s", cp.ContestSlug, len(cp.Problems), len(cp.Teams), cp.TargetURL))
-	return nil
+	return true, nil
+}
+
+func (e *Engine) SetManifest(m *Manifest) error {
+	_, err := e.setManifest(m, false)
+	return err
+}
+
+// SetManifestIfEmpty atomically installs m only if no manifest is currently loaded.
+func (e *Engine) SetManifestIfEmpty(m *Manifest) (bool, error) {
+	return e.setManifest(m, true)
 }
 
 // Manifest returns a copy of the loaded manifest (or nil if none).
@@ -546,8 +689,7 @@ func (e *Engine) UpdateConfig(cfg LoadConfig) LoadConfig {
 	return cfg
 }
 
-func (e *Engine) ResetStats() {
-	e.mu.Lock()
+func (e *Engine) resetStatsLocked() {
 	e.submitAttempts = 0
 	e.submittedOK = 0
 	e.submitRateLimited = 0
@@ -566,10 +708,29 @@ func (e *Engine) ResetStats() {
 	e.ideShed503 = 0
 	e.ideRateLimited429 = 0
 	e.ideErrors = 0
+	e.pollRequests = 0
+	e.pollConditional = 0
+	e.poll304 = 0
+	e.pollErrors = 0
+	e.lowChurnPollCond = 0
+	e.lowChurnPoll304 = 0
+	e.statePollCount = 0
+	e.statePoll304 = 0
+	e.statePollErr = 0
+	e.boardPollCount = 0
+	e.boardPoll304 = 0
+	e.boardPollErr = 0
+	e.clarsPollCount = 0
+	e.clarsPoll304 = 0
+	e.clarsPollErr = 0
+	e.pdfRequests = 0
+	e.pdfErrors = 0
 	e.verdictCounts = map[string]int64{}
 	e.submitLat.reset()
 	e.verdictLat.reset()
 	e.scoreboardLagLat.reset()
+	e.stateLat.reset()
+	e.scoreboardLat.reset()
 	e.trackedSubs = map[string]*trackedSubmission{}
 	e.trackedOrder = nil
 	e.mismatches = nil
@@ -577,6 +738,11 @@ func (e *Engine) ResetStats() {
 	e.prevSubmittedSample = 0
 	e.prevSampleAt = time.Now()
 	e.breakingPoint = nil
+}
+
+func (e *Engine) ResetStats() {
+	e.mu.Lock()
+	e.resetStatsLocked()
 	targetSSE := e.desiredSSECountLocked()
 	e.mu.Unlock()
 	e.reconcileSSEPool(targetSSE)
@@ -585,29 +751,55 @@ func (e *Engine) ResetStats() {
 
 // Start begins live load generation and SSE spectator simulation.
 func (e *Engine) Start() error {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	_, err := e.startLocked(false)
+	return err
+}
+
+// startLocked starts load loops if not already running; if already running and triggerPDFIfRunning is true,
+// launches a bounded PDF kickoff wave tracked on runWg under lifecycleMu so Start and scenario switches never race.
+func (e *Engine) startLocked(triggerPDFIfRunning bool) (alreadyRunning bool, err error) {
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
-		return fmt.Errorf("engine is closed")
-	}
-	if e.running {
-		e.mu.Unlock()
-		return nil
+		return false, fmt.Errorf("engine is closed")
 	}
 	if e.manifest == nil {
 		e.mu.Unlock()
-		return fmt.Errorf("no lab manifest loaded — run scripts/seed-lab-contest.ts or start-lab.sh first")
+		return false, fmt.Errorf("no lab manifest loaded — upload .lab-manifest.json in the UI or run start-lab.sh first")
 	}
 	if len(e.manifest.Teams) == 0 || len(e.manifest.Problems) == 0 {
 		e.mu.Unlock()
-		return fmt.Errorf("manifest must include at least 1 team and 1 problem")
+		return false, fmt.Errorf("manifest must include at least 1 team and 1 problem")
+	}
+	if e.running {
+		ctx := e.runCtx
+		launchPDF := triggerPDFIfRunning && ctx != nil
+		if launchPDF {
+			e.runWg.Add(1)
+		}
+		e.mu.Unlock()
+		if launchPDF {
+			go func() {
+				defer e.runWg.Done()
+				e.firePDFKickoff(ctx)
+			}()
+		}
+		return true, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now().UTC()
 	e.running = true
 	e.startedAt = &now
+	e.runCtx = ctx
 	e.runCancel = cancel
-	e.runWg.Add(3)
+	fetchPDF := e.cfg.FetchPDF
+	if fetchPDF {
+		e.runWg.Add(5)
+	} else {
+		e.runWg.Add(4)
+	}
 	subsPerMin := e.cfg.SubsPerMin
 	specTarget := e.cfg.SpectatorCount
 	idePerMin := e.cfg.IdeRunsPerMin
@@ -621,13 +813,34 @@ func (e *Engine) Start() error {
 	go e.submitterLoop(ctx)
 	go e.ideLoop(ctx)
 	go e.autoRampLoop(ctx)
+	go e.etagPollerLoop(ctx)
 
-	return nil
+	if fetchPDF {
+		go func() {
+			defer e.runWg.Done()
+			e.firePDFKickoff(ctx)
+		}()
+	}
+
+	return false, nil
 }
 
 // StopLoad halts new submission/IDE/auto-ramp generation while keeping verdict SSE watchers alive
-// until in-flight pending submissions drain (or Close() is called).
+// until in-flight pending submissions drain (or Close() is called), and pushes final telemetry.
 func (e *Engine) StopLoad() {
+	e.lifecycleMu.Lock()
+	e.stopLoadLocked(true)
+	e.lifecycleMu.Unlock()
+}
+
+// StopLoadNoFinal halts traffic generation without pushing final telemetry yet (used before headless drainWait).
+func (e *Engine) StopLoadNoFinal() {
+	e.lifecycleMu.Lock()
+	e.stopLoadLocked(false)
+	e.lifecycleMu.Unlock()
+}
+
+func (e *Engine) stopLoadLocked(pushFinal bool) {
 	e.mu.Lock()
 	if !e.running {
 		e.mu.Unlock()
@@ -635,6 +848,7 @@ func (e *Engine) StopLoad() {
 	}
 	cancel := e.runCancel
 	e.runCancel = nil
+	e.runCtx = nil
 	e.running = false
 	e.activeScenario = ""
 	drainSSE := e.desiredSSECountLocked()
@@ -646,6 +860,9 @@ func (e *Engine) StopLoad() {
 	e.runWg.Wait()
 	e.reconcileSSEPool(drainSSE)
 	e.addEvent("info", "Stopped load generation")
+	if pushFinal {
+		e.PushTelemetryNow(context.Background(), true)
+	}
 }
 
 // Stop halts load generation (keeping lightweight verdict watchers only while pending > 0).
@@ -1228,24 +1445,62 @@ func (e *Engine) reconcileSSEPoolLocked(target int, m *Manifest) {
 		ctx, cancel := context.WithCancel(context.Background())
 		e.sseCancels = append(e.sseCancels, cancel)
 		e.sseWg.Add(1)
-		go e.runSSEClient(ctx, m.TargetURL, m.ContestSlug, team)
+		go e.runSSEClient(ctx, idx, m.TargetURL, m.ContestSlug, team)
 	}
+
+	e.mu.RLock()
+	hiddenPct := e.cfg.HiddenTabPct
+	e.mu.RUnlock()
 
 	covered := len(e.sseCancels)
 	if covered > len(m.Teams) {
 		covered = len(m.Teams)
 	}
+	// When HiddenTabPct > 0, reserve the leading (100 - hiddenPct)% of connected teams as
+	// always-visible verdict watchers (used by fireOneSubmission) so the trailing hiddenPct%
+	// of SSE streams genuinely cycle hidden-tab disconnects even when SpectatorCount == len(Teams).
+	if hiddenPct > 0 && len(e.sseCancels) > 1 {
+		visible := (len(e.sseCancels) * (100 - hiddenPct)) / 100
+		if visible < 1 {
+			visible = 1
+		}
+		if visible >= len(e.sseCancels) {
+			visible = len(e.sseCancels) - 1
+		}
+		if visible < covered {
+			covered = visible
+		}
+	}
 	e.coveredTeamCap.Store(int64(covered))
 }
 
-func (e *Engine) runSSEClient(ctx context.Context, targetURL, slug string, team TeamRef) {
+func (e *Engine) runSSEClient(ctx context.Context, clientIdx int, targetURL, slug string, team TeamRef) {
 	defer e.sseWg.Done()
 	streamURL := fmt.Sprintf("%s/api/icpc/%s/stream", targetURL, url.PathEscape(slug))
 	backoff := 500 * time.Millisecond
 
 	for ctx.Err() == nil {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+		e.mu.RLock()
+		hiddenPct := e.cfg.HiddenTabPct
+		e.mu.RUnlock()
+
+		// Primary submitting-team verdict watchers (clientIdx < coveredTeamCap) stay connected
+		// so tracked submission_verdict SSE events are never dropped; trailing spectators cycle.
+		coveredCap := int(e.coveredTeamCap.Load())
+		streamCtx := ctx
+		var streamCancel context.CancelFunc
+		isHiddenCycle := hiddenPct > 0 && clientIdx >= coveredCap
+		if isHiddenCycle {
+			// Periodically pause/resume SSE to model contestants alt-tabbing to their IDE.
+			cycleDur := time.Duration(12+(clientIdx%10)) * time.Second
+			streamCtx, streamCancel = context.WithTimeout(ctx, cycleDur)
+		}
+
+		req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, streamURL, nil)
 		if err != nil {
+			if streamCancel != nil {
+				streamCancel()
+			}
 			return
 		}
 		req.Header.Set("Authorization", "Bearer "+team.BearerToken)
@@ -1253,8 +1508,20 @@ func (e *Engine) runSSEClient(ctx context.Context, targetURL, slug string, team 
 
 		resp, err := e.sseClient.Do(req)
 		if err != nil {
+			intentionalPause := isHiddenCycle && streamCtx.Err() != nil && ctx.Err() == nil
+			if streamCancel != nil {
+				streamCancel()
+			}
 			if ctx.Err() != nil {
 				return
+			}
+			if intentionalPause {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+					continue
+				}
 			}
 			e.sleepSSEBackoff(ctx, &backoff)
 			continue
@@ -1263,6 +1530,9 @@ func (e *Engine) runSSEClient(ctx context.Context, targetURL, slug string, team 
 		if resp.StatusCode != http.StatusOK {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
+			if streamCancel != nil {
+				streamCancel()
+			}
 			e.sleepSSEBackoff(ctx, &backoff)
 			continue
 		}
@@ -1298,11 +1568,24 @@ func (e *Engine) runSSEClient(ctx context.Context, targetURL, slug string, team 
 		resp.Body.Close()
 		e.sseConnected.Add(-1)
 
+		intentionalPause := isHiddenCycle && streamCtx.Err() != nil && ctx.Err() == nil
+		if streamCancel != nil {
+			streamCancel()
+		}
+
 		if ctx.Err() == nil {
-			e.mu.Lock()
-			e.sseReconnects++
-			e.mu.Unlock()
-			e.sleepSSEBackoff(ctx, &backoff)
+			if intentionalPause {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			} else {
+				e.mu.Lock()
+				e.sseReconnects++
+				e.mu.Unlock()
+				e.sleepSSEBackoff(ctx, &backoff)
+			}
 		}
 	}
 }
@@ -1466,17 +1749,73 @@ func (e *Engine) ApplyChaos(ctx context.Context, action string) error {
 
 // ApplyScenario loads a curated 1-click Game-Day scenario preset and starts it.
 func (e *Engine) ApplyScenario(ctx context.Context, preset string) error {
+	e.mu.RLock()
+	if e.closed {
+		e.mu.RUnlock()
+		return fmt.Errorf("engine is closed")
+	}
+	if e.manifest == nil {
+		e.mu.RUnlock()
+		return fmt.Errorf("no lab manifest loaded — upload .lab-manifest.json in the UI or run start-lab.sh first")
+	}
+	if len(e.manifest.Teams) == 0 || len(e.manifest.Problems) == 0 {
+		e.mu.RUnlock()
+		return fmt.Errorf("manifest must include at least 1 team and 1 problem")
+	}
+	e.mu.RUnlock()
+
 	cfg := DefaultLoadConfig()
 	switch preset {
+	case "quick_smoke":
+		cfg.SubsPerMin = 30
+		cfg.SpectatorCount = 30
+		cfg.IdeRunsPerMin = 15
+		cfg.PollIntervalSec = 10
+		cfg.HiddenTabPct = 10
+		cfg.AutoRamp.Enabled = false
 	case "steady_regional":
 		cfg.SubsPerMin = 100
 		cfg.SpectatorCount = 150
 		cfg.IdeRunsPerMin = 20
+		cfg.PollIntervalSec = 10
+		cfg.AutoRamp.Enabled = false
+	case "kickoff_300":
+		cfg.SubsPerMin = 180
+		cfg.SpectatorCount = 300
+		cfg.IdeRunsPerMin = 100
+		cfg.PollIntervalSec = 10
+		cfg.HiddenTabPct = 25
+		cfg.FetchPDF = true
+		cfg.AutoRamp.Enabled = false
+	case "freeze_surge_300":
+		cfg.SubsPerMin = 260
+		cfg.SpectatorCount = 300
+		cfg.IdeRunsPerMin = 60
+		cfg.PollIntervalSec = 10
+		cfg.HiddenTabPct = 15
+		cfg.Mix = corpus.Mix{
+			AC:       22,
+			WA:       34,
+			TLE:      18,
+			MLE:      6,
+			RTE:      8,
+			CE:       6,
+			GrayZone: 3,
+			Killer:   3,
+		}
+		cfg.AutoRamp.Enabled = false
+	case "ide_storm":
+		cfg.SubsPerMin = 40
+		cfg.SpectatorCount = 150
+		cfg.IdeRunsPerMin = 240
+		cfg.PollIntervalSec = 10
 		cfg.AutoRamp.Enabled = false
 	case "minute_zero_rush":
 		cfg.SubsPerMin = 220
 		cfg.SpectatorCount = 250
 		cfg.IdeRunsPerMin = 30
+		cfg.PollIntervalSec = 10
+		cfg.FetchPDF = true
 		cfg.AutoRamp.Enabled = false
 	case "isp_blackout":
 		cfg.SubsPerMin = 80
@@ -1497,6 +1836,7 @@ func (e *Engine) ApplyScenario(ctx context.Context, preset string) error {
 		cfg.SubsPerMin = 60
 		cfg.SpectatorCount = 120
 		cfg.IdeRunsPerMin = 15
+		cfg.PollIntervalSec = 10
 		cfg.AutoRamp.Enabled = true
 		cfg.AutoRamp.StepSubsPerMin = 60
 		cfg.AutoRamp.StepIntervalSec = 15
@@ -1505,15 +1845,23 @@ func (e *Engine) ApplyScenario(ctx context.Context, preset string) error {
 		return fmt.Errorf("unknown scenario preset %q", preset)
 	}
 
+	e.lifecycleMu.Lock()
 	e.UpdateConfig(cfg)
 	e.mu.Lock()
 	e.activeScenario = preset
 	e.mu.Unlock()
-	if err := e.Start(); err != nil {
+	_, err := e.startLocked(cfg.FetchPDF)
+	e.lifecycleMu.Unlock()
+	if err != nil {
 		return err
 	}
-	if preset == "minute_zero_rush" {
+	switch preset {
+	case "minute_zero_rush", "kickoff_300":
 		_, _ = e.TriggerBurst("minute_zero")
+	case "freeze_surge_300":
+		_, _ = e.TriggerBurst("freeze_panic")
+	case "ide_storm":
+		_, _ = e.TriggerBurst("ide_storm")
 	}
 	e.addEvent("info", fmt.Sprintf("Activated scenario preset: %s", preset))
 	return nil
@@ -1652,7 +2000,16 @@ func (e *Engine) sampleOnce(ctx context.Context) {
 	if len(e.series) > maxSeriesSamples {
 		e.series = e.series[len(e.series)-maxSeriesSamples:]
 	}
+	shouldPush := e.running
+	if shouldPush {
+		urlStr, tok := e.resolveTelemetryTargetLocked()
+		shouldPush = urlStr != "" && tok != ""
+	}
 	e.mu.Unlock()
+
+	if shouldPush {
+		e.pushTelemetryAsync(ctx)
+	}
 }
 
 func (e *Engine) pollArenaHealth(ctx context.Context, targetURL string) {
@@ -1843,16 +2200,31 @@ func (e *Engine) countPendingLocked() int {
 // Snapshot returns a complete thread-safe state view for the Web UI and report generators.
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
 
 	sP50, sP95, sP99 := e.submitLat.percentiles()
 	vP50, vP95, vP99 := e.verdictLat.percentiles()
 	_, sbP95, _ := e.scoreboardLagLat.percentiles()
+	_, stateP95, _ := e.stateLat.percentiles()
+	_, boardP95, _ := e.scoreboardLat.percentiles()
 
 	pending := e.countPendingLocked()
 	errPct := 0.0
 	if e.submitAttempts > 0 {
 		errPct = float64(e.submitServerErrors+e.submitNetworkErrors) * 100.0 / float64(e.submitAttempts)
+	}
+	cacheHitPct := 0.0
+	if e.pollConditional > 0 {
+		cacheHitPct = float64(e.poll304) * 100.0 / float64(e.pollConditional)
+		if cacheHitPct > 100.0 {
+			cacheHitPct = 100.0
+		}
+	}
+	lowChurnHitPct := 0.0
+	if e.lowChurnPollCond > 0 {
+		lowChurnHitPct = float64(e.lowChurnPoll304) * 100.0 / float64(e.lowChurnPollCond)
+		if lowChurnHitPct > 100.0 {
+			lowChurnHitPct = 100.0
+		}
 	}
 
 	vc := make(map[string]int64, len(e.verdictCounts)+1)
@@ -1863,6 +2235,8 @@ func (e *Engine) Snapshot() Snapshot {
 		vc["PENDING"] = int64(pending)
 	}
 
+	bridgeURL, bridgeTok := e.resolveTelemetryTargetLocked()
+	bridgeConfigured := bridgeURL != "" && bridgeTok != ""
 	var ms ManifestSummary
 	if e.manifest != nil {
 		ms = ManifestSummary{
@@ -1879,7 +2253,26 @@ func (e *Engine) Snapshot() Snapshot {
 			ProblemCount:         len(e.manifest.Problems),
 			TeamCount:            len(e.manifest.Teams),
 			HasWorkerTokens:      e.manifest.WorkerTokens.Official != "" || e.manifest.WorkerTokens.Reference != "",
+			HasArenaControl:      strings.TrimSpace(e.manifest.LabControlToken) != "",
+			HasTelemetryBridge:   bridgeConfigured,
 		}
+	}
+
+	tb := e.telemetryBridge
+	tb.Configured = bridgeConfigured
+
+	var ctrlCopy *ArenaControlStatus
+	if e.arenaControl != nil {
+		cp := *e.arenaControl
+		if e.arenaControl.ContestDayMode != nil {
+			v := *e.arenaControl.ContestDayMode
+			cp.ContestDayMode = &v
+		}
+		if e.arenaControl.ProtectionMode != nil {
+			v := *e.arenaControl.ProtectionMode
+			cp.ProtectionMode = &v
+		}
+		ctrlCopy = &cp
 	}
 
 	var bpCopy *BreakingPoint
@@ -1930,21 +2323,38 @@ func (e *Engine) Snapshot() Snapshot {
 			IdeShed503:          e.ideShed503,
 			IdeRateLimited429:   e.ideRateLimited429,
 			IdeErrors:           e.ideErrors,
+			PollRequests:        e.pollRequests,
+			PollConditional:     e.pollConditional,
+			Poll304:             e.poll304,
+			PollErrors:          e.pollErrors,
+			ReadPollErrors:      e.statePollErr + e.boardPollErr,
+			LowChurnPollCond:    e.lowChurnPollCond,
+			LowChurnPoll304:     e.lowChurnPoll304,
+			LowChurnCacheHitPct: lowChurnHitPct,
+			CacheHitRatioPct:    cacheHitPct,
+			StateP95Ms:          stateP95,
+			ScoreboardP95Ms:     boardP95,
+			PdfRequests:         e.pdfRequests,
+			PdfErrors:           e.pdfErrors,
 			ErrorRatePct:        errPct,
 			VerdictCounts:       vc,
 		},
 		Series:            append([]MetricSample(nil), e.series...),
 		ArenaHealth:       e.arenaHealth,
+		ArenaControl:      ctrlCopy,
+		TelemetryBridge:   tb,
 		LanHealth:         e.lanHealth,
 		CasProxyHealth:    e.casProxyHealth,
 		ClusterSyncHealth: e.clusterSyncHealth,
 		Parity:            e.parity,
-		Zombie:            e.zombie.Snapshot(),
 		Toxiproxy:         toxiCopy,
 		BreakingPoint:     bpCopy,
 		VerdictMismatches: append([]VerdictMismatch(nil), e.mismatches...),
 		Events:            append([]EventLogEntry(nil), e.events...),
 	}
+	e.mu.RUnlock()
+
+	snap.Zombie = e.zombie.Snapshot()
 	snap.Invariants = ComputeInvariants(snap)
 	return snap
 }

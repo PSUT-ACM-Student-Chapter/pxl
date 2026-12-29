@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -50,6 +51,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /", s.handleIndex)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
+	s.mux.HandleFunc("POST /api/manifest", s.requireSameOrigin(s.handleUploadManifest))
+	s.mux.HandleFunc("POST /api/arena-control", s.requireSameOrigin(s.handleArenaControl))
 	s.mux.HandleFunc("POST /api/config", s.requireSameOrigin(s.handleConfig))
 	s.mux.HandleFunc("POST /api/start", s.requireSameOrigin(s.handleStart))
 	s.mux.HandleFunc("POST /api/stop", s.requireSameOrigin(s.handleStop))
@@ -105,6 +108,73 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.eng.Snapshot())
+}
+
+const maxManifestUploadBytes = 2 * 1024 * 1024 // 2 MiB cap for up to 400-team manifests
+
+func (s *Server) handleUploadManifest(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxManifestUploadBytes+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed to read manifest body"})
+		return
+	}
+	if len(raw) > maxManifestUploadBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "manifest exceeds 2 MiB limit"})
+		return
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "empty manifest JSON"})
+		return
+	}
+	m, err := engine.ParseManifestJSON(raw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if len(m.Teams) == 0 || len(m.Problems) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "manifest must include at least 1 team and 1 problem",
+		})
+		return
+	}
+	if err := s.eng.SetManifest(m); err != nil {
+		if errors.Is(err, engine.ErrEngineRunning) {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"error": "Stop the running load test before loading a new manifest.",
+			})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"contestSlug":  m.ContestSlug,
+		"targetUrl":    m.TargetURL,
+		"teamCount":    len(m.Teams),
+		"problemCount": len(m.Problems),
+	})
+}
+
+func (s *Server) handleArenaControl(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+		Value  any    `json:"value"`
+	}
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	res, err := s.eng.ApplyArenaControl(ctx, strings.TrimSpace(req.Action), req.Value)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
