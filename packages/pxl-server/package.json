@@ -1,0 +1,33 @@
+{
+  "name": "@pxl/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency, plain-ESM Node 24 security-hardened server primitives (CSV, Discord webhooks/alerts, HTTP guards, HMAC sessions) for PSUT ACM PXL server apps.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./csv": {
+      "types": "./src/csv.d.ts",
+      "import": "./src/csv.mjs",
+      "default": "./src/csv.mjs"
+    },
+    "./discord-webhook": {
+      "types": "./src/discord-webhook.d.ts",
+      "import": "./src/discord-webhook.mjs",
+      "default": "./src/discord-webhook.mjs"
+    },
+    "./http": {
+      "types": "./src/http.d.ts",
+      "import": "./src/http.mjs",
+      "default": "./src/http.mjs"
+    },
+    "./session": {
+      "types": "./src/session.d.ts",
+      "import": "./src/session.mjs",
+      "default": "./src/session.mjs"
+    }
+  },
+  "scripts": {
+    "test": "node --test src/*.test.mjs"
+  }
+}
