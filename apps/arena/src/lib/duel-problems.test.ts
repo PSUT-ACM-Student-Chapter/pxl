@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  canHostRatedBlindDuel,
+  canViewDuelProblem,
   createBoundedRateLimiter,
   duelProblemHref,
   formatDuelProblemBadge,
@@ -9,6 +11,7 @@ import {
   parseDuelProblemInput,
   redactDuelProblemForViewer,
   shouldUseContestStatusPolling,
+  validateHostDuelParticipants,
 } from "./duel-problems";
 
 describe("duel-problems", () => {
@@ -158,5 +161,67 @@ describe("duel-problems", () => {
       ]),
       /Both you \(@alice\) and @bob have already attempted/,
     );
+  });
+
+  it("enforces strict blind visibility on host-set duels before startsAt", () => {
+    const now = new Date("2026-12-29T12:00:00Z");
+    const future = new Date("2026-12-29T12:00:20Z");
+    const past = new Date("2026-12-29T11:59:50Z");
+
+    const pendingBlind = {
+      status: "pending",
+      problemKey: "1950-C",
+      startsAt: null,
+      createdById: "host-1",
+    };
+    assert.equal(canViewDuelProblem(pendingBlind, "host-1", now), true);
+    assert.equal(canViewDuelProblem(pendingBlind, "player-1", now), false);
+    assert.equal(canViewDuelProblem(pendingBlind, "player-2", now), false);
+    assert.equal(canViewDuelProblem(pendingBlind, "spectator", now), false);
+    assert.equal(canViewDuelProblem(pendingBlind, null, now), false);
+
+    const countdownBlind = { ...pendingBlind, status: "active", startsAt: future };
+    assert.equal(canViewDuelProblem(countdownBlind, "host-1", now), true);
+    assert.equal(canViewDuelProblem(countdownBlind, "player-1", now), false);
+    assert.equal(canViewDuelProblem(countdownBlind, "spectator", now), false);
+
+    const liveBlind = { ...pendingBlind, status: "active", startsAt: past };
+    assert.equal(canViewDuelProblem(liveBlind, "player-1", now), true);
+    assert.equal(canViewDuelProblem(liveBlind, "spectator", now), true);
+
+    const finishedBlind = { ...pendingBlind, status: "finished", startsAt: past };
+    assert.equal(canViewDuelProblem(finishedBlind, "player-1", now), true);
+    assert.equal(canViewDuelProblem(finishedBlind, "spectator", now), true);
+
+    // Pre-start back-out / cancelled / declined / expired blind duels MUST NEVER leak to players/spectators,
+    // even if a stale startsAt timestamp is in the past.
+    for (const status of ["cancelled", "declined", "expired"] as const) {
+      const deadBlind = { ...pendingBlind, status, startsAt: past };
+      assert.equal(canViewDuelProblem(deadBlind, "host-1", now), true);
+      assert.equal(canViewDuelProblem(deadBlind, "player-1", now), false);
+      assert.equal(canViewDuelProblem(deadBlind, "player-2", now), false);
+      assert.equal(canViewDuelProblem(deadBlind, "spectator", now), false);
+    }
+
+    // Non-blind player-picked duel stays visible while pending for opponent transparency
+    const pendingNormal = {
+      status: "pending",
+      problemKey: "1950-C",
+      startsAt: null,
+      createdById: null,
+    };
+    assert.equal(canViewDuelProblem(pendingNormal, "player-2", now), true);
+  });
+
+  it("enforces 3 distinct users for host-set blind duels and policy-gates Rated option", () => {
+    assert.equal(validateHostDuelParticipants({ hostId: "h", player1Id: "a", player2Id: "b" }).ok, true);
+    assert.equal(validateHostDuelParticipants({ hostId: "h", player1Id: "a", player2Id: "a" }).ok, false);
+    assert.equal(validateHostDuelParticipants({ hostId: "a", player1Id: "a", player2Id: "b" }).ok, false);
+    assert.equal(validateHostDuelParticipants({ hostId: "b", player1Id: "a", player2Id: "b" }).ok, false);
+
+    assert.equal(canHostRatedBlindDuel(() => false), false);
+    assert.equal(canHostRatedBlindDuel((c) => c === "club.games"), true);
+    assert.equal(canHostRatedBlindDuel((c) => c === "coaching.manage"), true);
+    assert.equal(canHostRatedBlindDuel((c) => c === "team_coaching.coach"), true);
   });
 });

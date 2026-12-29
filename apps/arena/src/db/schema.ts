@@ -340,6 +340,10 @@ export const duels = pgTable(
     opponentId: uuid("opponent_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // Non-null when a 3rd-party host sets up a blind duel between two other players (#696).
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    challengerAcceptedAt: timestamp("challenger_accepted_at", { withTimezone: true }),
+    opponentAcceptedAt: timestamp("opponent_accepted_at", { withTimezone: true }),
     status: duelStatusEnum("status").notNull().default("pending"),
     targetRating: integer("target_rating").notNull(),
     durationMin: integer("duration_min").notNull(),
@@ -375,6 +379,7 @@ export const duels = pgTable(
     index("duels_opponent_idx").on(t.opponentId),
     index("duels_status_idx").on(t.status),
     index("duels_opponent_status_created_idx").on(t.opponentId, t.status, t.createdAt),
+    index("duels_created_by_status_idx").on(t.createdById, t.status).where(sql`${t.createdById} is not null`),
   ],
 );
 

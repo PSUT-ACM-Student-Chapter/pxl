@@ -146,6 +146,76 @@ export function redactDuelProblemForViewer(
   };
 }
 
+/** True when a 3rd-party host created this blind duel for two other players. */
+export function isHostBlindDuel(duel: { createdById?: string | null }): boolean {
+  return Boolean(duel.createdById);
+}
+
+/**
+ * Strict visibility invariant for duel problems:
+ * - Once `startsAt <= now` and the duel is active/finished, everyone can see the problem.
+ * - For host-set blind duels (`createdById != null`), while `pending` OR before `startsAt`,
+ *   ONLY the host (`viewerId === createdById`) may see the problem — both players and
+ *   spectators receive `false` (stripped completely from UI, API, and notifications).
+ * - For normal 2-player duels, player-picked problems are visible while `pending` so the
+ *   opponent knows what they are agreeing to before accepting.
+ */
+export function canViewDuelProblem(
+  duel: {
+    status: string;
+    problemKey: string | null;
+    startsAt: Date | null;
+    createdById?: string | null;
+  },
+  viewerId: string | null | undefined,
+  now: Date,
+): boolean {
+  if (!duel.problemKey) return false;
+  const revealed =
+    duel.startsAt != null &&
+    duel.startsAt <= now &&
+    (duel.status === "active" || duel.status === "finished");
+  if (revealed) return true;
+  if (isHostBlindDuel(duel)) {
+    return viewerId != null && viewerId === duel.createdById;
+  }
+  return duel.status === "pending";
+}
+
+/** Enforce that a host-set blind duel has 3 distinct users: host !== p1, host !== p2, p1 !== p2. */
+export function validateHostDuelParticipants({
+  hostId,
+  player1Id,
+  player2Id,
+}: {
+  hostId: string;
+  player1Id: string;
+  player2Id: string;
+}): { ok: true } | { ok: false; error: string } {
+  if (player1Id === player2Id) {
+    return { ok: false, error: "Pick two different players for a hosted duel." };
+  }
+  if (hostId === player1Id || hostId === player2Id) {
+    return {
+      ok: false,
+      error: "You can't host a blind duel that you're playing in. Use 'Challenge a player' to duel someone directly.",
+    };
+  }
+  return { ok: true };
+}
+
+/** Capabilities that allow optionally marking a host-set blind duel as Rated. */
+export const HOST_RATED_BLIND_CAPABILITIES = [
+  "club.games",
+  "coaching.manage",
+  "team_coaching.coach",
+  "tournaments.manage",
+] as const;
+
+export function canHostRatedBlindDuel(can: (cap: (typeof HOST_RATED_BLIND_CAPABILITIES)[number]) => boolean): boolean {
+  return HOST_RATED_BLIND_CAPABILITIES.some((cap) => can(cap));
+}
+
 /** Tiny bounded in-memory sliding-window rate limiter (O(1) RAM cap). */
 export function createBoundedRateLimiter({
   maxPerWindow,

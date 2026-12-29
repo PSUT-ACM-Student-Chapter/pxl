@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { db, duelEvents, duels, problems, problemTries, solves, tournamentMatches, users } from "@/db";
 import { getContestFilter } from "./admin";
@@ -7,20 +7,25 @@ import * as cf from "./cf";
 import { evaluateBadges } from "./badges";
 import { isContestHidden } from "./contest-filter";
 import {
+  canHostRatedBlindDuel,
+  canViewDuelProblem,
   createBoundedRateLimiter,
   duelProblemHref,
   formatDuelProblemBadge,
   formatPriorAttemptError,
   hasProblemAttemptInSubmissions,
+  isHostBlindDuel,
   parseDuelProblemInput,
   redactDuelProblemForViewer,
   shouldUseContestStatusPolling,
+  validateHostDuelParticipants,
 } from "./duel-problems";
 import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
 import { memberAuth, syncProblems } from "./sync";
 import { normalProblem } from "./filters";
 import { hiddenRoundIds } from "./live";
 import { notifyUser } from "./notify";
+import { policyForUser } from "./policy";
 
 /** Run non-critical notification delivery after the response so duel actions/countdowns never stall. */
 function defer(fn: () => Promise<unknown>) {
@@ -51,6 +56,15 @@ const allowDuelAccept = createBoundedRateLimiter({
   windowMs: 60_000,
   maxTracked: 512,
 });
+
+const allowHostBlindCreate = createBoundedRateLimiter({
+  maxPerWindow: 8,
+  windowMs: 60_000,
+  maxTracked: 512,
+});
+
+/** Coalesces duplicate concurrent accept-to-start calls for the same duelId so cfQueue isn't hit twice. */
+const inFlightDuelStarts = new Map<string, Promise<Result<{ started?: boolean }>>>();
 
 export type Duel = typeof duels.$inferSelect;
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
@@ -91,6 +105,25 @@ async function activeDuelOf(userId: string) {
     .where(and(eq(duels.status, "active"), involves(userId)))
     .limit(1);
   return d?.id ?? null;
+}
+
+/** True when a pair of players has already hit the rolling 7-day rated duel cap. */
+async function hasHitWeeklyRatedCap(playerAId: string, playerBId: string): Promise<boolean> {
+  const [{ n: recent }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(duels)
+    .where(
+      and(
+        eq(duels.rated, true),
+        inArray(duels.status, ["active", "finished"]),
+        gte(duels.createdAt, new Date(Date.now() - 7 * 86400_000)),
+        or(
+          and(eq(duels.challengerId, playerAId), eq(duels.opponentId, playerBId)),
+          and(eq(duels.challengerId, playerBId), eq(duels.opponentId, playerAId)),
+        ),
+      ),
+    );
+  return recent >= RATED_PER_PAIR_PER_WEEK;
 }
 
 /** Build deduplicated CF API auth candidates (player's own key first, then club key if different). */
@@ -287,7 +320,7 @@ export async function checkPriorAttemptsForProblem(
   problem: { key: string; contestId: number; index: string; isGroup: boolean },
   players: readonly DuelPlayerRef[],
   viewerId?: string | null,
-): Promise<Result<{ attemptedUserIds?: string[] }>> {
+): Promise<{ ok: true } | { ok: false; error: string; reason: "attempted" | "cf_error" }> {
   const playerIds = players.map((p) => p.id);
   const [localSolves, localTries] = await Promise.all([
     db
@@ -318,6 +351,7 @@ export async function checkPriorAttemptsForProblem(
       } catch {
         return {
           ok: false,
+          reason: "cf_error",
           error: problem.isGroup
             ? `Could not verify ${p.handle}'s submissions in that private CF Group. Check that the club or ${p.handle}'s CF API key has access.`
             : "Could not verify prior attempts on Codeforces right now. Try again in a moment.",
@@ -332,6 +366,7 @@ export async function checkPriorAttemptsForProblem(
       .map((p) => ({ handle: p.handle, isViewer: viewerId != null && p.id === viewerId }));
     return {
       ok: false,
+      reason: "attempted",
       error: formatPriorAttemptError(attemptors),
     };
   }
@@ -382,7 +417,7 @@ export async function createChallenge(
   const [{ n: outgoing }] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(duels)
-    .where(and(eq(duels.status, "pending"), eq(duels.challengerId, challengerId)));
+    .where(and(eq(duels.status, "pending"), eq(duels.challengerId, challengerId), isNull(duels.createdById)));
   if (outgoing >= 3) return { ok: false, error: "You already have 3 open challenges. Wait for answers or cancel one." };
 
   // Custom problem pick (live search, pasted CF/Gym/Group URL/ID, or GitGud prefill):
@@ -415,7 +450,7 @@ export async function createChallenge(
     fixed = resolved.problem;
 
     const prior = await checkPriorAttemptsForProblem(fixed, playerRefs, challengerId);
-    if (!prior.ok) return prior;
+    if (!prior.ok) return { ok: false, error: prior.error };
   }
 
   const targetRating = fixed
@@ -425,25 +460,9 @@ export async function createChallenge(
   // Anti-farming: player-picked duels are always unrated; random duels cap rated games per pair per week.
   let rated = fixed ? false : input.rated;
   let note: string | undefined;
-  if (rated) {
-    const [{ n: recent }] = await db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(duels)
-      .where(
-        and(
-          eq(duels.rated, true),
-          inArray(duels.status, ["active", "finished"]),
-          gte(duels.createdAt, new Date(Date.now() - 7 * 86400_000)),
-          or(
-            and(eq(duels.challengerId, challengerId), eq(duels.opponentId, opponent.id)),
-            and(eq(duels.challengerId, opponent.id), eq(duels.opponentId, challengerId)),
-          ),
-        ),
-      );
-    if (recent >= RATED_PER_PAIR_PER_WEEK) {
-      rated = false;
-      note = `You've had ${RATED_PER_PAIR_PER_WEEK} rated duels with them this week, so this one is unrated.`;
-    }
+  if (rated && (await hasHitWeeklyRatedCap(challengerId, opponent.id))) {
+    rated = false;
+    note = `You've had ${RATED_PER_PAIR_PER_WEEK} rated duels with them this week, so this one is unrated.`;
   }
 
   const ideContestMode = Boolean(input.ideContestMode);
@@ -463,7 +482,7 @@ export async function createChallenge(
     const [{ n: openNow }] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(duels)
-      .where(and(eq(duels.status, "pending"), eq(duels.challengerId, challengerId)));
+      .where(and(eq(duels.status, "pending"), eq(duels.challengerId, challengerId), isNull(duels.createdById)));
     if (openNow >= 3) {
       return { ok: false as const, error: "You already have 3 open challenges. Wait for answers or cancel one." };
     }
@@ -510,37 +529,308 @@ export async function createChallenge(
   return { ok: true, id: duel.id, note };
 }
 
-/** The opponent declines, or the challenger cancels, a challenge that is still pending. */
+/**
+ * 3rd-party Host-Set Blind Duel (`#696`):
+ * A host distinct from both players picks Player 1, Player 2, duration, and either a specific
+ * Codeforces/Gym/Group problem or a random rating. The problem stays strictly hidden from both
+ * players and spectators until both players accept and the 20s countdown finishes (`startsAt`).
+ *
+ * Rated option is policy-gated (`canHostRatedBlindDuel`) so regular members can't farm Elo via
+ * out-of-band problem leaks; coaches/admins may optionally enable Rated.
+ */
+export async function createHostBlindDuel(
+  hostId: string,
+  input: {
+    player1Handle: string;
+    player2Handle: string;
+    targetRating?: number;
+    durationMin: number;
+    rated?: boolean;
+    problemInput?: string;
+    ideContestMode?: boolean;
+    ideStrictMode?: boolean;
+  },
+): Promise<Result<{ id: string; note?: string }>> {
+  if (!allowHostBlindCreate(hostId)) {
+    return { ok: false, error: "Too many hosted blind duels created in a minute. Wait a moment and try again." };
+  }
+  const [host] = await db
+    .select({
+      id: users.id,
+      email: users.email,
+      name: users.name,
+      cfHandle: users.cfHandle,
+      kind: users.kind,
+      batch: users.batch,
+      isAdmin: users.isAdmin,
+      isDeveloper: users.isDeveloper,
+      isCommittee: users.isCommittee,
+      banned: users.banned,
+      cfApiKeyEnc: users.cfApiKeyEnc,
+    })
+    .from(users)
+    .where(eq(users.id, hostId));
+  if (!host || host.banned) return { ok: false, error: "Sign in to host a blind duel." };
+
+  const h1 = input.player1Handle.trim().toLowerCase();
+  const h2 = input.player2Handle.trim().toLowerCase();
+  if (!h1 || !h2) return { ok: false, error: "Pick both Player 1 and Player 2." };
+
+  const foundPlayers = await db
+    .select({
+      id: users.id,
+      handle: users.cfHandle,
+      handleLower: users.cfHandleLower,
+      name: users.name,
+      banned: users.banned,
+      cfApiKeyEnc: users.cfApiKeyEnc,
+    })
+    .from(users)
+    .where(inArray(users.cfHandleLower, h1 === h2 ? [h1] : [h1, h2]));
+
+  const p1 = foundPlayers.find((u) => u.handleLower === h1);
+  const p2 = foundPlayers.find((u) => u.handleLower === h2);
+  if (!p1 || p1.banned || !p1.handle) return { ok: false, error: `No Arena member with handle "${input.player1Handle.trim()}".` };
+  if (!p2 || p2.banned || !p2.handle) return { ok: false, error: `No Arena member with handle "${input.player2Handle.trim()}".` };
+
+  const participantsCheck = validateHostDuelParticipants({
+    hostId,
+    player1Id: p1.id,
+    player2Id: p2.id,
+  });
+  if (!participantsCheck.ok) return participantsCheck;
+
+  if (await activeDuelOf(p1.id)) return { ok: false, error: `@${p1.handle} is already in an active duel.` };
+  if (await activeDuelOf(p2.id)) return { ok: false, error: `@${p2.handle} is already in an active duel.` };
+
+  await expireStale();
+  const [{ n: openHosted }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(duels)
+    .where(and(eq(duels.status, "pending"), eq(duels.createdById, hostId)));
+  if (openHosted >= 3) {
+    return { ok: false, error: "You already have 3 pending hosted duels. Wait for players or cancel one." };
+  }
+
+  const rawProblem = (input.problemInput ?? "").trim();
+  let fixed: ResolvedDuelProblem | null = null;
+  if (rawProblem) {
+    if (!parseDuelProblemInput(rawProblem)) {
+      return {
+        ok: false,
+        error: "Enter a valid Codeforces problem ID (e.g. 1950C) or URL (problemset, contest, Gym, or Group).",
+      };
+    }
+    if (!allowCustomValidation(hostId)) {
+      return { ok: false, error: "Too many custom problem checks in a minute. Wait a moment and try again." };
+    }
+    const playerRefs: DuelPlayerRef[] = [
+      { id: p1.id, handle: p1.handle, cfApiKeyEnc: p1.cfApiKeyEnc },
+      { id: p2.id, handle: p2.handle, cfApiKeyEnc: p2.cfApiKeyEnc },
+    ];
+    const hostRef: DuelPlayerRef = {
+      id: host.id,
+      handle: host.cfHandle ?? host.name,
+      cfApiKeyEnc: host.cfApiKeyEnc,
+    };
+    const resolved = await resolveCustomDuelProblem(rawProblem, playerRefs, hostRef);
+    if (!resolved.ok) return resolved;
+    fixed = resolved.problem;
+
+    // Prior-attempt check shown privately to the host so they can pick a fresh problem.
+    const prior = await checkPriorAttemptsForProblem(fixed, playerRefs, null);
+    if (!prior.ok) return { ok: false, error: prior.error };
+  }
+
+  // Policy-gated Rated toggle: regular members default to unrated for host-set custom duels;
+  // coaches/admins with a qualifying capability may optionally enable Rated.
+  let rated = false;
+  let note: string | undefined;
+  if (input.rated) {
+    const policy = await policyForUser(host);
+    if (canHostRatedBlindDuel((cap) => policy.can(cap))) {
+      rated = true;
+    }
+  }
+  if (rated && (await hasHitWeeklyRatedCap(p1.id, p2.id))) {
+    rated = false;
+    note = `Those players already had ${RATED_PER_PAIR_PER_WEEK} rated duels this week, so this one is unrated.`;
+  }
+
+  // For blind custom duels, store DEFAULT_UNRATED_TARGET_RATING rather than fixed.rating so
+  // the raw DB targetRating column never leaks the hidden problem's exact difficulty.
+  const targetRating = fixed
+    ? DEFAULT_UNRATED_TARGET_RATING
+    : (input.targetRating ?? DEFAULT_UNRATED_TARGET_RATING);
+  const ideContestMode = Boolean(input.ideContestMode);
+  const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
+
+  const insertRes = await db.transaction(async (tx) => {
+    for (const id of [hostId, p1.id, p2.id].sort()) {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
+    }
+    const [busy] = await tx
+      .select({ id: duels.id })
+      .from(duels)
+      .where(and(eq(duels.status, "active"), or(involves(p1.id), involves(p2.id))))
+      .limit(1);
+    if (busy) return { ok: false as const, error: "One of the players is already in an active duel." };
+
+    const [{ n: openNow }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(duels)
+      .where(and(eq(duels.status, "pending"), eq(duels.createdById, hostId)));
+    if (openNow >= 3) {
+      return { ok: false as const, error: "You already have 3 pending hosted duels. Wait for players or cancel one." };
+    }
+
+    const [created] = await tx
+      .insert(duels)
+      .values({
+        challengerId: p1.id,
+        opponentId: p2.id,
+        createdById: hostId,
+        challengerAcceptedAt: null,
+        opponentAcceptedAt: null,
+        targetRating,
+        durationMin: input.durationMin,
+        rated,
+        ideContestMode,
+        ideStrictMode,
+        problemKey: fixed?.key ?? null,
+        problemName: fixed?.name ?? null,
+        problemRating: fixed?.rating ?? null,
+        problemUrl: fixed?.url ?? null,
+      })
+      .returning({ id: duels.id });
+    return { ok: true as const, id: created.id };
+  });
+
+  if (!insertRes.ok) return insertRes;
+  const duelId = insertRes.id;
+
+  const bucket = Math.floor(Date.now() / 600_000);
+  defer(async () => {
+    const hostWho = host.cfHandle ?? host.name ?? "Someone";
+    const hostDisplay = host.cfHandle ? `@${host.cfHandle}` : (host.name ?? "the host");
+    // STRICT BLIND INVARIANT: never include problem key, name, rating, or URL in player notifications.
+    const mysteryText = fixed
+      ? `Mystery problem set by ${hostDisplay}`
+      : `Blind ${targetRating} random duel set by ${hostDisplay}`;
+    await Promise.all([
+      notifyUser(p1.id, {
+        category: "duels",
+        title: `${hostWho} set up a blind ${rated ? "rated" : "unrated"} duel vs ${p2.handle}!`,
+        body: `${mysteryText} · ${input.durationMin} min. Both players must accept within ${PENDING_MINUTES} minutes to start.`,
+        url: `/duels/${duelId}`,
+        actorId: hostId,
+        dedupeKey: `duel:host:${hostId}:${p1.id}:${bucket}`,
+      }),
+      notifyUser(p2.id, {
+        category: "duels",
+        title: `${hostWho} set up a blind ${rated ? "rated" : "unrated"} duel vs ${p1.handle}!`,
+        body: `${mysteryText} · ${input.durationMin} min. Both players must accept within ${PENDING_MINUTES} minutes to start.`,
+        url: `/duels/${duelId}`,
+        actorId: hostId,
+        dedupeKey: `duel:host:${hostId}:${p2.id}:${bucket}`,
+      }),
+    ]);
+  });
+
+  return { ok: true, id: duelId, note };
+}
+
+/**
+ * Decline or cancel a pending challenge:
+ * - Normal duels: opponent declines, challenger cancels.
+ * - Host-set blind duels (`createdById != null`): either player declines; only the host cancels.
+ */
 export async function respond(duelId: string, userId: string, action: "decline" | "cancel") {
   const isDecline = action === "decline";
+  const authFilter = isDecline
+    ? or(
+        and(sql`${duels.createdById} is null`, eq(duels.opponentId, userId)),
+        and(isNotNull(duels.createdById), or(eq(duels.challengerId, userId), eq(duels.opponentId, userId))),
+      )
+    : or(
+        and(sql`${duels.createdById} is null`, eq(duels.challengerId, userId)),
+        eq(duels.createdById, userId),
+      );
+
   const updated = await db
     .update(duels)
     .set({ status: isDecline ? "declined" : "cancelled" })
-    .where(
-      and(
-        eq(duels.id, duelId),
-        eq(duels.status, "pending"),
-        isDecline ? eq(duels.opponentId, userId) : eq(duels.challengerId, userId),
-      ),
-    )
-    .returning({ challengerId: duels.challengerId });
+    .where(and(eq(duels.id, duelId), eq(duels.status, "pending"), authFilter))
+    .returning({
+      challengerId: duels.challengerId,
+      opponentId: duels.opponentId,
+      createdById: duels.createdById,
+    });
 
-  if (isDecline && updated.length) {
-    const targetId = updated[0].challengerId;
+  if (!updated.length) return false;
+  const row = updated[0];
+
+  if (isDecline) {
     defer(async () => {
-      const [opp] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, userId));
-      const who = opp?.handle ?? opp?.name ?? "Your opponent";
-      await notifyUser(targetId, {
-        category: "duels",
-        title: `${who} declined your duel challenge`,
-        body: "You can challenge someone else on the Duels page.",
-        url: "/duels",
-        actorId: userId,
-        dedupeKey: `duel:declined:${duelId}`,
-      });
+      const [actor] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, userId));
+      const who = actor?.handle ?? actor?.name ?? "A player";
+      if (row.createdById) {
+        const otherPlayerId = row.challengerId === userId ? row.opponentId : row.challengerId;
+        await Promise.all([
+          notifyUser(row.createdById, {
+            category: "duels",
+            title: `${who} declined your hosted blind duel`,
+            body: "You can set up another duel anytime on the Duels page.",
+            url: "/duels",
+            actorId: userId,
+            dedupeKey: `duel:declined:${duelId}:host`,
+          }),
+          notifyUser(otherPlayerId, {
+            category: "duels",
+            title: `${who} declined the blind duel`,
+            body: "The pending hosted duel was closed.",
+            url: "/duels",
+            actorId: userId,
+            dedupeKey: `duel:declined:${duelId}:other`,
+          }),
+        ]);
+      } else {
+        await notifyUser(row.challengerId, {
+          category: "duels",
+          title: `${who} declined your duel challenge`,
+          body: "You can challenge someone else on the Duels page.",
+          url: "/duels",
+          actorId: userId,
+          dedupeKey: `duel:declined:${duelId}`,
+        });
+      }
+    });
+  } else if (row.createdById) {
+    const bucket = Math.floor(Date.now() / 600_000);
+    defer(async () => {
+      const [hostUser] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, userId));
+      const hostWho = hostUser?.handle ?? hostUser?.name ?? "The host";
+      await Promise.all([
+        notifyUser(row.challengerId, {
+          category: "duels",
+          title: `${hostWho} cancelled the blind duel`,
+          body: "The pending hosted duel was cancelled before starting.",
+          url: "/duels",
+          actorId: userId,
+          dedupeKey: `duel:cancelled:${userId}:${row.challengerId}:${bucket}`,
+        }),
+        notifyUser(row.opponentId, {
+          category: "duels",
+          title: `${hostWho} cancelled the blind duel`,
+          body: "The pending hosted duel was cancelled before starting.",
+          url: "/duels",
+          actorId: userId,
+          dedupeKey: `duel:cancelled:${userId}:${row.opponentId}:${bucket}`,
+        }),
+      ]);
     });
   }
-  return updated.length > 0;
+  return true;
 }
 
 /** Problem keys either handle has ever submitted to. */
@@ -553,13 +843,23 @@ async function attempted(handles: string[]) {
 }
 
 /**
- * The opponent accepts: refuse while an official round is running (slow judge),
- * pick a problem neither player has ever submitted to, and start the countdown.
+ * Accept a pending duel:
+ * - Normal duels: opponent accepts → check CF round/attempts → start 20s countdown.
+ * - Host-set blind duels: BOTH players must accept/ready up. First accept marks readiness
+ *   with zero CF calls and notifies the other player; second accept re-verifies CF round,
+ *   active duels, and prior attempts, then starts the 20s countdown and reveals at `startsAt`.
  */
-export async function accept(duelId: string, userId: string): Promise<Result> {
+export async function accept(duelId: string, userId: string): Promise<Result<{ started?: boolean }>> {
   await expireStale();
   const [duel] = await db.select().from(duels).where(eq(duels.id, duelId));
-  if (!duel || duel.opponentId !== userId) return { ok: false, error: "Challenge not found." };
+  if (!duel) return { ok: false, error: "Challenge not found." };
+
+  const isBlindHost = isHostBlindDuel(duel);
+  const isChallenger = duel.challengerId === userId;
+  const isOpponent = duel.opponentId === userId;
+  if (isBlindHost ? (!isChallenger && !isOpponent) : !isOpponent) {
+    return { ok: false, error: "Challenge not found." };
+  }
   if (duel.status !== "pending") return { ok: false, error: "This challenge is no longer open." };
   if (!allowDuelAccept(userId)) {
     return { ok: false, error: "Too many accept attempts in a minute. Wait a moment and try again." };
@@ -568,150 +868,267 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
     return { ok: false, error: "One of you is already in a duel." };
   }
 
-  const both = await db
-    .select({
-      id: users.id,
-      cfHandle: users.cfHandle,
-      name: users.name,
-      cfApiKeyEnc: users.cfApiKeyEnc,
-    })
-    .from(users)
-    .where(inArray(users.id, [duel.challengerId, duel.opponentId]));
-  const playerRefs: DuelPlayerRef[] = both
-    .filter((u): u is typeof u & { cfHandle: string } => Boolean(u.cfHandle))
-    .map((u) => ({ id: u.id, handle: u.cfHandle, cfApiKeyEnc: u.cfApiKeyEnc }));
-  if (playerRefs.length !== 2) return { ok: false, error: "Both players need a linked Codeforces handle." };
+  // Two-sided ready phase for host-set blind duels: if the other player hasn't accepted yet,
+  // atomically record this player's readiness without touching Codeforces and notify the other player.
+  if (isBlindHost) {
+    const readyPhase = await db.transaction(async (tx) => {
+      for (const id of [duel.challengerId, duel.opponentId].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
+      }
+      const [fresh] = await tx.select().from(duels).where(eq(duels.id, duelId));
+      if (!fresh || fresh.status !== "pending") {
+        return { kind: "closed" as const };
+      }
+      const myAccepted = isChallenger ? fresh.challengerAcceptedAt : fresh.opponentAcceptedAt;
+      const otherAccepted = isChallenger ? fresh.opponentAcceptedAt : fresh.challengerAcceptedAt;
+      if (myAccepted && !otherAccepted) {
+        return { kind: "already_ready" as const };
+      }
+      if (!otherAccepted) {
+        const now = new Date();
+        await tx
+          .update(duels)
+          .set(isChallenger ? { challengerAcceptedAt: now } : { opponentAcceptedAt: now })
+          .where(and(eq(duels.id, duelId), eq(duels.status, "pending")));
+        return { kind: "first_ready" as const };
+      }
+      return { kind: "second_ready" as const };
+    });
 
-  let contests: cf.CfContest[];
-  try {
-    // The judge queue is slow during official rounds, which would decide duels unfairly.
-    const [list, hidden, filter] = await Promise.all([cf.contestList(), hiddenRoundIds(), getContestFilter()]);
-    contests = list;
-    const live = contests.find(
-      (c) => c.phase === "CODING" && !hidden.has(c.id) && !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSeconds }, filter),
-    );
-    if (live) return { ok: false, error: `"${live.name}" is running on Codeforces right now. Duel after it ends!` };
-  } catch {
-    return { ok: false, error: "Codeforces didn't answer. Try again in a minute." };
+    if (readyPhase.kind === "closed") {
+      return { ok: false, error: "This challenge is no longer open." };
+    }
+    if (readyPhase.kind === "already_ready") {
+      return { ok: true, started: false };
+    }
+    if (readyPhase.kind === "first_ready") {
+      const otherPlayerId = isChallenger ? duel.opponentId : duel.challengerId;
+      defer(async () => {
+        const [meUser] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, userId));
+        const who = meUser?.handle ?? meUser?.name ?? "Your opponent";
+        await notifyUser(otherPlayerId, {
+          category: "duels",
+          title: `${who} is ready for the blind duel!`,
+          body: "Accept now to start the 20s countdown and reveal the mystery problem.",
+          url: `/duels/${duelId}`,
+          actorId: userId,
+          dedupeKey: `duel:ready:${duelId}:${userId}`,
+        });
+      });
+      return { ok: true, started: false };
+    }
   }
 
-  let picked: { key: string; name: string; rating: number | null; url: string | null };
-  if (duel.problemKey) {
-    // Fixed/custom problem: re-verify neither player submitted to it while the challenge was pending.
-    const [cidStr, idx] = duel.problemKey.split("-");
-    const contestId = Number(cidStr);
-    if (!Number.isSafeInteger(contestId) || !idx) {
-      return { ok: false, error: "Invalid problem on this challenge." };
-    }
-    const prior = await checkPriorAttemptsForProblem(
-      {
-        key: duel.problemKey,
-        contestId,
-        index: idx,
-        isGroup: Boolean(duel.problemUrl?.includes("/group/")),
-      },
-      playerRefs,
-      userId,
-    );
-    if (!prior.ok) return prior;
-    picked = {
-      key: duel.problemKey,
-      name: duel.problemName ?? duel.problemKey,
-      rating: duel.problemRating,
-      url: duel.problemUrl ?? duelProblemHref(duel.problemKey),
-    };
-  } else {
-    let tried: Set<string>;
+  const existingStart = inFlightDuelStarts.get(duelId);
+  if (existingStart) return existingStart;
+
+  const startPromise = (async (): Promise<Result<{ started?: boolean }>> => {
+    const both = await db
+      .select({
+        id: users.id,
+        cfHandle: users.cfHandle,
+        name: users.name,
+        cfApiKeyEnc: users.cfApiKeyEnc,
+      })
+      .from(users)
+      .where(inArray(users.id, [duel.challengerId, duel.opponentId]));
+    const playerRefs: DuelPlayerRef[] = both
+      .filter((u): u is typeof u & { cfHandle: string } => Boolean(u.cfHandle))
+      .map((u) => ({ id: u.id, handle: u.cfHandle, cfApiKeyEnc: u.cfApiKeyEnc }));
+    if (playerRefs.length !== 2) return { ok: false, error: "Both players need a linked Codeforces handle." };
+
+    let contests: cf.CfContest[];
     try {
-      tried = await attempted(playerRefs.map((p) => p.handle));
+      // The judge queue is slow during official rounds, which would decide duels unfairly.
+      const [list, hidden, filter] = await Promise.all([cf.contestList(), hiddenRoundIds(), getContestFilter()]);
+      contests = list;
+      const live = contests.find(
+        (c) => c.phase === "CODING" && !hidden.has(c.id) && !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSeconds }, filter),
+      );
+      if (live) return { ok: false, error: `"${live.name}" is running on Codeforces right now. Duel after it ends!` };
     } catch {
       return { ok: false, error: "Codeforces didn't answer. Try again in a minute." };
     }
 
-    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(problems);
-    if (!n) await syncProblems();
-    // Recent problems may still be part of a contest's practice/upsolving rush; any finished one is fair.
-    const notFinished = contests.filter((c) => c.phase !== "FINISHED").map((c) => c.id);
-    const candidates = await db
-      .select()
-      .from(problems)
-      .where(
-        and(
-          eq(problems.rating, duel.targetRating),
-          notFinished.length ? notInArray(problems.contestId, notFinished) : undefined,
-          // Interactive / special problems make poor duels.
-          normalProblem,
-        ),
-      )
-      .orderBy(sql`random()`)
-      .limit(200);
-    const found = candidates.find((p) => !tried.has(p.key));
-    if (!found) return { ok: false, error: "No fresh problem at that rating for both of you. Try another rating." };
-    picked = {
-      key: found.key,
-      name: found.name,
-      rating: found.rating,
-      url: duelProblemHref(found.key),
-    };
-  }
+    let picked: { key: string; name: string; rating: number | null; url: string | null };
+    if (duel.problemKey) {
+      // Fixed/custom problem: re-verify neither player submitted to it while the challenge was pending.
+      const [cidStr, idx] = duel.problemKey.split("-");
+      const contestId = Number(cidStr);
+      if (!Number.isSafeInteger(contestId) || !idx) {
+        return { ok: false, error: "Invalid problem on this challenge." };
+      }
+      const prior = await checkPriorAttemptsForProblem(
+        {
+          key: duel.problemKey,
+          contestId,
+          index: idx,
+          isGroup: Boolean(duel.problemUrl?.includes("/group/")),
+        },
+        playerRefs,
+        isBlindHost ? null : userId,
+      );
+      if (!prior.ok) {
+        if (isBlindHost) {
+          return {
+            ok: false,
+            error:
+              prior.reason === "cf_error"
+                ? "Couldn't verify eligibility on Codeforces right now. Try again in a moment."
+                : "One of the players has already submitted to this hidden problem, so the blind duel can't start. Ask the host to pick a fresh problem.",
+          };
+        }
+        return { ok: false, error: prior.error };
+      }
+      picked = {
+        key: duel.problemKey,
+        name: duel.problemName ?? duel.problemKey,
+        rating: duel.problemRating,
+        url: duel.problemUrl ?? duelProblemHref(duel.problemKey),
+      };
+    } else {
+      let tried: Set<string>;
+      try {
+        tried = await attempted(playerRefs.map((p) => p.handle));
+      } catch {
+        return { ok: false, error: "Codeforces didn't answer. Try again in a minute." };
+      }
 
-  const startsAt = new Date(Date.now() + COUNTDOWN_SEC * 1000);
-  const endsAt = new Date(startsAt.getTime() + duel.durationMin * 60_000);
-  const res = await db.transaction(async (tx) => {
-    // The check above was seconds ago (Codeforces calls): lock both players, in a fixed order, and check again, so
-    // two challenges accepted at once can't both start.
-    for (const id of [duel.challengerId, duel.opponentId].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
-    const [busy] = await tx
-      .select({ id: duels.id })
-      .from(duels)
-      .where(and(eq(duels.status, "active"), or(involves(duel.challengerId), involves(duel.opponentId))))
-      .limit(1);
-    if (busy) return { ok: false as const, error: "One of you is already in a duel." };
-    const updated = await tx
-      .update(duels)
-      .set({
-        status: "active",
-        problemKey: picked.key,
-        problemName: picked.name,
-        problemRating: picked.rating,
-        problemUrl: picked.url,
-        startsAt,
-        endsAt,
-      })
-      .where(and(eq(duels.id, duelId), eq(duels.status, "pending")))
-      .returning({ id: duels.id });
-    if (!updated.length) return { ok: false as const, error: "This challenge is no longer open." };
-    return { ok: true as const };
-  });
-
-  if (res.ok) {
-    const opp = both.find((u) => u.id === duel.opponentId);
-    const chal = both.find((u) => u.id === duel.challengerId);
-    const who = opp?.cfHandle ?? opp?.name ?? "Your opponent";
-    if (duel.ideContestMode) {
-      const { createContestSession } = await import("./ide-contest");
-      await createContestSession({
-        title: `Duel: ${chal?.cfHandle ?? "P1"} vs ${opp?.cfHandle ?? "P2"}`,
-        createdById: duel.challengerId,
-        scope: "duel",
-        targetDuelId: duelId,
-        strictMode: duel.ideStrictMode,
-        startsAt,
-        durationMinutes: duel.durationMin + JUDGING_GRACE_MIN,
-      }).catch((e) => console.error("[duel] contest mode creation failed", e));
+      const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(problems);
+      if (!n) await syncProblems();
+      // Recent problems may still be part of a contest's practice/upsolving rush; any finished one is fair.
+      const notFinished = contests.filter((c) => c.phase !== "FINISHED").map((c) => c.id);
+      const candidates = await db
+        .select()
+        .from(problems)
+        .where(
+          and(
+            eq(problems.rating, duel.targetRating),
+            notFinished.length ? notInArray(problems.contestId, notFinished) : undefined,
+            // Interactive / special problems make poor duels.
+            normalProblem,
+          ),
+        )
+        .orderBy(sql`random()`)
+        .limit(200);
+      const found = candidates.find((p) => !tried.has(p.key));
+      if (!found) return { ok: false, error: "No fresh problem at that rating for both of you. Try another rating." };
+      picked = {
+        key: found.key,
+        name: found.name,
+        rating: found.rating,
+        url: duelProblemHref(found.key),
+      };
     }
-    defer(async () => {
-      await notifyUser(duel.challengerId, {
-        category: "duels",
-        title: `${who} accepted your duel!`,
-        body: `The ${COUNTDOWN_SEC}s countdown has started — jump into the duel room now.`,
-        url: `/duels/${duelId}`,
-        actorId: duel.opponentId,
-        dedupeKey: `duel:accepted:${duelId}`,
-      });
+
+    const now = new Date();
+    const startsAt = new Date(now.getTime() + COUNTDOWN_SEC * 1000);
+    const endsAt = new Date(startsAt.getTime() + duel.durationMin * 60_000);
+    const res = await db.transaction(async (tx) => {
+      // The check above was seconds ago (Codeforces calls): lock both players, in a fixed order, and check again, so
+      // two challenges accepted at once can't both start.
+      for (const id of [duel.challengerId, duel.opponentId].sort()) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${id}`}))`);
+      const [busy] = await tx
+        .select({ id: duels.id })
+        .from(duels)
+        .where(and(eq(duels.status, "active"), or(involves(duel.challengerId), involves(duel.opponentId))))
+        .limit(1);
+      if (busy) {
+        if (busy.id === duelId) return { ok: true as const, started: true, alreadyActive: true };
+        return { ok: false as const, error: "One of you is already in a duel." };
+      }
+      const updated = await tx
+        .update(duels)
+        .set({
+          status: "active",
+          problemKey: picked.key,
+          problemName: picked.name,
+          problemRating: picked.rating,
+          problemUrl: picked.url,
+          startsAt,
+          endsAt,
+          ...(isBlindHost
+            ? isChallenger
+              ? { challengerAcceptedAt: now }
+              : { opponentAcceptedAt: now }
+            : { opponentAcceptedAt: now }),
+        })
+        .where(and(eq(duels.id, duelId), eq(duels.status, "pending")))
+        .returning({ id: duels.id });
+      if (!updated.length) {
+        const [cur] = await tx.select({ status: duels.status }).from(duels).where(eq(duels.id, duelId)).limit(1);
+        if (cur?.status === "active") return { ok: true as const, started: true, alreadyActive: true };
+        return { ok: false as const, error: "This challenge is no longer open." };
+      }
+      return { ok: true as const, started: true, alreadyActive: false };
     });
+
+    if (res.ok && !res.alreadyActive) {
+      const opp = both.find((u) => u.id === duel.opponentId);
+      const chal = both.find((u) => u.id === duel.challengerId);
+      const actor = both.find((u) => u.id === userId);
+      const who = actor?.cfHandle ?? actor?.name ?? "Your opponent";
+      if (duel.ideContestMode) {
+        const { createContestSession } = await import("./ide-contest");
+        await createContestSession({
+          title: `Duel: ${chal?.cfHandle ?? "P1"} vs ${opp?.cfHandle ?? "P2"}`,
+          createdById: duel.createdById ?? duel.challengerId,
+          scope: "duel",
+          targetDuelId: duelId,
+          strictMode: duel.ideStrictMode,
+          startsAt,
+          durationMinutes: duel.durationMin + JUDGING_GRACE_MIN,
+        }).catch((e) => console.error("[duel] contest mode creation failed", e));
+      }
+      defer(async () => {
+        if (isBlindHost) {
+          const otherPlayerId = isChallenger ? duel.opponentId : duel.challengerId;
+          const targets = [
+            notifyUser(otherPlayerId, {
+              category: "duels",
+              title: `Both players are ready — blind duel starting!`,
+              body: `The ${COUNTDOWN_SEC}s countdown has started — jump into the duel room now.`,
+              url: `/duels/${duelId}`,
+              actorId: userId,
+              dedupeKey: `duel:accepted:${duelId}:${otherPlayerId}`,
+            }),
+          ];
+          if (duel.createdById) {
+            targets.push(
+              notifyUser(duel.createdById, {
+                category: "duels",
+                title: `${chal?.cfHandle ?? "P1"} vs ${opp?.cfHandle ?? "P2"} blind duel started!`,
+                body: "Both players accepted and the 20s countdown is live.",
+                url: `/duels/${duelId}`,
+                actorId: userId,
+                dedupeKey: `duel:accepted:${duelId}:host`,
+              }),
+            );
+          }
+          await Promise.all(targets);
+        } else {
+          await notifyUser(duel.challengerId, {
+            category: "duels",
+            title: `${who} accepted your duel!`,
+            body: `The ${COUNTDOWN_SEC}s countdown has started — jump into the duel room now.`,
+            url: `/duels/${duelId}`,
+            actorId: duel.opponentId,
+            dedupeKey: `duel:accepted:${duelId}`,
+          });
+        }
+      });
+    }
+    return res.ok ? { ok: true, started: res.started } : res;
+  })();
+
+  inFlightDuelStarts.set(duelId, startPromise);
+  try {
+    return await startPromise;
+  } finally {
+    if (inFlightDuelStarts.get(duelId) === startPromise) {
+      inFlightDuelStarts.delete(duelId);
+    }
   }
-  return res;
 }
 
 /**
@@ -976,10 +1393,15 @@ export async function resign(duelId: string, userId: string): Promise<"cancelled
     if (!tm) {
       const updated = await db
         .update(duels)
-        .set({ status: "cancelled" })
+        .set({ status: "cancelled", startsAt: null, endsAt: null })
         .where(and(eq(duels.id, duelId), eq(duels.status, "active")))
         .returning({ id: duels.id });
-      return updated.length > 0 ? "cancelled" : null;
+      if (updated.length > 0) {
+        const { endContestSessionForTarget } = await import("./ide-contest");
+        await endContestSessionForTarget({ duelId }).catch(() => {});
+        return "cancelled";
+      }
+      return null;
     }
   }
   await finish(duelId, userId === duel.challengerId ? duel.opponentId : duel.challengerId, userId);
@@ -1003,9 +1425,14 @@ export async function pollAbandoned() {
   }
 }
 
-/** A member's latest duels (any status), newest first. */
+/** A member's latest duels (as player or 3rd-party blind host), newest first. */
 export async function duelsFor(userId: string, limit = 20) {
-  return db.select().from(duels).where(involves(userId)).orderBy(desc(duels.createdAt)).limit(limit);
+  return db
+    .select()
+    .from(duels)
+    .where(or(involves(userId), eq(duels.createdById, userId)))
+    .orderBy(desc(duels.createdAt))
+    .limit(limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,11 +1441,19 @@ export async function duelsFor(userId: string, limit = 20) {
 
 export type DuelView = NonNullable<Awaited<ReturnType<typeof duelView>>>;
 
-/** Everything the duel page shows; the problem stays hidden until the countdown ends (except pending player-picked duels). */
+/**
+ * Everything the duel page shows.
+ * - Normal duels: player-picked problem visible while pending; random problem hidden until `startsAt`.
+ * - Host-set blind duels (`createdById != null`): problem strictly stripped for players & spectators
+ *   while pending or before `startsAt`; visible ONLY to the host until `startsAt`.
+ */
 export async function duelView(duelId: string, viewerId?: string | null) {
   const [duel] = await db.select().from(duels).where(eq(duels.id, duelId));
   if (!duel) return null;
-  const players = await db
+  const userIds = duel.createdById
+    ? [...new Set([duel.challengerId, duel.opponentId, duel.createdById])]
+    : [duel.challengerId, duel.opponentId];
+  const people = await db
     .select({
       id: users.id,
       handle: users.cfHandle,
@@ -1028,16 +1463,17 @@ export async function duelView(duelId: string, viewerId?: string | null) {
       duelRating: users.duelRating,
     })
     .from(users)
-    .where(inArray(users.id, [duel.challengerId, duel.opponentId]));
-  const a = players.find((p) => p.id === duel.challengerId)!;
-  const b = players.find((p) => p.id === duel.opponentId)!;
+    .where(inArray(users.id, userIds));
+  const a = people.find((p) => p.id === duel.challengerId)!;
+  const b = people.find((p) => p.id === duel.opponentId)!;
+  const hostUser = duel.createdById ? (people.find((p) => p.id === duel.createdById) ?? null) : null;
   const events = await db.select().from(duelEvents).where(eq(duelEvents.duelId, duelId)).orderBy(desc(duelEvents.at));
   const now = new Date();
-  const revealed = duel.startsAt != null && duel.startsAt <= now && duel.status !== "pending";
-  const isParticipant = viewerId != null && (viewerId === duel.challengerId || viewerId === duel.opponentId);
-  // Player-picked challenges expose their chosen problem while pending so the opponent knows
-  // what they are agreeing to before accepting.
-  const showProblem = Boolean(duel.problemKey) && (revealed || duel.status === "pending");
+  const isParticipantOrHost =
+    viewerId != null &&
+    (viewerId === duel.challengerId || viewerId === duel.opponentId || viewerId === duel.createdById);
+  const blind = isHostBlindDuel(duel);
+  const showProblem = canViewDuelProblem(duel, viewerId, now);
   const sec = (d: Date | null) => (d && duel.startsAt ? Math.floor((d.getTime() - duel.startsAt.getTime()) / 1000) : null);
   const score = (solvedAt: Date | null, wrong: number) => {
     const s = sec(solvedAt);
@@ -1045,12 +1481,23 @@ export async function duelView(duelId: string, viewerId?: string | null) {
   };
   // Shown as expired right away, even before expireStale() has updated the row.
   const expired = duel.status === "pending" && duel.createdAt.getTime() + PENDING_MINUTES * 60_000 < now.getTime();
+  // Mask targetRating on blind custom duels before reveal so the hidden problem's rating cannot leak.
+  const hideTargetRating = blind && Boolean(duel.problemKey) && !showProblem;
 
   return {
     id: duel.id,
     status: expired ? ("expired" as const) : duel.status,
     rated: duel.rated,
-    targetRating: duel.targetRating,
+    blind,
+    hasCustomProblem: Boolean(duel.problemKey),
+    host: hostUser
+      ? { id: hostUser.id, handle: hostUser.handle, name: hostUser.name }
+      : null,
+    ready: {
+      a: Boolean(duel.challengerAcceptedAt),
+      b: Boolean(duel.opponentAcceptedAt),
+    },
+    targetRating: hideTargetRating ? null : duel.targetRating,
     durationMin: duel.durationMin,
     serverNow: now.getTime(),
     startsAt: duel.startsAt?.getTime() ?? null,
@@ -1064,7 +1511,7 @@ export async function duelView(duelId: string, viewerId?: string | null) {
               rating: duel.problemRating,
               url: duel.problemUrl,
             },
-            isParticipant,
+            isParticipantOrHost,
           )
         : null,
     winner: duel.winnerId === a.id ? ("a" as const) : duel.winnerId === b.id ? ("b" as const) : null,
