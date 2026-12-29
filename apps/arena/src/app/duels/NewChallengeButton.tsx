@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { ChallengeForm } from "./ChallengeForm";
+import { ChallengeForm, type FixedDuelProblem } from "./ChallengeForm";
 
 export function NewChallengeButton({
   members,
@@ -17,7 +17,7 @@ export function NewChallengeButton({
   defaultOpponent?: string;
   defaultRating: number;
   durations: readonly number[];
-  fixedProblem?: { key: string; name: string; rating: number } | null;
+  fixedProblem?: FixedDuelProblem | null;
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -67,9 +67,6 @@ export function NewChallengeButton({
           durations={durations}
           fixedProblem={usePrefill ? fixedProblem : null}
         />
-        <p className="mt-4 text-xs text-ink/70">
-          Problems are chosen at random from Codeforces at the selected rating that neither player has attempted before.
-        </p>
       </Dialog>
     </>
   );

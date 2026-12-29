@@ -1,11 +1,21 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { db, duelEvents, duels, problems, tournamentMatches, users } from "@/db";
+import { db, duelEvents, duels, problems, problemTries, solves, tournamentMatches, users } from "@/db";
 import { getContestFilter } from "./admin";
 import * as cf from "./cf";
 import { evaluateBadges } from "./badges";
 import { isContestHidden } from "./contest-filter";
+import {
+  createBoundedRateLimiter,
+  duelProblemHref,
+  formatDuelProblemBadge,
+  formatPriorAttemptError,
+  hasProblemAttemptInSubmissions,
+  parseDuelProblemInput,
+  redactDuelProblemForViewer,
+  shouldUseContestStatusPolling,
+} from "./duel-problems";
 import { decideDuel, elo, isFreeVerdict, PENALTY_SEC } from "./scoring";
 import { memberAuth, syncProblems } from "./sync";
 import { normalProblem } from "./filters";
@@ -28,9 +38,39 @@ export const COUNTDOWN_SEC = 20;
 export const JUDGING_GRACE_MIN = 10;
 const POLL_EVERY_MS = 6000;
 const RATED_PER_PAIR_PER_WEEK = 3;
+const DEFAULT_UNRATED_TARGET_RATING = 1200;
+
+const allowCustomValidation = createBoundedRateLimiter({
+  maxPerWindow: 6,
+  windowMs: 60_000,
+  maxTracked: 512,
+});
+
+const allowDuelAccept = createBoundedRateLimiter({
+  maxPerWindow: 6,
+  windowMs: 60_000,
+  maxTracked: 512,
+});
 
 export type Duel = typeof duels.$inferSelect;
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
+
+export type DuelPlayerRef = {
+  id: string;
+  handle: string;
+  cfApiKeyEnc: string | null;
+};
+
+export type ResolvedDuelProblem = {
+  key: string;
+  contestId: number;
+  index: string;
+  name: string;
+  rating: number | null;
+  url: string;
+  isGym: boolean;
+  isGroup: boolean;
+};
 
 function involves(userId: string) {
   return or(eq(duels.challengerId, userId), eq(duels.opponentId, userId));
@@ -53,31 +93,288 @@ async function activeDuelOf(userId: string) {
   return d?.id ?? null;
 }
 
+/** Build deduplicated CF API auth candidates (player's own key first, then club key if different). */
+function groupAuthCandidates(primary: cf.ApiKey | undefined, fallback: cf.ApiKey | undefined): cf.ApiKey[] {
+  const out: cf.ApiKey[] = [];
+  if (primary) out.push(primary);
+  if (fallback && fallback.key !== primary?.key) out.push(fallback);
+  return out;
+}
+
+/** Try `contestStatus` across candidate auth keys (handles club key not in a 3rd-party private group). */
+async function fetchContestStatusWithFallback(
+  contestId: number,
+  opts: { handle?: string; from?: number; count?: number },
+  candidates: readonly cf.ApiKey[],
+): Promise<cf.CfSubmission[]> {
+  if (candidates.length === 0) {
+    return cf.contestStatus(contestId, opts);
+  }
+  let lastErr: unknown;
+  for (const auth of candidates) {
+    try {
+      return await cf.contestStatus(contestId, opts, auth);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
+
+/**
+ * Parse and validate a custom Codeforces problem (problemset, recent unrated contest,
+ * public Gym, or readable private CF Group). Falls back to live `cf.contestStandings`
+ * when the problem isn't in the synced `problems` table.
+ *
+ * Security: for private CF Groups, NEVER invokes an opponent's CF API key to read
+ * `contest.standings` (prevents confused-deputy probing of another player's private groups).
+ */
+export async function resolveCustomDuelProblem(
+  rawInput: string,
+  players: readonly DuelPlayerRef[],
+  callerRef?: DuelPlayerRef | null,
+): Promise<Result<{ problem: ResolvedDuelProblem }>> {
+  const parsed = parseDuelProblemInput(rawInput);
+  if (!parsed) {
+    return {
+      ok: false,
+      error: "Enter a valid Codeforces problem ID (e.g. 1950C) or URL (problemset, contest, Gym, or Group).",
+    };
+  }
+
+  const isGroup = Boolean(parsed.groupCode);
+  const clubAuth = cf.clubCfAuth();
+
+  if (isGroup) {
+    const caller = callerRef ?? players[0] ?? null;
+    const callerAuth = caller ? memberAuth(caller) : undefined;
+    const playerAuths = players.map((p) => memberAuth(p));
+
+    // Upfront auth gate before touching Codeforces: if there's no club key, every player
+    // MUST have a linked CF API key so we can verify attempts and poll both sides.
+    if (!clubAuth && (!callerAuth || playerAuths.some((a) => !a))) {
+      return {
+        ok: false,
+        error: "Private Codeforces Group duels require the club CF API key or both players to link a CF API key in Settings → Accounts.",
+      };
+    }
+
+    // Never pass another player's API key to contest.standings: use only the caller's own key
+    // (if linked) or the club key (only when the caller hasn't linked a personal key).
+    const standingsAuth = callerAuth ?? clubAuth;
+    if (!standingsAuth) {
+      return {
+        ok: false,
+        error: "Private Codeforces Group duels require a linked CF API key in Settings → Accounts.",
+      };
+    }
+
+    let standings: { contest: cf.CfContest; problems: cf.CfProblem[] };
+    try {
+      standings = await cf.contestStandings(parsed.contestId, { from: 1, count: 1 }, standingsAuth);
+    } catch {
+      return {
+        ok: false,
+        error: callerAuth
+          ? "Your linked CF API key can't read that private Codeforces Group contest."
+          : "Arena's club CF API key can't read that private Codeforces Group contest. Link your own CF API key in Settings → Accounts.",
+      };
+    }
+    if (standings.contest.phase === "BEFORE" || standings.contest.phase === "CODING") {
+      return {
+        ok: false,
+        error: "That group contest hasn't finished yet. Wait until it ends before dueling on its problems.",
+      };
+    }
+    const match = standings.problems.find((p) => p.index.toUpperCase() === parsed.problemIndex);
+    if (!match) {
+      return { ok: false, error: `Problem ${parsed.problemIndex} wasn't found in group contest ${parsed.contestId}.` };
+    }
+    return {
+      ok: true,
+      problem: {
+        key: parsed.problemKey,
+        contestId: parsed.contestId,
+        index: parsed.problemIndex,
+        name: match.name,
+        rating: match.rating ?? null,
+        url: parsed.problemUrl,
+        isGym: true,
+        isGroup: true,
+      },
+    };
+  }
+
+  // Fast path: synced Codeforces problem table (covers rated & synced unrated problems).
+  const [local] = await db
+    .select({ key: problems.key, name: problems.name, rating: problems.rating })
+    .from(problems)
+    .where(eq(problems.key, parsed.problemKey))
+    .limit(1);
+
+  if (local) {
+    return {
+      ok: true,
+      problem: {
+        key: local.key,
+        contestId: parsed.contestId,
+        index: parsed.problemIndex,
+        name: local.name,
+        rating: local.rating ?? null,
+        url: parsed.problemUrl,
+        isGym: parsed.isGym,
+        isGroup: false,
+      },
+    };
+  }
+
+  // Fallback for recent unrated contests & public Gyms via live Codeforces contest.standings.
+  try {
+    const standings = await cf.contestStandings(parsed.contestId, { from: 1, count: 1 });
+    if (standings.contest.phase === "BEFORE" || standings.contest.phase === "CODING") {
+      return {
+        ok: false,
+        error: "That contest hasn't finished yet. Wait until it ends before dueling on its problems.",
+      };
+    }
+    const match = standings.problems.find((p) => p.index.toUpperCase() === parsed.problemIndex);
+    if (!match) {
+      return {
+        ok: false,
+        error: `Problem ${parsed.problemIndex} wasn't found in Codeforces contest ${parsed.contestId}.`,
+      };
+    }
+    // Recent/unrated non-Gym contests not yet in the global problemset must link to /contest/<id>/problem/<idx>.
+    const fallbackUrl = parsed.isGym
+      ? parsed.problemUrl
+      : `https://codeforces.com/contest/${parsed.contestId}/problem/${parsed.problemIndex}`;
+    return {
+      ok: true,
+      problem: {
+        key: parsed.problemKey,
+        contestId: parsed.contestId,
+        index: parsed.problemIndex,
+        name: match.name,
+        rating: match.rating ?? null,
+        url: fallbackUrl,
+        isGym: parsed.isGym,
+        isGroup: false,
+      },
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (/not found|contestId/i.test(msg)) {
+      return {
+        ok: false,
+        error: `Codeforces contest ${parsed.contestId} wasn't found or isn't public.`,
+      };
+    }
+    return {
+      ok: false,
+      error: "Couldn't verify that problem on Codeforces right now. Check the link/ID or try again in a moment.",
+    };
+  }
+}
+
+/**
+ * Check whether any of `players` has ever submitted to `problem`:
+ * 1) Fast local DB check across `solves` and `problem_tries` (short-circuits immediately on hit)
+ * 2) Live Codeforces `contest.status` verification (unsigned for public contests/Gyms so
+ *    revoked personal API keys never break public duels; sequential to protect `cfQueue`)
+ * Blocks with a clear error identifying who already attempted it.
+ */
+export async function checkPriorAttemptsForProblem(
+  problem: { key: string; contestId: number; index: string; isGroup: boolean },
+  players: readonly DuelPlayerRef[],
+  viewerId?: string | null,
+): Promise<Result<{ attemptedUserIds?: string[] }>> {
+  const playerIds = players.map((p) => p.id);
+  const [localSolves, localTries] = await Promise.all([
+    db
+      .select({ userId: solves.userId })
+      .from(solves)
+      .where(and(inArray(solves.userId, playerIds), eq(solves.problemKey, problem.key))),
+    db
+      .select({ userId: problemTries.userId })
+      .from(problemTries)
+      .where(and(inArray(problemTries.userId, playerIds), eq(problemTries.problemKey, problem.key))),
+  ]);
+
+  const attemptedIds = new Set<string>([
+    ...localSolves.map((r) => r.userId),
+    ...localTries.map((r) => r.userId),
+  ]);
+
+  // Short-circuit before calling Codeforces if local DB already proves the duel can't start.
+  if (attemptedIds.size === 0) {
+    const clubAuth = problem.isGroup ? cf.clubCfAuth() : undefined;
+    for (const p of players) {
+      try {
+        const candidates = problem.isGroup ? groupAuthCandidates(memberAuth(p), clubAuth) : [];
+        const subs = await fetchContestStatusWithFallback(problem.contestId, { handle: p.handle }, candidates);
+        if (hasProblemAttemptInSubmissions(subs, problem.contestId, problem.index)) {
+          attemptedIds.add(p.id);
+        }
+      } catch {
+        return {
+          ok: false,
+          error: problem.isGroup
+            ? `Could not verify ${p.handle}'s submissions in that private CF Group. Check that the club or ${p.handle}'s CF API key has access.`
+            : "Could not verify prior attempts on Codeforces right now. Try again in a moment.",
+        };
+      }
+    }
+  }
+
+  if (attemptedIds.size > 0) {
+    const attemptors = players
+      .filter((p) => attemptedIds.has(p.id))
+      .map((p) => ({ handle: p.handle, isViewer: viewerId != null && p.id === viewerId }));
+    return {
+      ok: false,
+      error: formatPriorAttemptError(attemptors),
+    };
+  }
+
+  return { ok: true };
+}
+
 /** Challenge another member. Rated duels fall back to unrated past the weekly per-pair limit. */
 export async function createChallenge(
   challengerId: string,
   input: {
     opponentHandle: string;
-    targetRating: number;
+    targetRating?: number;
     durationMin: number;
     rated: boolean;
     problemKey?: string;
+    problemInput?: string;
     ideContestMode?: boolean;
     ideStrictMode?: boolean;
   },
 ): Promise<Result<{ id: string; note?: string }>> {
-  // "Duel a friend on this": a fixed problem the challenger has already seen, so never rated.
-  let fixed: typeof problems.$inferSelect | undefined;
-  if (input.problemKey) {
-    [fixed] = await db.select().from(problems).where(eq(problems.key, input.problemKey));
-    if (!fixed?.rating) return { ok: false, error: "That problem isn't available for duels." };
-    input = { ...input, targetRating: fixed.rating, rated: false };
-  }
+  const [challenger] = await db
+    .select({
+      id: users.id,
+      handle: users.cfHandle,
+      name: users.name,
+      cfApiKeyEnc: users.cfApiKeyEnc,
+    })
+    .from(users)
+    .where(eq(users.id, challengerId));
+  if (!challenger?.handle) return { ok: false, error: "Link your Codeforces handle first." };
+
   const [opponent] = await db
-    .select()
+    .select({
+      id: users.id,
+      handle: users.cfHandle,
+      name: users.name,
+      banned: users.banned,
+      cfApiKeyEnc: users.cfApiKeyEnc,
+    })
     .from(users)
     .where(eq(users.cfHandleLower, input.opponentHandle.trim().toLowerCase()));
-  if (!opponent || opponent.banned) return { ok: false, error: "No Arena member with that handle." };
+  if (!opponent || opponent.banned || !opponent.handle) return { ok: false, error: "No Arena member with that handle." };
   if (opponent.id === challengerId) return { ok: false, error: "You can't duel yourself (nice try)." };
   if (await activeDuelOf(challengerId)) return { ok: false, error: "Finish your current duel first." };
 
@@ -88,8 +385,45 @@ export async function createChallenge(
     .where(and(eq(duels.status, "pending"), eq(duels.challengerId, challengerId)));
   if (outgoing >= 3) return { ok: false, error: "You already have 3 open challenges. Wait for answers or cancel one." };
 
-  // Anti-farming: only a few rated duels between the same two people per week.
-  let rated = input.rated;
+  // Custom problem pick (live search, pasted CF/Gym/Group URL/ID, or GitGud prefill):
+  // always forced unrated, rate-limited per user to protect the shared CF API queue,
+  // and blocked upfront if either player has already submitted to it.
+  const rawProblem = (input.problemInput ?? input.problemKey ?? "").trim();
+  let fixed: ResolvedDuelProblem | null = null;
+  if (rawProblem) {
+    // Validate syntax before burning a rate-limit token.
+    if (!parseDuelProblemInput(rawProblem)) {
+      return {
+        ok: false,
+        error: "Enter a valid Codeforces problem ID (e.g. 1950C) or URL (problemset, contest, Gym, or Group).",
+      };
+    }
+    if (!allowCustomValidation(challengerId)) {
+      return { ok: false, error: "Too many custom problem checks in a minute. Wait a moment and try again." };
+    }
+    const challengerRef: DuelPlayerRef = {
+      id: challenger.id,
+      handle: challenger.handle,
+      cfApiKeyEnc: challenger.cfApiKeyEnc,
+    };
+    const playerRefs: DuelPlayerRef[] = [
+      challengerRef,
+      { id: opponent.id, handle: opponent.handle, cfApiKeyEnc: opponent.cfApiKeyEnc },
+    ];
+    const resolved = await resolveCustomDuelProblem(rawProblem, playerRefs, challengerRef);
+    if (!resolved.ok) return resolved;
+    fixed = resolved.problem;
+
+    const prior = await checkPriorAttemptsForProblem(fixed, playerRefs, challengerId);
+    if (!prior.ok) return prior;
+  }
+
+  const targetRating = fixed
+    ? (fixed.rating ?? input.targetRating ?? DEFAULT_UNRATED_TARGET_RATING)
+    : (input.targetRating ?? DEFAULT_UNRATED_TARGET_RATING);
+
+  // Anti-farming: player-picked duels are always unrated; random duels cap rated games per pair per week.
+  let rated = fixed ? false : input.rated;
   let note: string | undefined;
   if (rated) {
     const [{ n: recent }] = await db
@@ -115,30 +449,57 @@ export async function createChallenge(
   const ideContestMode = Boolean(input.ideContestMode);
   const ideStrictMode = ideContestMode && Boolean(input.ideStrictMode);
 
-  const [duel] = await db
-    .insert(duels)
-    .values({
-      challengerId,
-      opponentId: opponent.id,
-      targetRating: input.targetRating,
-      durationMin: input.durationMin,
-      rated,
-      ideContestMode,
-      ideStrictMode,
-      problemKey: fixed?.key,
-      problemName: fixed?.name,
-      problemRating: fixed?.rating,
-    })
-    .returning({ id: duels.id });
+  // Re-check active duel & 3-pending cap under an advisory lock so concurrent submissions
+  // (especially after slow CF API validation calls) cannot bypass limits.
+  const insertRes = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`duel:${challengerId}`}))`);
+    const [busy] = await tx
+      .select({ id: duels.id })
+      .from(duels)
+      .where(and(eq(duels.status, "active"), involves(challengerId)))
+      .limit(1);
+    if (busy) return { ok: false as const, error: "Finish your current duel first." };
+
+    const [{ n: openNow }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(duels)
+      .where(and(eq(duels.status, "pending"), eq(duels.challengerId, challengerId)));
+    if (openNow >= 3) {
+      return { ok: false as const, error: "You already have 3 open challenges. Wait for answers or cancel one." };
+    }
+
+    const [created] = await tx
+      .insert(duels)
+      .values({
+        challengerId,
+        opponentId: opponent.id,
+        targetRating,
+        durationMin: input.durationMin,
+        rated,
+        ideContestMode,
+        ideStrictMode,
+        problemKey: fixed?.key ?? null,
+        problemName: fixed?.name ?? null,
+        problemRating: fixed?.rating ?? null,
+        problemUrl: fixed?.url ?? null,
+      })
+      .returning({ id: duels.id });
+    return { ok: true as const, id: created.id };
+  });
+
+  if (!insertRes.ok) return insertRes;
+  const duel = { id: insertRes.id };
 
   const bucket = Math.floor(Date.now() / 600_000);
   defer(async () => {
-    const [challenger] = await db.select({ handle: users.cfHandle, name: users.name }).from(users).where(eq(users.id, challengerId));
-    const who = challenger?.handle ?? challenger?.name ?? "Someone";
+    const who = challenger.handle ?? challenger.name ?? "Someone";
+    const problemSummary = fixed
+      ? `Problem: ${formatDuelProblemBadge(fixed).code} · ${fixed.name} (${formatDuelProblemBadge(fixed).label}) · `
+      : `Target rating: ${targetRating} · `;
     await notifyUser(opponent.id, {
       category: "duels",
       title: `${who} challenged you to a ${rated ? "rated" : "unrated"} duel!`,
-      body: `Target rating: ${input.targetRating} · Duration: ${input.durationMin} min. You have ${PENDING_MINUTES} minutes to accept.`,
+      body: `${problemSummary}Duration: ${input.durationMin} min. You have ${PENDING_MINUTES} minutes to accept.`,
       url: `/duels/${duel.id}`,
       actorId: challengerId,
       // At most one challenge notification per challenger→opponent pair per 10 minutes (prevents create/cancel spam).
@@ -200,16 +561,28 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
   const [duel] = await db.select().from(duels).where(eq(duels.id, duelId));
   if (!duel || duel.opponentId !== userId) return { ok: false, error: "Challenge not found." };
   if (duel.status !== "pending") return { ok: false, error: "This challenge is no longer open." };
+  if (!allowDuelAccept(userId)) {
+    return { ok: false, error: "Too many accept attempts in a minute. Wait a moment and try again." };
+  }
   if ((await activeDuelOf(duel.challengerId)) || (await activeDuelOf(duel.opponentId))) {
     return { ok: false, error: "One of you is already in a duel." };
   }
 
-  const both = await db.select().from(users).where(inArray(users.id, [duel.challengerId, duel.opponentId]));
-  const handles = both.map((u) => u.cfHandle).filter((h): h is string => Boolean(h));
-  if (handles.length !== 2) return { ok: false, error: "Both players need a linked Codeforces handle." };
+  const both = await db
+    .select({
+      id: users.id,
+      cfHandle: users.cfHandle,
+      name: users.name,
+      cfApiKeyEnc: users.cfApiKeyEnc,
+    })
+    .from(users)
+    .where(inArray(users.id, [duel.challengerId, duel.opponentId]));
+  const playerRefs: DuelPlayerRef[] = both
+    .filter((u): u is typeof u & { cfHandle: string } => Boolean(u.cfHandle))
+    .map((u) => ({ id: u.id, handle: u.cfHandle, cfApiKeyEnc: u.cfApiKeyEnc }));
+  if (playerRefs.length !== 2) return { ok: false, error: "Both players need a linked Codeforces handle." };
 
   let contests: cf.CfContest[];
-  let tried: Set<string>;
   try {
     // The judge queue is slow during official rounds, which would decide duels unfairly.
     const [list, hidden, filter] = await Promise.all([cf.contestList(), hiddenRoundIds(), getContestFilter()]);
@@ -218,39 +591,72 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
       (c) => c.phase === "CODING" && !hidden.has(c.id) && !isContestHidden({ key: `cf:${c.id}`, name: c.name, durationSec: c.durationSeconds }, filter),
     );
     if (live) return { ok: false, error: `"${live.name}" is running on Codeforces right now. Duel after it ends!` };
-    tried = await attempted(handles);
   } catch {
     return { ok: false, error: "Codeforces didn't answer. Try again in a minute." };
   }
 
-  const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(problems);
-  if (!n) await syncProblems();
-  // Recent problems may still be part of a contest's practice/upsolving rush; any finished one is fair.
-  const notFinished = contests.filter((c) => c.phase !== "FINISHED").map((c) => c.id);
-  const candidates = await db
-    .select()
-    .from(problems)
-    .where(
-      and(
-        eq(problems.rating, duel.targetRating),
-        notFinished.length ? notInArray(problems.contestId, notFinished) : undefined,
-        // Interactive / special problems make poor duels.
-        normalProblem,
-      ),
-    )
-    .orderBy(sql`random()`)
-    .limit(200);
-  let problem = candidates.find((p) => !tried.has(p.key));
+  let picked: { key: string; name: string; rating: number | null; url: string | null };
   if (duel.problemKey) {
-    // Fixed problem from a GIT GUD quest: only if neither player has submitted to it yet.
-    if (tried.has(duel.problemKey)) return { ok: false, error: "One of you has already submitted to this problem, so it can't be a fair duel. Ask for a new challenge." };
-    problem = { key: duel.problemKey, name: duel.problemName ?? duel.problemKey, rating: duel.problemRating, contestId: 0, index: "", tags: [] };
+    // Fixed/custom problem: re-verify neither player submitted to it while the challenge was pending.
+    const [cidStr, idx] = duel.problemKey.split("-");
+    const contestId = Number(cidStr);
+    if (!Number.isSafeInteger(contestId) || !idx) {
+      return { ok: false, error: "Invalid problem on this challenge." };
+    }
+    const prior = await checkPriorAttemptsForProblem(
+      {
+        key: duel.problemKey,
+        contestId,
+        index: idx,
+        isGroup: Boolean(duel.problemUrl?.includes("/group/")),
+      },
+      playerRefs,
+      userId,
+    );
+    if (!prior.ok) return prior;
+    picked = {
+      key: duel.problemKey,
+      name: duel.problemName ?? duel.problemKey,
+      rating: duel.problemRating,
+      url: duel.problemUrl ?? duelProblemHref(duel.problemKey),
+    };
+  } else {
+    let tried: Set<string>;
+    try {
+      tried = await attempted(playerRefs.map((p) => p.handle));
+    } catch {
+      return { ok: false, error: "Codeforces didn't answer. Try again in a minute." };
+    }
+
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(problems);
+    if (!n) await syncProblems();
+    // Recent problems may still be part of a contest's practice/upsolving rush; any finished one is fair.
+    const notFinished = contests.filter((c) => c.phase !== "FINISHED").map((c) => c.id);
+    const candidates = await db
+      .select()
+      .from(problems)
+      .where(
+        and(
+          eq(problems.rating, duel.targetRating),
+          notFinished.length ? notInArray(problems.contestId, notFinished) : undefined,
+          // Interactive / special problems make poor duels.
+          normalProblem,
+        ),
+      )
+      .orderBy(sql`random()`)
+      .limit(200);
+    const found = candidates.find((p) => !tried.has(p.key));
+    if (!found) return { ok: false, error: "No fresh problem at that rating for both of you. Try another rating." };
+    picked = {
+      key: found.key,
+      name: found.name,
+      rating: found.rating,
+      url: duelProblemHref(found.key),
+    };
   }
-  if (!problem) return { ok: false, error: "No fresh problem at that rating for both of you. Try another rating." };
 
   const startsAt = new Date(Date.now() + COUNTDOWN_SEC * 1000);
   const endsAt = new Date(startsAt.getTime() + duel.durationMin * 60_000);
-  const picked = problem;
   const res = await db.transaction(async (tx) => {
     // The check above was seconds ago (Codeforces calls): lock both players, in a fixed order, and check again, so
     // two challenges accepted at once can't both start.
@@ -268,6 +674,7 @@ export async function accept(duelId: string, userId: string): Promise<Result> {
         problemKey: picked.key,
         problemName: picked.name,
         problemRating: picked.rating,
+        problemUrl: picked.url,
         startsAt,
         endsAt,
       })
@@ -416,26 +823,37 @@ export async function pollDuel(duelId: string) {
     .from(users)
     .where(inArray(users.id, [duel.challengerId, duel.opponentId]));
   const [contestId, index] = duel.problemKey.split("-");
+  const wantIndex = (index ?? "").toUpperCase();
   const from = duel.startsAt.getTime() / 1000;
   const to = duel.endsAt.getTime() / 1000;
   const isPrivateGroup = Boolean(duel.problemUrl?.includes("/group/"));
-  const clubAuth = cf.clubCfAuth();
+  const useContestStatus = shouldUseContestStatusPolling(duel.problemKey, duel.problemUrl);
+  const clubAuth = isPrivateGroup ? cf.clubCfAuth() : undefined;
+  const graceOver = now.getTime() > duel.endsAt.getTime() + JUDGING_GRACE_MIN * 60_000;
 
+  let fetchFailed = false;
   for (const p of players) {
     if (!p.handle) continue;
     let subs: cf.CfSubmission[];
     try {
-      const auth = clubAuth ?? memberAuth(p);
-      subs = isPrivateGroup
-        ? await cf.contestStatus(Number(contestId), { handle: p.handle, from: 1, count: 20 }, auth)
-        : await cf.userStatus(p.handle, 1, 20, memberAuth(p));
+      if (useContestStatus) {
+        const candidates = isPrivateGroup ? groupAuthCandidates(memberAuth(p), clubAuth) : [];
+        subs = await fetchContestStatusWithFallback(
+          Number(contestId),
+          { handle: p.handle, from: 1, count: 20 },
+          candidates,
+        );
+      } else {
+        subs = await cf.userStatus(p.handle, 1, 20, memberAuth(p));
+      }
     } catch {
-      return; // try again on the next poll
+      fetchFailed = true;
+      continue;
     }
     const relevant = subs.filter(
       (s) =>
         String(s.problem.contestId ?? s.contestId ?? "") === contestId &&
-        s.problem.index === index &&
+        s.problem.index.toUpperCase() === wantIndex &&
         s.creationTimeSeconds >= from &&
         s.creationTimeSeconds <= to,
     );
@@ -454,6 +872,10 @@ export async function pollDuel(duelId: string) {
         .onConflictDoUpdate({ target: duelEvents.submissionId, set: { verdict, passedTests: s.passedTestCount } });
     }
   }
+
+  // If CF failed before the grace window ended, retry on the next poll; once grace is over,
+  // still evaluate & finish the duel so an unreachable private group never strands it active forever.
+  if (fetchFailed && !graceOver) return;
 
   const events = await db.select().from(duelEvents).where(eq(duelEvents.duelId, duelId));
   let allowA = true;
@@ -479,7 +901,6 @@ export async function pollDuel(duelId: string) {
     .set({ challengerSolvedAt: a.solvedAt, challengerWrong: a.wrong, opponentSolvedAt: b.solvedAt, opponentWrong: b.wrong })
     .where(eq(duels.id, duelId));
 
-  const graceOver = now.getTime() > duel.endsAt.getTime() + JUDGING_GRACE_MIN * 60_000;
   // A submission still being judged could change the result: wait for it.
   if ((a.judging || b.judging) && !graceOver) return;
   const outcome = decideDuel(a, b, duel.startsAt, duel.endsAt, now);
@@ -593,8 +1014,8 @@ export async function duelsFor(userId: string, limit = 20) {
 
 export type DuelView = NonNullable<Awaited<ReturnType<typeof duelView>>>;
 
-/** Everything the duel page shows; the problem stays hidden until the countdown ends. */
-export async function duelView(duelId: string) {
+/** Everything the duel page shows; the problem stays hidden until the countdown ends (except pending player-picked duels). */
+export async function duelView(duelId: string, viewerId?: string | null) {
   const [duel] = await db.select().from(duels).where(eq(duels.id, duelId));
   if (!duel) return null;
   const players = await db
@@ -613,6 +1034,10 @@ export async function duelView(duelId: string) {
   const events = await db.select().from(duelEvents).where(eq(duelEvents.duelId, duelId)).orderBy(desc(duelEvents.at));
   const now = new Date();
   const revealed = duel.startsAt != null && duel.startsAt <= now && duel.status !== "pending";
+  const isParticipant = viewerId != null && (viewerId === duel.challengerId || viewerId === duel.opponentId);
+  // Player-picked challenges expose their chosen problem while pending so the opponent knows
+  // what they are agreeing to before accepting.
+  const showProblem = Boolean(duel.problemKey) && (revealed || duel.status === "pending");
   const sec = (d: Date | null) => (d && duel.startsAt ? Math.floor((d.getTime() - duel.startsAt.getTime()) / 1000) : null);
   const score = (solvedAt: Date | null, wrong: number) => {
     const s = sec(solvedAt);
@@ -631,8 +1056,16 @@ export async function duelView(duelId: string) {
     startsAt: duel.startsAt?.getTime() ?? null,
     endsAt: duel.endsAt?.getTime() ?? null,
     problem:
-      revealed && duel.problemKey
-        ? { key: duel.problemKey, name: duel.problemName, rating: duel.problemRating, url: duel.problemUrl ?? cf.problemUrl(duel.problemKey) }
+      showProblem && duel.problemKey
+        ? redactDuelProblemForViewer(
+            {
+              key: duel.problemKey,
+              name: duel.problemName,
+              rating: duel.problemRating,
+              url: duel.problemUrl,
+            },
+            isParticipant,
+          )
         : null,
     winner: duel.winnerId === a.id ? ("a" as const) : duel.winnerId === b.id ? ("b" as const) : null,
     resigned: duel.resignedBy === a.id ? ("a" as const) : duel.resignedBy === b.id ? ("b" as const) : null,
