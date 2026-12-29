@@ -69,12 +69,13 @@ export default async function Home() {
   const isVerifiedMember = Boolean(user?.cfHandle);
   const needsOnboarding = Boolean(user && !user.cfHandle);
 
-  const [look, globalLayout, todoGate, wrappedGate, trainingGate, liveWrappedYear, nowMs, policy, cookieStore] = await Promise.all([
+  const [look, globalLayout, todoGate, wrappedGate, trainingGate, shopGate, liveWrappedYear, nowMs, policy, cookieStore] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
     isVerifiedMember ? checkFeature("todo") : null,
     checkFeature("wrapped"),
     needsOnboarding ? checkFeature("training") : null,
+    isVerifiedMember ? checkFeature("shop") : null,
     latestLiveWrappedYear().catch(() => null),
     serverNow(),
     currentPolicy(),
@@ -101,6 +102,8 @@ export default async function Home() {
           rating: user!.cfRating,
           userEmail: user!.email,
           studentId: user!.studentId,
+          shopVisible: Boolean(shopGate?.visible),
+          pinnedItemId: user!.shopPrefs?.pinnedItemId ?? null,
         })
       : null,
     isVerifiedMember ? 0 : memberCount(),

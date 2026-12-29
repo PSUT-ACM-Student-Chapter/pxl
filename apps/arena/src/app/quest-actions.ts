@@ -8,11 +8,36 @@ import { evaluateBadges } from "@/lib/badges";
 import { checkDaily } from "@/lib/daily";
 import { discordTick } from "@/lib/discord";
 import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag, ratingRange } from "@/lib/gitgud";
+import { checkFeature } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
 import { abandonQuest, checkQuest, harderVersion, rerollQuest, rollHarderVersion, rollQuest, switchVersion } from "@/lib/quests";
+import { serverNow } from "@/lib/clock";
+import { ownedItems, shopCatalog, wallet } from "@/lib/shop";
+import { buildPostSolveShopNudge, GP_BONUS_RATES, type PostSolveShopNudge } from "@/lib/shop-catalog";
 
 /** `next`: after a solve, the harder version on offer (e.g. "C2"). */
-export type ActionResult = { ok: true; message?: string; next?: string } | { ok: false; error: string };
+export type ActionResult =
+  | { ok: true; message?: string; next?: string; shopNudge?: PostSolveShopNudge | null; celebrationId?: string | null }
+  | { ok: false; error: string };
+
+async function buildSolveRewardExtras(me: { id: string; equipped: Record<string, string>; shopPrefs?: { pinnedItemId?: string | null } | null }) {
+  const celebrationId = typeof me.equipped?.celebration === "string" ? me.equipped.celebration : null;
+  try {
+    const shopGate = await checkFeature("shop");
+    if (!shopGate.visible) return { shopVisible: false, shopNudge: null, celebrationId };
+    const [money, owned, nowMs] = await Promise.all([wallet(me.id), ownedItems(me.id), serverNow()]);
+    const catalog = shopCatalog(new Date(nowMs));
+    const shopNudge = buildPostSolveShopNudge({
+      balance: money.balance,
+      ownedIds: owned,
+      pinnedItemId: me.shopPrefs?.pinnedItemId ?? null,
+      catalog,
+    });
+    return { shopVisible: true, shopNudge, celebrationId };
+  } catch {
+    return { shopVisible: false, shopNudge: null, celebrationId };
+  }
+}
 
 async function member() {
   const user = await currentUser();
@@ -108,8 +133,9 @@ export async function solvedIt(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
   const res = await checkQuest(me);
-  revalidatePath("/gitgud");
   if (!res.ok) return { ok: false, error: res.error };
+  revalidatePath("/gitgud");
+  revalidatePath("/");
   trackServer(
     me.id,
     "gitgud_completed",
@@ -118,8 +144,14 @@ export async function solvedIt(): Promise<ActionResult> {
   );
   await evaluateBadges([me.id]).catch(() => {});
   // A solved BY LETTER split problem (C1) offers its next harder version (C2).
-  const harder = await harderVersion(me.id);
-  return { ok: true, message: `+${res.gp} GP!`, next: harder?.next?.index };
+  const [harder, extras] = await Promise.all([harderVersion(me.id), buildSolveRewardExtras(me)]);
+  return {
+    ok: true,
+    message: `+${res.gp} GP!`,
+    next: harder?.next?.index,
+    shopNudge: extras.shopNudge,
+    celebrationId: extras.celebrationId,
+  };
 }
 
 /** BY LETTER: switch the active gitgud to another version of its problem (C1 ⇄ C2). */
@@ -152,9 +184,10 @@ export async function solvedDaily(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
   const res = await checkDaily(me);
+  if (!res.ok) return res;
   revalidatePath("/gitgud");
   revalidatePath("/daily");
-  if (!res.ok) return res;
+  revalidatePath("/");
   trackServer(
     me.id,
     "daily_checked",
@@ -164,5 +197,14 @@ export async function solvedDaily(): Promise<ActionResult> {
   await evaluateBadges([me.id]).catch(() => {});
   // A first blood shows up in Discord right away instead of at the next sync.
   after(() => discordTick().catch(() => {}));
-  return { ok: true, message: `Recorded: ${res.tiers.join(", ")}.` };
+  const bonusGp = res.tiers.length * GP_BONUS_RATES.daily;
+  const extras = await buildSolveRewardExtras(me);
+  return {
+    ok: true,
+    message: extras.shopVisible
+      ? `Recorded: ${res.tiers.join(", ")} (+${bonusGp} Shop GP!).`
+      : `Recorded: ${res.tiers.join(", ")}.`,
+    shopNudge: extras.shopNudge,
+    celebrationId: extras.celebrationId,
+  };
 }

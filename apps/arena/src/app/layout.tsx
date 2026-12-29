@@ -23,6 +23,7 @@ import { PxlTour, TourFooterButton, TourProvider } from "@/components/PxlTour";
 import { LookFx } from "@/components/LookFx";
 import { IdleScreensaverProvider } from "@/components/screensaver/IdleScreensaverProvider";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+import { SolveCelebrationHost } from "@/components/SolveCelebration";
 import { StaleActionGuard } from "@/components/StaleActionGuard";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { UndoToastHost } from "@/components/UndoToast";
@@ -49,6 +50,8 @@ import { getNotifyConfig, listNotifications } from "@/lib/notify";
 import { activeTournamentBanner, getTournamentCreatorRoles } from "@/lib/tournaments";
 import { isDevSite } from "@/lib/env";
 import { accountSections, navGroups, searchEntries, staffGroup, type Viewer } from "@/lib/nav";
+import { ownedItems, shopCatalog, wallet } from "@/lib/shop";
+import { PACKAGE_PRICE, resolvePinnedShopTarget } from "@/lib/shop-catalog";
 import type { TourContext } from "@/lib/tours";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -180,6 +183,39 @@ const TOURNAMENT_TONE: Record<string, string> = {
   champion: "bg-phosphor",
 };
 const CF_BEACON_TOKEN = process.env.NEXT_PUBLIC_CF_BEACON_TOKEN?.trim();
+
+/** Streamed spendable GP wallet pill in the top nav so RootLayout TTFB is never blocked by shop SQL. */
+async function HeaderWalletPill({
+  userId,
+  pinnedShopId,
+  renderNowMs,
+}: {
+  userId: string;
+  pinnedShopId: string | null;
+  renderNowMs: number;
+}) {
+  const [money, owned] = await Promise.all([wallet(userId), ownedItems(userId)]).catch(() => [null, null] as const);
+  if (!money || !owned) return null;
+  const cat = shopCatalog(new Date(renderNowMs));
+  const pinned = resolvePinnedShopTarget(pinnedShopId, cat, owned);
+  const hasPackageItems = cat.some((i) => i.onSale && !i.goal && !owned.has(i.id));
+  const readyDot = pinned ? money.balance >= pinned.cost : money.balance >= PACKAGE_PRICE && hasPackageItems;
+  return (
+    <Link
+      href="/shop"
+      aria-label={`PXL Shop: ${money.balance.toLocaleString("en")} GP${readyDot ? " (item affordable)" : ""}`}
+      title={readyDot ? "You can afford a Shop unlock! Open PXL Shop" : "Spendable GP wallet — open PXL Shop"}
+      className="relative hidden items-center gap-1 rounded-[2px] border border-paper/25 bg-paper/10 px-2 py-1 font-mono text-xs font-semibold text-paper transition-colors hover:border-phosphor hover:bg-paper/15 hover:text-phosphor focus-visible:outline-2 focus-visible:outline-amber sm:inline-flex"
+    >
+      <span aria-hidden>🪙</span>
+      <span className="tabular-nums">{money.balance.toLocaleString("en")}</span>
+      <span className="sr-only text-[10px] opacity-80 lg:not-sr-only lg:inline">GP</span>
+      {readyDot && (
+        <span aria-hidden className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-phosphor ring-2 ring-navy" />
+      )}
+    </Link>
+  );
+}
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   const reqHeaders = await headers();
@@ -610,9 +646,16 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       navLayoutVariant !== "control",
   );
 
+  const pinnedShopId = user?.shopPrefs?.pinnedItemId ?? null;
+
   const rightControls = (
     <>
       {!isContestLockedForUser && <SearchButton />}
+      {member && !isContestLockedForUser && featureNav.shop !== false && (
+        <Suspense fallback={null}>
+          <HeaderWalletPill userId={member.id} pinnedShopId={pinnedShopId} renderNowMs={renderNowMs} />
+        </Suspense>
+      )}
       {(!user || isContestLockedForUser) && <ThemeToggle initial={theme} />}
       {!isContestLockedForUser && user && featureNav.notifications !== false && (
         <NotificationBell
@@ -889,6 +932,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </ArenaNavShell>
         </ExperimentProvider>
         <UndoToastHost />
+        {!contestLockdown && !isContestLockedForUser && <SolveCelebrationHost />}
         {posthog && (
           <PostHogAnalytics
             apiKey={posthog.apiKey}

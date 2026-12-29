@@ -743,6 +743,13 @@
       "when": 1800214800000,
       "tag": "0105_icpc_clarifications_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1800301200000,
+      "tag": "0106_user_shop_prefs",
+      "breakpoints": true
     }
   ]
 }

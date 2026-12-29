@@ -9,6 +9,9 @@ import { contestsState } from "./live";
 import { hidesRating } from "./gitgud";
 import { activeQuest, allTimeGp, weekGp } from "./quests";
 import { currentSemester } from "./semesters";
+import { serverNow } from "./clock";
+import { gpPerGitgud, ownedItems, shopCatalog, wallet } from "./shop";
+import { PACKAGE_PRICE, resolvePinnedShopTarget } from "./shop-catalog";
 import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
 import { hiitSpotlight } from "./hiit";
 import { formatParticipantModeLabel } from "./icpc-registration";
@@ -19,11 +22,11 @@ import { currentStreak } from "./scoring";
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
 // the next PSUT / Codeforces round. One loader for all three designs.
 
-async function solveDays(userId: string) {
+async function solveDays(userId: string, nowMs: number) {
   const rows = await db
     .selectDistinct({ day: sql<string>`to_char(${solves.solvedAt} at time zone 'Asia/Amman', 'YYYY-MM-DD')` })
     .from(solves)
-    .where(and(eq(solves.userId, userId), gte(solves.solvedAt, new Date(Date.now() - 400 * 86400_000))));
+    .where(and(eq(solves.userId, userId), gte(solves.solvedAt, new Date(nowMs - 400 * 86400_000))));
   return rows.map((r) => r.day);
 }
 
@@ -68,8 +71,11 @@ export async function todayFor(
     rating?: number | null;
     userEmail?: string | null;
     studentId?: string | null;
+    shopVisible?: boolean;
+    pinnedItemId?: string | null;
   } = {},
 ) {
+  const now = await serverNow();
   const semesterPromise = currentSemester();
   const trainingPromise = semesterPromise.then(async (semester) => {
     if (opts.skipTraining) {
@@ -80,18 +86,18 @@ export async function todayFor(
         recommendations: null,
       };
     }
-    const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, Date.now())]);
+    const [roles, next] = await Promise.all([trainingRoles(userId, semester.id), nextLectures(semester.id, now)]);
     const primarySlug = roles.studies[0]?.slug ?? roles.trains[0]?.slug ?? null;
     const recommendations = primarySlug ? await trackRecommendations(userId, primarySlug, semester.id) : null;
     return { semester, roles, next, recommendations };
   });
 
-  const [daily, quest, week, gp, days, duelList, contests, upcomingIcpc, weekBoard, steps, hiit, trackList, trainingData, coaching] = await Promise.all([
+  const [daily, quest, week, gp, days, duelList, contests, upcomingIcpc, weekBoard, steps, hiit, trackList, trainingData, coaching, shopData] = await Promise.all([
     dailyView(userId),
     activeQuest(userId),
     weekGp(userId),
     allTimeGp(userId),
-    solveDays(userId),
+    solveDays(userId, now),
     opts.skipDuels ? Promise.resolve([]) : openDuels(userId),
     opts.skipNextRound ? Promise.resolve(null) : contestsState({ backgroundRefresh: true }).catch(() => null),
     opts.skipNextRound
@@ -105,6 +111,13 @@ export async function todayFor(
     opts.skipTraining ? Promise.resolve([]) : allTracks(),
     trainingPromise,
     coachingMenu(userId),
+    opts.shopVisible
+      ? Promise.all([
+          wallet(userId),
+          ownedItems(userId),
+          opts.pinnedItemId ? gpPerGitgud(userId) : Promise.resolve(25),
+        ]).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const streak = currentStreak(days);
   const isActive = streak >= 3 || week.n >= 3;
@@ -120,9 +133,30 @@ export async function todayFor(
   const { semester, roles, next, recommendations } = trainingData;
   const mine = [...roles.studies.map((t) => ({ ...t, role: "student" as const })), ...roles.trains.map((t) => ({ ...t, role: "trainer" as const }))];
   const rank = weekBoard.findIndex((r) => r.id === userId);
-  const now = Date.now();
   const nextRound = contests?.upcoming.find((c) => c.start > now) ?? null;
   const nextPsut = upcomingIcpc[0] ?? null;
+
+  let shop: {
+    balance: number;
+    bonusEarned: number;
+    readyDot: boolean;
+    pinned: { id: string; name: string; cost: number; solvesLeft: number } | null;
+  } | null = null;
+  if (shopData) {
+    const [money, owned, perSolve] = shopData;
+    const cat = shopCatalog(new Date(now));
+    const resolvedPinned = resolvePinnedShopTarget(opts.pinnedItemId, cat, owned);
+    const pinned = resolvedPinned
+      ? {
+          ...resolvedPinned,
+          solvesLeft: Math.max(0, Math.ceil((resolvedPinned.cost - money.balance) / Math.max(15, perSolve))),
+        }
+      : null;
+    const hasPackageItems = cat.some((i) => i.onSale && !i.goal && !owned.has(i.id));
+    const readyDot = pinned ? money.balance >= pinned.cost : money.balance >= PACKAGE_PRICE && hasPackageItems;
+    shop = { balance: money.balance, bonusEarned: money.bonusEarned, readyDot, pinned };
+  }
+
   return {
     daily: { number: daily.number, end: daily.end, tiers: daily.tiers.map((t) => ({ tier: t.tier, key: t.problemKey, name: t.problemName, solvers: t.solvers.length, mine: t.mine })) },
     quest: quest ? { key: quest.problemKey, name: quest.problemName, rating: hidesRating(quest) ? null : quest.problemRating, rolledAt: quest.rolledAt.getTime() } : null,
@@ -130,6 +164,7 @@ export async function todayFor(
     gp,
     level: levelFor(gp),
     streak,
+    shop,
     duels: duelList,
     nextContest: nextRound ? { name: nextRound.name, start: nextRound.start } : null,
     nextIcpcContest: nextPsut

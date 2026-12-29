@@ -128,7 +128,25 @@ export function TodayRetro({
       title: "This Week",
       content: (
         <>
-          <p className="font-pixel text-2xl text-title">{t.week.gp} GP</p>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="font-pixel text-2xl text-title">{t.week.gp} GP</p>
+            {t.shop && (
+              <Link
+                href="/shop"
+                className="inline-flex items-center gap-1.5 rounded-[2px] border-2 border-line-soft bg-subtle px-2 py-0.5 font-mono text-xs font-semibold text-title transition-colors hover:border-line hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                title="Spendable GP wallet — open PXL Shop"
+              >
+                <span aria-hidden>🪙</span>
+                <span className="tabular-nums">{t.shop.balance.toLocaleString("en")} GP</span>
+                {t.shop.readyDot && (
+                  <>
+                    <span aria-hidden className="h-2 w-2 rounded-full bg-phosphor ring-1 ring-line" />
+                    <span className="sr-only"> (ready to buy)</span>
+                  </>
+                )}
+              </Link>
+            )}
+          </div>
           <p className="mt-1 text-sm">
             {t.week.rank ? (
               <>
@@ -147,6 +165,30 @@ export function TodayRetro({
           <div className="mt-3">
             <LevelMeter t={t} />
           </div>
+          {t.shop?.pinned && (
+            <Link
+              href="/shop"
+              className="mt-3 block rounded-[2px] border-2 border-line-soft bg-subtle px-2.5 py-2 transition-colors hover:border-line hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-semibold text-title">📌 {t.shop.pinned.name}</span>
+                <span className="shrink-0 font-mono text-[11px] text-ink/80 tabular-nums">
+                  {Math.min(t.shop.balance, t.shop.pinned.cost).toLocaleString("en")} / {t.shop.pinned.cost.toLocaleString("en")} GP
+                </span>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden border border-line-soft bg-surface">
+                <div
+                  className={`h-full ${t.shop.balance >= t.shop.pinned.cost ? "bg-phosphor" : "bg-acm"}`}
+                  style={{ width: `${Math.min(100, Math.round((t.shop.balance / Math.max(1, t.shop.pinned.cost)) * 100))}%` }}
+                />
+              </div>
+              <p className="mt-1 text-[11px] text-ink/75">
+                {t.shop.balance >= t.shop.pinned.cost
+                  ? "✓ Ready to buy in Shop →"
+                  : `≈ ${t.shop.pinned.solvesLeft} solve${t.shop.pinned.solvesLeft === 1 ? "" : "s"} left`}
+              </p>
+            </Link>
+          )}
         </>
       ),
     },

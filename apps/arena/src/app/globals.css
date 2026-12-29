@@ -1059,8 +1059,55 @@ main#main:has([data-wide-workspace="true"]) {
   animation: pxl-topo-flow var(--pxl-flow-dur, 1.8s) linear infinite;
 }
 
+@keyframes pxl-celeb-fall {
+  0% { transform: translateY(-16px) rotate(0deg); opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(72vh) rotate(540deg); opacity: 0; }
+}
+
+@keyframes pxl-celeb-burst {
+  0% { transform: translate(-50%, -50%) scale(0.2); opacity: 1; }
+  70% { transform: translate(-50%, -50%) scale(1.6); opacity: 0.9; }
+  100% { transform: translate(-50%, -50%) scale(2.1); opacity: 0; }
+}
+
+@keyframes pxl-celeb-matrix-drop {
+  0% { transform: translateY(-10vh); opacity: 0.95; }
+  80% { opacity: 0.85; }
+  100% { transform: translateY(70vh); opacity: 0; }
+}
+
+@keyframes pxl-celeb-zoom {
+  0% { transform: translateX(-25%); opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { transform: translateX(110%); opacity: 0; }
+}
+
+.pxl-celeb-confetti {
+  animation: pxl-celeb-fall 1.8s ease-in forwards;
+}
+
+.pxl-celeb-firework {
+  animation: pxl-celeb-burst 1.1s ease-out forwards;
+}
+
+.pxl-celeb-matrix {
+  white-space: pre;
+  line-height: 1.1;
+  animation: pxl-celeb-matrix-drop 1.9s linear forwards;
+}
+
+.pxl-celeb-zoomies {
+  animation: pxl-celeb-zoom 2.1s linear forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pxl-topo-edge-flow {
+  .pxl-topo-edge-flow,
+  .pxl-celeb-confetti,
+  .pxl-celeb-firework,
+  .pxl-celeb-matrix,
+  .pxl-celeb-zoomies {
     animation: none;
   }
 }

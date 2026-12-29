@@ -46,11 +46,13 @@ export function CatShopSection({
   ownedIds,
   initialWardrobe,
   feedingStats,
+  writable = true,
 }: {
   balance: number;
   ownedIds: string[];
   initialWardrobe: Record<string, string>;
   feedingStats: Record<string, { count: number; lastFedAt: string | null }>;
+  writable?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -69,6 +71,7 @@ export function CatShopSection({
   }, [unlockedCats, wardrobe]);
 
   const handleAssignOutfit = (catId: CatId, choice: string) => {
+    if (!writable) return;
     const prevChoice = wardrobe[catId];
     setWardrobe((prev) => ({ ...prev, [catId]: choice }));
     setNotice(null);
@@ -91,6 +94,7 @@ export function CatShopSection({
   };
 
   const handleFeed = (catId: CatId) => {
+    if (!writable) return;
     setNotice(null);
     startTransition(async () => {
       const res = await feedCatAction(catId, selectedTreat);
@@ -105,6 +109,7 @@ export function CatShopSection({
   };
 
   const handleBuyUnlock = (itemId: string) => {
+    if (!writable) return;
     setNotice(null);
     startTransition(async () => {
       const res = await buyCatUnlockAction(itemId);
@@ -231,9 +236,10 @@ export function CatShopSection({
                         <select
                           id={`wardrobe-${id}`}
                           value={currentChoice}
-                          disabled={pending}
+                          disabled={pending || !writable}
+                          title={!writable ? "Shop is read-only" : undefined}
                           onChange={(e) => handleAssignOutfit(id, e.target.value)}
-                          className="min-w-0 flex-1 border border-line/50 bg-panel px-1.5 py-1 font-mono text-[11px] text-ink"
+                          className="min-w-0 flex-1 border border-line/50 bg-panel px-1.5 py-1 font-mono text-[11px] text-ink disabled:cursor-not-allowed disabled:opacity-60"
                         >
                           {wardrobeChoices.map((choice) => (
                             <option key={choice} value={choice}>
@@ -244,9 +250,10 @@ export function CatShopSection({
                       </div>
                       <button
                         type="button"
-                        disabled={pending || balance < activeTreat.price}
+                        disabled={pending || !writable || balance < activeTreat.price}
+                        title={!writable ? "Shop is read-only" : undefined}
                         onClick={() => handleFeed(id)}
-                        className="btn btn-ghost w-full justify-center text-xs disabled:opacity-50"
+                        className={`btn btn-ghost w-full justify-center text-xs disabled:opacity-50 ${!writable ? "!cursor-not-allowed" : ""}`}
                       >
                         {activeTreat.icon} Feed {activeTreat.name} · {activeTreat.price} GP
                       </button>
@@ -257,9 +264,10 @@ export function CatShopSection({
                         <p className="font-mono text-[11px] text-ink/70">{unlockItem.description}</p>
                         <button
                           type="button"
-                          disabled={pending || balance < unlockItem.price}
+                          disabled={pending || !writable || balance < unlockItem.price}
+                          title={!writable ? "Shop is read-only" : undefined}
                           onClick={() => handleBuyUnlock(unlockItem.id)}
-                          className="btn btn-primary w-full justify-center text-xs disabled:opacity-50"
+                          className={`btn btn-primary w-full justify-center text-xs disabled:opacity-50 ${!writable ? "!cursor-not-allowed" : ""}`}
                         >
                           {unlockItem.icon} ADOPT {cat.name.toUpperCase()} · {unlockItem.price.toLocaleString()} GP
                         </button>
@@ -304,9 +312,10 @@ export function CatShopSection({
                   ) : (
                     <button
                       type="button"
-                      disabled={pending || balance < item.price}
+                      disabled={pending || !writable || balance < item.price}
+                      title={!writable ? "Shop is read-only" : undefined}
                       onClick={() => handleBuyUnlock(item.id)}
-                      className="btn btn-primary w-full justify-center text-xs disabled:opacity-50"
+                      className={`btn btn-primary w-full justify-center text-xs disabled:opacity-50 ${!writable ? "!cursor-not-allowed" : ""}`}
                     >
                       BUY · {item.price.toLocaleString()} GP
                     </button>

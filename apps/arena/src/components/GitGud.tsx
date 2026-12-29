@@ -8,6 +8,7 @@ import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/
 import { ConfirmModal } from "./ConfirmButton";
 import { Flash } from "./Flash";
 import { hms } from "./format";
+import { triggerSolveCelebration } from "./SolveCelebration";
 
 export type QuestProps = {
   problemKey: string;
@@ -96,6 +97,9 @@ export function GitGud({
       const res = await action();
       setResult(res);
       setShowTags(false);
+      if (res.ok && res.celebrationId) {
+        triggerSolveCelebration({ itemId: res.celebrationId, label: res.message ? `ACCEPTED · ${res.message}` : "ACCEPTED!" });
+      }
     });
 
   if (!quest) {
@@ -232,7 +236,19 @@ export function GitGud({
         </div>
         )}
         <div aria-live="polite">
-          {result?.ok && result.message && <Flash kind="ok">{result.message} Roll another one?</Flash>}
+          {result?.ok && result.message && (
+            <Flash kind="ok">
+              {result.message} Roll another one?
+              {result.shopNudge && (
+                <span className="ml-2 inline-flex flex-wrap items-center gap-1.5 text-xs font-medium">
+                  · {result.shopNudge.text} —{" "}
+                  <Link href={result.shopNudge.href} className="font-semibold underline">
+                    {result.shopNudge.cta}
+                  </Link>
+                </span>
+              )}
+            </Flash>
+          )}
           {result && !result.ok && <Flash>{result.error}</Flash>}
         </div>
         {result?.ok && result.next && (
