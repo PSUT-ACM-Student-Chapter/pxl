@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/tools/icpc-lab/internal/safety"
 )
+
+var safeContestSlugRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
 
 // ProblemRef identifies a seeded contest problem in the lab manifest.
 type ProblemRef struct {
@@ -37,7 +40,7 @@ type WorkerTokens struct {
 	Zombie       string `json:"zombie,omitempty"`
 }
 
-// Manifest is the JSON contract between scripts/seed-lab-contest.ts and icpc-lab.
+// Manifest is the JSON contract between scripts/seed-lab-contest.ts (or staging Arena export) and icpc-lab.
 type Manifest struct {
 	ContestID            string       `json:"contestId"`
 	ContestSlug          string       `json:"contestSlug"`
@@ -50,6 +53,10 @@ type Manifest struct {
 	ClusterSyncHealthURL string       `json:"clusterSyncHealthUrl,omitempty"`
 	ClusterSyncToken     string       `json:"clusterSyncToken,omitempty"`
 	ProjectorKey         string       `json:"projectorKey,omitempty"`
+	PdfURL               string       `json:"pdfUrl,omitempty"`
+	ReportURL            string       `json:"reportUrl,omitempty"`
+	RunToken             string       `json:"runToken,omitempty"`
+	LabControlToken      string       `json:"labControlToken,omitempty"`
 	Problems             []ProblemRef `json:"problems"`
 	Teams                []TeamRef    `json:"teams"`
 	WorkerTokens         WorkerTokens `json:"workerTokens,omitempty"`
@@ -95,10 +102,50 @@ func (m *Manifest) Validate() error {
 		}
 		m.ClusterSyncHealthURL = cleanSync
 	}
-	if strings.TrimSpace(m.ContestSlug) == "" {
-		return fmt.Errorf("manifest contestSlug is required")
+	if strings.TrimSpace(m.ReportURL) != "" {
+		cleanReport, err := safety.ValidateTargetURL(m.ReportURL, "report")
+		if err != nil {
+			return err
+		}
+		m.ReportURL = cleanReport
 	}
+	if trimmedPDF := strings.TrimSpace(m.PdfURL); trimmedPDF != "" {
+		if !IsSafeRelativeICPCPath(trimmedPDF) {
+			return fmt.Errorf("invalid manifest pdfUrl: must be a relative /api/icpc/ path")
+		}
+		m.PdfURL = trimmedPDF
+	}
+	slug := strings.TrimSpace(m.ContestSlug)
+	if !safeContestSlugRe.MatchString(slug) {
+		return fmt.Errorf("invalid manifest contestSlug: must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$")
+	}
+	m.ContestSlug = slug
 	return nil
+}
+
+// IsSafeRelativeICPCPath ensures a discovered or manifest-supplied path stays strictly inside
+// same-origin /api/icpc/ routes without scheme, traversal, backslash, or control characters.
+func IsSafeRelativeICPCPath(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if !strings.HasPrefix(p, "/api/icpc/") {
+		return false
+	}
+	if strings.Contains(p, "://") || strings.Contains(p, "..") || strings.ContainsAny(p, "\\\x00\r\n") {
+		return false
+	}
+	return true
+}
+
+// ParseManifestJSON unmarshals and validates a raw .lab-manifest.json payload.
+func ParseManifestJSON(raw []byte) (*Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("parse manifest JSON: %w", err)
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 // LoadManifest reads and validates a .lab-manifest.json file.
@@ -107,14 +154,11 @@ func LoadManifest(path string) (*Manifest, error) {
 	if err != nil {
 		return nil, err
 	}
-	var m Manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("parse manifest %s: %w", path, err)
+	m, err := ParseManifestJSON(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := m.Validate(); err != nil {
-		return nil, err
-	}
-	return &m, nil
+	return m, nil
 }
 
 // SaveManifest atomically writes a manifest with owner-only permissions (0600) because it holds tokens.

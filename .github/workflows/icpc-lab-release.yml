@@ -1,0 +1,19 @@
+# Publishes public GitHub Release assets (standalone Linux/macOS/Windows binaries with embedded Web UI)
+# whenever an `icpc-lab-v*` tag is pushed (never path-filtered).
+name: ICPC Lab Release
+
+on:
+  push:
+    tags:
+      - "icpc-lab-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-release:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/icpc-lab.yml
+    with:
+      release_tag: ${{ github.ref_name }}

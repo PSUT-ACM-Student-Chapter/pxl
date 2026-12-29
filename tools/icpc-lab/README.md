@@ -1,10 +1,26 @@
 # PXL ICPC Lab
 
-Real-load, network-chaos, rogue-worker, and multi-host testing harness for **PXL Native ICPC Judging** — with a simple Light/Dark Live Web UI (`http://127.0.0.1:7070`).
+Real-load, network-chaos, rogue-worker, and multi-host testing harness for **PXL Native ICPC Judging** — with a Light/Dark Live Web UI and Interactive Topology Canvas (`http://127.0.0.1:7070`).
 
 > **Safety Built In:** `icpc-lab` hard-blocks all `*.psutacm.com` production domains and refuses non-local databases unless explicitly targeting a dedicated staging database with `--allow-staging-db`.
 
-## Quick Start (Local Docker + VPS Cap)
+## Option A: Run Without Cloning the Repo (Standalone Binary)
+
+No Git clone, no Node, and no Docker required when testing against a staging or LAN Arena:
+
+1. Download the standalone `icpc-lab` binary for your OS (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, or `windows-amd64.exe`) from **GitHub Releases** (`icpc-lab-v*`).
+2. In your staging or LAN Arena, open **`/icpc/<slug>/admin/load-test`** → provision load-test teams → click **Download `.lab-manifest.json`**.
+3. Start the Live UI:
+   ```bash
+   # Either pass the manifest directly:
+   ./icpc-lab serve --manifest ./lab-manifest.json --listen 127.0.0.1:7070
+
+   # Or launch with no flags and drag-and-drop .lab-manifest.json in the browser:
+   ./icpc-lab serve
+   ```
+4. Open **http://127.0.0.1:7070**, pick a **Quick Preset** (e.g. **300-Team Kickoff**, **Freeze Surge (300)**, **Quick Smoke (30)**, or **Find Breaking Point**), and watch both `icpc-lab` and Arena's live topology canvas react in real time.
+
+## Option B: Quick Start (Local Docker + VPS Cap)
 
 ```bash
 # 4 GB VPS simulation + local heterogeneous workers + LAN CAS cache + Live UI
@@ -26,37 +42,22 @@ Then open **http://127.0.0.1:7070** in your browser.
 3. Optional: check **Route laptops through Chaos Proxy** to inject live Wi-Fi latency and packet drops onto physical laptops.
 4. Click **Copy** for **Linux / macOS**, **Windows (PowerShell or CMD)**, or **Docker** and paste on the laptop!
 
-## Testing Against a Staging VPS
-
-```bash
-# 1. Seed a synthetic contest into your STAGING database (never production!)
-NODE_PATH="$(pwd)/apps/arena/node_modules" \
-DATABASE_URL="postgresql://..." \
-APP_SECRET="<32+ char staging APP_SECRET>" \
-SESSION_SECRET="<32+ char staging SESSION_SECRET>" \
-PXL_CAS_DIR="/path/to/staging/cas" \
-  ./apps/arena/node_modules/.bin/tsx --tsconfig apps/arena/tsconfig.json \
-    tools/icpc-lab/scripts/seed-lab-contest.ts \
-      --allow-staging-db \
-      --target https://staging-arena.example.com \
-      --teams 120 \
-      --out tools/icpc-lab/.lab-manifest.json
-
-# 2. Launch the Live UI pointed at the staging manifest
-./tools/icpc-lab/start-lab.sh --target https://staging-arena.example.com
-```
-
 ## Headless CLI Benchmark Mode
 
 ```bash
-cd tools/icpc-lab
-go build -o icpc-lab ./cmd/icpc-lab
-./icpc-lab run --manifest .lab-manifest.json --scenario push_to_break --duration 120s --report-md report.md
+# Works with either a downloaded release binary or local `go build -o icpc-lab ./cmd/icpc-lab`
+./icpc-lab run \
+  --manifest .lab-manifest.json \
+  --scenario kickoff_300 \
+  --duration 120s \
+  --report-md report.md
 ```
 
-Available presets: `steady_regional`, `minute_zero_rush`, `isp_blackout`, `rogue_worker_drill`, `push_to_break`.
+Available presets: `quick_smoke`, `steady_regional`, `kickoff_300`, `freeze_surge_300`, `ide_storm`, `minute_zero_rush`, `isp_blackout`, `rogue_worker_drill`, `push_to_break`.
 
-## Cleanup
+Pass `--report-url <arena-telemetry-url>` with `PXL_LOADTEST_RUN_TOKEN` in the environment (preferred over `--run-token` so the token stays out of shell history, or include `reportUrl` + `runToken` in `.lab-manifest.json`) to stream live 2-second metrics straight into Arena's Staging Load-Test Studio canvas.
+
+## Cleanup (Local Docker Mode)
 
 ```bash
 docker compose -f tools/icpc-lab/docker-compose.yml --profile cas-proxy --profile lan --profile workers down -v

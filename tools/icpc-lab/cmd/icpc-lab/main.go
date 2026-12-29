@@ -18,6 +18,9 @@ import (
 	"github.com/PSUT-ACM-Student-Chapter/pxl/tools/icpc-lab/internal/webui"
 )
 
+// Version is injected at release build time via -ldflags="-X main.Version=...".
+var Version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -30,6 +33,8 @@ func main() {
 		runHeadless(os.Args[2:])
 	case "init-toxiproxy":
 		runInitToxiproxy(os.Args[2:])
+	case "version", "-v", "--version":
+		fmt.Printf("icpc-lab %s\n", Version)
 	case "-h", "--help", "help":
 		printUsage()
 	default:
@@ -43,15 +48,22 @@ func printUsage() {
 	fmt.Println(`PXL ICPC Lab — Real-Load, Chaos & Multi-Host Test Harness
 
 Usage:
-  icpc-lab serve [--manifest .lab-manifest.json] [--listen 127.0.0.1:7070]
-  icpc-lab run --manifest .lab-manifest.json [--scenario steady_regional] [--duration 60s] [--report-md report.md]
-  icpc-lab init-toxiproxy --toxiproxy http://127.0.0.1:8474 [--arena arena:3000] [--cas cas-proxy:8090]`)
+  icpc-lab serve [--manifest .lab-manifest.json] [--listen 127.0.0.1:7070] [--report-url <url>] [--run-token <tok>]
+  icpc-lab run --manifest .lab-manifest.json [--scenario kickoff_300] [--duration 60s] [--report-md report.md] [--report-url <url>] [--run-token <tok>]
+  icpc-lab init-toxiproxy --toxiproxy http://127.0.0.1:8474 [--arena arena:3000] [--cas cas-proxy:8090]
+  icpc-lab version
+
+Scenarios:
+  quick_smoke, steady_regional, kickoff_300, freeze_surge_300, ide_storm,
+  minute_zero_rush, isp_blackout, rogue_worker_drill, push_to_break`)
 }
 
 func runServe(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	manifestPath := fs.String("manifest", ".lab-manifest.json", "Path to .lab-manifest.json")
+	manifestPath := fs.String("manifest", ".lab-manifest.json", "Path to .lab-manifest.json (optional — can also be uploaded in the Web UI)")
 	listen := fs.String("listen", "127.0.0.1:7070", "HTTP listen address for the Live Web UI")
+	reportURL := fs.String("report-url", "", "Optional Arena telemetry bridge URL (overrides manifest reportUrl)")
+	runToken := fs.String("run-token", os.Getenv("PXL_LOADTEST_RUN_TOKEN"), "Optional telemetry bridge Bearer token (or PXL_LOADTEST_RUN_TOKEN)")
 	_ = fs.Parse(args)
 
 	if host, _, err := net.SplitHostPort(*listen); err == nil {
@@ -69,7 +81,7 @@ func runServe(args []string) {
 		}
 		m = loaded
 	} else {
-		log.Printf("manifest %s not found yet; UI will start in waiting mode until seeded", *manifestPath)
+		log.Printf("manifest %s not found yet; open http://%s to drop/upload .lab-manifest.json or seed one locally", *manifestPath, strings.Replace(*listen, "0.0.0.0", "127.0.0.1", 1))
 	}
 
 	eng, err := engine.New(m)
@@ -77,6 +89,12 @@ func runServe(args []string) {
 		log.Fatalf("init engine: %v", err)
 	}
 	defer eng.Close()
+
+	if strings.TrimSpace(*reportURL) != "" || strings.TrimSpace(*runToken) != "" {
+		if err := eng.ConfigureTelemetryBridge(*reportURL, *runToken); err != nil {
+			log.Fatalf("configure telemetry bridge: %v", err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
@@ -91,6 +109,10 @@ func runServe(args []string) {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
+					// Stop polling disk once a manifest has been uploaded in the UI.
+					if eng.Manifest() != nil {
+						return
+					}
 					loaded, err := engine.LoadManifest(*manifestPath)
 					if err != nil {
 						if !os.IsNotExist(err) && err.Error() != lastErr {
@@ -99,8 +121,11 @@ func runServe(args []string) {
 						}
 						continue
 					}
-					if err := eng.SetManifest(loaded); err == nil {
-						log.Printf("auto-loaded manifest %s (contest=%s)", *manifestPath, loaded.ContestSlug)
+					loadedNow, err := eng.SetManifestIfEmpty(loaded)
+					if err == nil {
+						if loadedNow {
+							log.Printf("auto-loaded manifest %s (contest=%s)", *manifestPath, loaded.ContestSlug)
+						}
 						return
 					}
 				}
@@ -110,7 +135,7 @@ func runServe(args []string) {
 
 	httpSrv := &http.Server{
 		Addr:              *listen,
-		Handler:           webui.NewServer(eng),
+		Handler:           webui.NewServerWithManifestPath(eng, *manifestPath),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -121,7 +146,7 @@ func runServe(args []string) {
 		_ = httpSrv.Shutdown(shCtx)
 	}()
 
-	log.Printf("PXL ICPC Lab Live UI listening on http://%s", strings.Replace(*listen, "0.0.0.0", "127.0.0.1", 1))
+	log.Printf("PXL ICPC Lab Live UI (%s) listening on http://%s", Version, strings.Replace(*listen, "0.0.0.0", "127.0.0.1", 1))
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http server error: %v", err)
 	}
@@ -130,11 +155,13 @@ func runServe(args []string) {
 func runHeadless(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	manifestPath := fs.String("manifest", ".lab-manifest.json", "Path to .lab-manifest.json")
-	scenario := fs.String("scenario", "steady_regional", "Scenario preset: steady_regional, minute_zero_rush, isp_blackout, rogue_worker_drill, push_to_break")
+	scenario := fs.String("scenario", "steady_regional", "Scenario preset: quick_smoke, steady_regional, kickoff_300, freeze_surge_300, ide_storm, minute_zero_rush, isp_blackout, rogue_worker_drill, push_to_break")
 	duration := fs.Duration("duration", 60*time.Second, "Run duration before draining and emitting report")
 	drainWait := fs.Duration("drain", 15*time.Second, "Extra wait time after stopping load for in-flight verdicts to finish")
 	reportMD := fs.String("report-md", "", "Optional path to write Markdown report")
 	reportJSON := fs.String("report-json", "", "Optional path to write JSON report")
+	reportURL := fs.String("report-url", "", "Optional Arena telemetry bridge URL (overrides manifest reportUrl)")
+	runToken := fs.String("run-token", os.Getenv("PXL_LOADTEST_RUN_TOKEN"), "Optional telemetry bridge Bearer token (or PXL_LOADTEST_RUN_TOKEN)")
 	_ = fs.Parse(args)
 
 	m, err := engine.LoadManifest(*manifestPath)
@@ -146,6 +173,12 @@ func runHeadless(args []string) {
 		log.Fatalf("init engine: %v", err)
 	}
 	defer eng.Close()
+
+	if strings.TrimSpace(*reportURL) != "" || strings.TrimSpace(*runToken) != "" {
+		if err := eng.ConfigureTelemetryBridge(*reportURL, *runToken); err != nil {
+			log.Fatalf("configure telemetry bridge: %v", err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
@@ -163,20 +196,24 @@ func runHeadless(args []string) {
 	timer.Stop()
 
 	// Stop traffic generators while keeping SSE verdict watchers open during drain!
-	eng.StopLoad()
+	eng.StopLoadNoFinal()
 	eng.StopZombie()
 
 	if *drainWait > 0 && ctx.Err() == nil {
 		log.Printf("Draining in-flight verdicts for up to %s ...", *drainWait)
 		deadline := time.Now().Add(*drainWait)
-		for time.Now().Before(deadline) {
+		for time.Now().Before(deadline) && ctx.Err() == nil {
 			if eng.Snapshot().Stats.PendingCount == 0 {
 				break
 			}
-			time.Sleep(250 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+			}
 		}
 	}
 
+	eng.PushTelemetryNow(context.Background(), true)
 	snap := eng.Snapshot()
 	md := engine.RenderMarkdownReport(snap)
 	fmt.Println(md)
