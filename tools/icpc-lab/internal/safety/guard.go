@@ -2,6 +2,7 @@ package safety
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 )
@@ -9,7 +10,8 @@ import (
 const blockedProductionDomain = "psutacm.com"
 
 // ValidateTargetURL ensures icpc-lab can NEVER accidentally fire load or chaos against
-// production PSUT ACM hosts (*.psutacm.com) or URLs with embedded credentials.
+// production PSUT ACM hosts (*.psutacm.com), cloud metadata endpoints, link-local IPs,
+// or URLs with embedded credentials.
 func ValidateTargetURL(raw, label string) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
@@ -28,6 +30,14 @@ func ValidateTargetURL(raw, label string) (string, error) {
 	}
 	if host == blockedProductionDomain || strings.HasSuffix(host, "."+blockedProductionDomain) {
 		return "", fmt.Errorf("SAFETY BLOCK: refusing to target production domain %q — use local Docker or a dedicated staging VPS outside psutacm.com", host)
+	}
+	if host == "metadata.google.internal" || host == "metadata.goog" || strings.HasSuffix(host, ".internal") {
+		return "", fmt.Errorf("SAFETY BLOCK: refusing to target metadata/internal host %q", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return "", fmt.Errorf("SAFETY BLOCK: refusing to target link-local/unspecified IP %q", host)
+		}
 	}
 	return trimmed, nil
 }

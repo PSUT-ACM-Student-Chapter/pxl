@@ -135,7 +135,7 @@ func runServe(args []string) {
 
 	httpSrv := &http.Server{
 		Addr:              *listen,
-		Handler:           webui.NewServer(eng),
+		Handler:           webui.NewServerWithManifestPath(eng, *manifestPath),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

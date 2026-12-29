@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -28,14 +30,20 @@ var (
 
 // Server serves the embedded ICPC Lab Live UI and JSON control API.
 type Server struct {
-	eng *engine.Engine
-	mux *http.ServeMux
+	eng          *engine.Engine
+	manifestPath string
+	mux          *http.ServeMux
 }
 
 func NewServer(eng *engine.Engine) *Server {
+	return NewServerWithManifestPath(eng, "")
+}
+
+func NewServerWithManifestPath(eng *engine.Engine, manifestPath string) *Server {
 	s := &Server{
-		eng: eng,
-		mux: http.NewServeMux(),
+		eng:          eng,
+		manifestPath: strings.TrimSpace(manifestPath),
+		mux:          http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -95,6 +103,15 @@ func (s *Server) requireSameOrigin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func isLoopbackRemote(remoteAddr string) bool {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -113,6 +130,13 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 const maxManifestUploadBytes = 2 * 1024 * 1024 // 2 MiB cap for up to 400-team manifests
 
 func (s *Server) handleUploadManifest(w http.ResponseWriter, r *http.Request) {
+	if !isLoopbackRemote(r.RemoteAddr) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Manifest upload is only permitted from localhost (127.0.0.1 / ::1).",
+		})
+		return
+	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxManifestUploadBytes+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed to read manifest body"})
@@ -138,7 +162,39 @@ func (s *Server) handleUploadManifest(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := s.eng.SetManifest(m); err != nil {
+
+	if s.eng.Snapshot().Running {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"error": "Stop the running load test before loading a new manifest.",
+		})
+		return
+	}
+
+	// Persist validated manifest with 0600 permissions to the server-configured manifest file
+	// (or a private temp file when unset) and load back through engine.LoadManifest.
+	targetPath := s.manifestPath
+	ephemeral := false
+	if targetPath == "" {
+		tmpDir, mkErr := os.MkdirTemp("", "pxl-icpc-lab-*")
+		if mkErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "failed to create temp manifest dir"})
+			return
+		}
+		defer os.RemoveAll(tmpDir)
+		targetPath = filepath.Join(tmpDir, ".lab-manifest.json")
+		ephemeral = true
+	}
+	if err := engine.SaveManifest(targetPath, m); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	loaded, err := engine.LoadManifest(targetPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if err := s.eng.SetManifest(loaded); err != nil {
 		if errors.Is(err, engine.ErrEngineRunning) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"ok":    false,
@@ -151,10 +207,11 @@ func (s *Server) handleUploadManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
-		"contestSlug":  m.ContestSlug,
-		"targetUrl":    m.TargetURL,
-		"teamCount":    len(m.Teams),
-		"problemCount": len(m.Problems),
+		"persisted":    !ephemeral,
+		"contestSlug":  loaded.ContestSlug,
+		"targetUrl":    loaded.TargetURL,
+		"teamCount":    len(loaded.Teams),
+		"problemCount": len(loaded.Problems),
 	})
 }
 
