@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Empty } from "@/components/Empty";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Tabs } from "@/components/Tabs";
 import { Badge, Button, ButtonLink, FilterBar, PageHeader } from "@/components/ui";
@@ -13,7 +14,7 @@ import {
   type TeamSummary,
 } from "@/lib/teams";
 import { InviteResponseButtons } from "./_components/TeamForms";
-import { TeamModals } from "./_components/TeamModals";
+import { CreateTeamButton, JoinTeamButton, TeamModals } from "./_components/TeamModals";
 
 export const metadata = {
   title: "Teams · PXL Arena",
@@ -119,7 +120,7 @@ export default async function TeamsPage({
             placeholder="Filter by team name or contest label (e.g. PCPC)..."
             className="field min-w-48 flex-1 text-sm"
           />
-          <Button type="submit" variant="primary" size="sm">
+          <Button type="submit" variant="secondary" size="sm">
             Filter
           </Button>
           {query && (
@@ -131,9 +132,18 @@ export default async function TeamsPage({
       </form>
 
       {publicTeams.length === 0 ? (
-        <p className="text-sm text-ink/75">
+        <Empty
+          action={
+            query
+              ? { href: "/teams?tab=directory", label: "Clear filter", variant: "secondary" }
+              : !user
+                ? { href: "/login?next=/teams", label: "Sign in to form a team" }
+                : undefined
+          }
+          actionNode={!query && user && gate.access === "full" ? <CreateTeamButton label="+ Form the first team" /> : undefined}
+        >
           {query ? `No public teams match "${query}".` : "No public teams yet — be the first to form one!"}
-        </p>
+        </Empty>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {publicTeams.map((t) => (
@@ -232,15 +242,19 @@ export default async function TeamsPage({
           {activeTab === "mine" ? (
             <Window title={`My Teams (${activeMyTeams.length})`}>
               {activeMyTeams.length === 0 ? (
-                <p className="text-sm text-ink/80">
-                  You aren&apos;t on any active team yet.
-                  {gate.access === "full" && (
-                    <>
-                      {" "}
-                      Use <strong>+ New team</strong> or <strong>Join with code</strong> in the header above to get started.
-                    </>
-                  )}
-                </p>
+                <Empty
+                  actionNode={
+                    gate.access === "full" ? (
+                      <>
+                        <CreateTeamButton />
+                        <JoinTeamButton />
+                      </>
+                    ) : undefined
+                  }
+                  action={gate.access !== "full" ? { href: "/teams?tab=directory", label: "Browse public teams" } : undefined}
+                >
+                  You aren&apos;t on any active team yet. Form a team or join one with an invite code.
+                </Empty>
               ) : (
                 <div className="grid gap-3 md:grid-cols-2">
                   {activeMyTeams.map((t) => (

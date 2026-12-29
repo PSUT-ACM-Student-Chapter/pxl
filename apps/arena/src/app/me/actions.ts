@@ -2,10 +2,11 @@
 
 import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { z } from "zod";
-import { db, handleChecks, solves, users } from "@/db";
+import { db, handleChecks, solves, trackStudents, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { BATCH_MIN_YEAR } from "@/lib/batch";
 import { bustTag } from "@/lib/cache";
@@ -14,12 +15,55 @@ import { encrypt } from "@/lib/crypto";
 import { evaluateBadges } from "@/lib/badges";
 import { getUserNotifyContext, recordNotificationEvent, sanitizeNotifySource, updateUserNotifyPrefs } from "@/lib/notify";
 import { type NotifyCategory, visibleCategoriesForRoles } from "@/lib/notify-rules";
+import { checkFeature } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
+import { semesterFor } from "@/lib/semesters";
 import { importMember } from "@/lib/sync";
+import { getTrack } from "@/lib/tracks";
 import { confirmHandleCheck, startHandleCheck } from "@/lib/verify";
+import { HandlePollThrottle } from "@/lib/verify-poll-throttle";
 import { onMemberWrappedProfileChanged, syncNewMemberIntoWrapped } from "@/lib/wrapped";
 
 export type FormState = { error?: string; ok?: string } | undefined;
+
+export type PollHandleResult = {
+  status: "verified" | "pending" | "judging" | "expired" | "no_check" | "cf_down" | "taken" | "throttled";
+  message: string;
+};
+
+const ONBOARDING_DISMISS_COOKIE = "pxl_onboarding_dismissed";
+const pollThrottle = new HandlePollThrottle({ userGapMs: 10_000, globalGapMs: 5_000, maxTrackedUsers: 500 });
+
+async function clearOnboardingDismissCookie() {
+  try {
+    (await cookies()).set(ONBOARDING_DISMISS_COOKIE, "", {
+      path: "/",
+      maxAge: 0,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+    });
+  } catch {
+    // Non-fatal if cookies() is unavailable in a background context.
+  }
+}
+
+function scheduleHandleImport(userId: string) {
+  bustTag("boards");
+  // Importing a long Codeforces history can take a few seconds: do it after responding.
+  after(async () => {
+    try {
+      await importMember(userId);
+      await evaluateBadges([userId]);
+    } catch (e) {
+      console.error("[me] import failed", e);
+    }
+    try {
+      await syncNewMemberIntoWrapped(userId);
+    } catch (e) {
+      console.error("[me] wrapped sync failed", e);
+    }
+  });
+}
 
 export async function startCheck(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();
@@ -28,45 +72,156 @@ export async function startCheck(_prev: FormState, form: FormData): Promise<Form
     isRelink: Boolean(user.cfHandle),
   });
   revalidatePath("/me");
+  revalidatePath("/");
   return res.ok ? undefined : { error: res.error };
 }
 
 export async function confirmCheck(): Promise<FormState> {
   const user = await requireUser();
-  const res = await confirmHandleCheck(user.id, {
-    isTestAccount: Boolean(user.testExpiresAt),
-    isRelink: Boolean(user.cfHandle),
-  });
-  if (!res.ok) return { error: res.error };
-  bustTag("boards");
-  // Importing a long Codeforces history can take a few seconds: do it after responding.
-  after(async () => {
-    try {
-      await importMember(user.id);
-      await evaluateBadges([user.id]);
-    } catch (e) {
-      console.error("[me] import failed", e);
+  if (!pollThrottle.tryAcquireManual(user.id)) {
+    return { error: "Already checking Codeforces for your handle — wait a second." };
+  }
+  try {
+    const res = await confirmHandleCheck(user.id, {
+      isTestAccount: Boolean(user.testExpiresAt),
+      isRelink: Boolean(user.cfHandle),
+    });
+    if (!res.ok) return { error: res.error };
+    if (res.claimed !== false) scheduleHandleImport(user.id);
+    await clearOnboardingDismissCookie();
+    revalidatePath("/", "layout");
+    return { ok: "Handle verified! PXL is importing your Codeforces history — refresh in a few seconds." };
+  } finally {
+    pollThrottle.releaseManual(user.id);
+  }
+}
+
+/** Gentle, globally budgeted polling action used by the Home inline onboarding card while waiting for a CF compile error. */
+export async function pollHandleCheck(): Promise<PollHandleResult> {
+  const user = await requireUser();
+  if (user.cfHandle) {
+    await clearOnboardingDismissCookie();
+    return { status: "verified", message: `Verified as ${user.cfHandle}!` };
+  }
+  // Enforce in-memory per-user + global limits BEFORE querying Postgres or Codeforces.
+  if (!pollThrottle.tryAcquirePoll(user.id)) {
+    return { status: "throttled", message: "Waiting for the next check window…" };
+  }
+  let ranExternalCall = false;
+  try {
+    const [check] = await db
+      .select({ expiresAt: handleChecks.expiresAt })
+      .from(handleChecks)
+      .where(eq(handleChecks.userId, user.id))
+      .limit(1);
+    if (!check) {
+      return { status: "no_check", message: "No check in progress. Start again." };
     }
-    try {
-      await syncNewMemberIntoWrapped(user.id);
-    } catch (e) {
-      console.error("[me] wrapped sync failed", e);
+    ranExternalCall = true;
+    const res = await confirmHandleCheck(user.id, {
+      isTestAccount: Boolean(user.testExpiresAt),
+      isRelink: false,
+      silentPoll: true,
+    });
+    if (res.ok) {
+      pollThrottle.clearUser(user.id);
+      if (res.claimed !== false) scheduleHandleImport(user.id);
+      await clearOnboardingDismissCookie();
+      revalidatePath("/", "layout");
+      return { status: "verified", message: "Handle verified! Importing your Codeforces history…" };
     }
-  });
-  revalidatePath("/", "layout");
-  return { ok: "Handle verified! PXL is importing your Codeforces history — refresh in a few seconds." };
+    return { status: res.status ?? "pending", message: res.error };
+  } finally {
+    pollThrottle.releasePoll(user.id, ranExternalCall);
+  }
 }
 
 export async function cancelCheck() {
   const user = await requireUser();
   await db.delete(handleChecks).where(eq(handleChecks.userId, user.id));
+  pollThrottle.clearUser(user.id);
   revalidatePath("/me");
+  revalidatePath("/");
 }
 
 const settingsSchema = z.object({
   batch: z.coerce.number().int().min(BATCH_MIN_YEAR).max(new Date().getFullYear()),
   hidden: z.boolean(),
 });
+
+const onboardingTrackSchema = z.string().trim().regex(/^[a-z0-9-]{1,40}$/);
+
+/** Inline Step 2 action for the Home onboarding card: saves batch + optional self-selected training track without navigating away. */
+export async function saveOnboardingProfile(_prev: FormState, form: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const parsedBatch = z.coerce.number().int().min(BATCH_MIN_YEAR).max(new Date().getFullYear()).safeParse(String(form.get("batch") ?? ""));
+  if (!parsedBatch.success) return { error: "Pick your university batch (the year you joined PSUT)." };
+
+  const trackTouched = form.get("trackTouched") === "1";
+  const rawTrack = String(form.get("track") ?? "").trim();
+  let trackSlug: string | null = null;
+  let updateTrack = false;
+
+  if (trackTouched || rawTrack) {
+    const trainingGate = await checkFeature("training");
+    if (!trainingGate.writable) {
+      if (rawTrack) return { error: "Training enrollment is currently read-only or unavailable." };
+    } else {
+      updateTrack = true;
+      if (rawTrack) {
+        const parsedTrack = onboardingTrackSchema.safeParse(rawTrack);
+        if (!parsedTrack.success) return { error: "Invalid training track selection." };
+        const track = await getTrack(parsedTrack.data);
+        if (!track) return { error: "That training track is no longer available." };
+        trackSlug = track.slug;
+      }
+    }
+  }
+
+  const semester = updateTrack ? await semesterFor(null) : null;
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({ batch: parsedBatch.data }).where(eq(users.id, user.id));
+    if (semester) {
+      // Only replace the student's own self-selected track row; never wipe trainer-assigned enrollments.
+      await tx
+        .delete(trackStudents)
+        .where(
+          and(
+            eq(trackStudents.semesterId, semester.id),
+            eq(trackStudents.userId, user.id),
+            eq(trackStudents.addedBy, user.id),
+          ),
+        );
+      if (trackSlug) {
+        await tx
+          .insert(trackStudents)
+          .values({ semesterId: semester.id, trackSlug, userId: user.id, addedBy: user.id })
+          .onConflictDoNothing();
+      }
+    }
+  });
+
+  if (user.batch !== parsedBatch.data) {
+    trackServer(
+      user.id,
+      "batch_selected",
+      { batch: parsedBatch.data, is_first_time: user.batch == null, source: "home_onboarding" },
+      { isTestAccount: Boolean(user.testExpiresAt), $set: { batch: parsedBatch.data } },
+    );
+  }
+  bustTag("boards");
+  after(async () => {
+    try {
+      await onMemberWrappedProfileChanged(user.id);
+    } catch (e) {
+      console.error("[me] wrapped profile refresh failed", e);
+    }
+  });
+  revalidatePath("/");
+  revalidatePath("/me");
+  if (updateTrack) revalidatePath("/training");
+  return { ok: trackSlug ? "Saved your batch and training track!" : "Saved your batch!" };
+}
 
 export async function saveSettings(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();

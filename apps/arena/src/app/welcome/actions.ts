@@ -56,21 +56,23 @@ export async function welcomeConfirmCfCheck(): Promise<WelcomeFormState> {
     isRelink: Boolean(user.cfHandle),
   });
   if (!res.ok) return { error: res.error };
-  bustTag("boards");
-  await recordOnboardingEvent(user.id, "cf_verified", 1, undefined, { isTestAccount });
-  after(async () => {
-    try {
-      await importMember(user.id);
-      await evaluateBadges([user.id]);
-    } catch (e) {
-      console.error("[welcome] import failed", e);
-    }
-    try {
-      await syncNewMemberIntoWrapped(user.id);
-    } catch (e) {
-      console.error("[welcome] wrapped sync failed", e);
-    }
-  });
+  if (res.claimed !== false) {
+    bustTag("boards");
+    await recordOnboardingEvent(user.id, "cf_verified", 1, undefined, { isTestAccount });
+    after(async () => {
+      try {
+        await importMember(user.id);
+        await evaluateBadges([user.id]);
+      } catch (e) {
+        console.error("[welcome] import failed", e);
+      }
+      try {
+        await syncNewMemberIntoWrapped(user.id);
+      } catch (e) {
+        console.error("[welcome] wrapped sync failed", e);
+      }
+    });
+  }
   revalidatePath("/welcome");
   revalidatePath("/", "layout");
   return { ok: "Codeforces verified! Importing your solves in the background." };

@@ -138,7 +138,7 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
   assert.equal(staff.label, "manage");
   assert.deepEqual(
     staff.items.map((i) => i.href),
-    ["/admin", "/coach/manage", "/hiit/manage", "/teams/manage", "/forms/new", "/icpc", "/contest-mode"],
+    ["/admin", "/coach/manage", "/hiit/manage", "/teams/manage", "/forms/new", "/contest-mode"],
   );
   assert.equal(staff.items.find((i) => i.href === "/contest-mode")?.badge, 2);
   assert.deepEqual(
@@ -146,10 +146,28 @@ test("accountSections is single-column personal and staffGroup unifies role-gate
     ["/u/tourist", "/me", "/trash", "/help", "/screensaver", "#tour"],
     "staff tools are not duplicated in AccountMenu",
   );
+  const practice = navGroups(member).find((g) => g.label === "practice")!;
+  assert.ok(practice.items.some((i) => i.href === "/shop"), "Shop sits inside practice beside Gitgud for linked members");
+  assert.ok(practice.items.some((i) => i.href === "/todo"), "To-do list sits inside practice for signed-in members");
+  assert.ok(practice.match.includes("/shop") && practice.match.includes("/todo"), "practice highlights on /shop and /todo");
+  assert.ok(!community.items.some((i) => i.href === "/todo"), "To-do list is no longer in community");
+  assert.ok(!community.match.includes("/todo"), "community does not highlight on /todo");
+
+  // Unlinked signed-in users still see To-do list in practice, but not Shop (requires linked CF handle).
+  const unlinkedPractice = navGroups({ ...member, handle: null }).find((g) => g.label === "practice")!;
+  assert.ok(unlinkedPractice.items.some((i) => i.href === "/todo"));
+  assert.ok(!unlinkedPractice.items.some((i) => i.href === "/shop"));
+
+  // ICPC Contests lives consistently in compete for both regular students (when icpc feature is on) and icpcStaff.
+  const studentIcpcCompete = navGroups({ ...member, features: { icpc: true } }).find((g) => g.label === "compete")!;
+  assert.deepEqual(studentIcpcCompete.items.map((i) => i.href), ["/contests", "/icpc", "/duels", "/teams"]);
+  assert.ok(studentIcpcCompete.match.includes("/icpc"));
+
   const compete = navGroups(staffViewer).find((g) => g.label === "compete")!;
-  assert.deepEqual(compete.items.map((i) => i.href), ["/contests", "/duels", "/teams"]);
+  assert.deepEqual(compete.items.map((i) => i.href), ["/contests", "/icpc", "/duels", "/teams"]);
+  assert.ok(compete.match.includes("/icpc"), "compete highlights on /icpc for icpcStaff too");
   assert.ok(!compete.items.some((i) => i.href === "/contest-mode"), "IDE Contest Mode is not duplicated in compete");
-  assert.ok(!compete.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in compete for staff");
+  assert.ok(!staff.items.some((i) => i.href === "/icpc"), "ICPC Contests is not duplicated in manage for staff");
   assert.ok(hrefs(member).has("/contests?tab=all"), "Contests tab is searchable");
   assert.ok(hrefs(member).has("/tournaments"), "Tournaments stays searchable via command palette");
   assert.ok(hrefs(member).has("/minidiv"), "Mini Div stays searchable via command palette");
@@ -222,9 +240,7 @@ test("isStaffRoute distinguishes staff management paths from student routes", ()
   for (const path of ["/admin", "/admin?section=people", "/coach/manage", "/teams/manage", "/hiit/manage", "/training/announce", "/training/beginner/manage", "/training/advanced/manage/lectures", "/contest-mode", "/forms/new"]) {
     assert.equal(isStaffRoute(path), true, `expected ${path} to be a staff route`);
   }
-  for (const path of ["/", "/training", "/training/beginner", "/coach", "/coach/tourist", "/teams", "/hiit", "/forms", "/forms/spring-camp", "/icpc"]) {
-    assert.equal(isStaffRoute(path), false, `expected ${path} NOT to be a staff route by default`);
+  for (const path of ["/", "/training", "/training/beginner", "/coach", "/coach/tourist", "/teams", "/hiit", "/forms", "/forms/spring-camp", "/icpc", "/icpc/contest-1"]) {
+    assert.equal(isStaffRoute(path), false, `expected ${path} NOT to be a staff route`);
   }
-  assert.equal(isStaffRoute("/icpc", true), true, "/icpc counts as staff route when viewer is ICPC staff");
-  assert.equal(isStaffRoute("/icpc/contest-1", true), true);
 });

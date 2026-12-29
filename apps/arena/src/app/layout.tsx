@@ -816,7 +816,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
               (featureNav.notifications !== false && unreadNotifications > 0) ||
               Boolean(staff?.items.some((i) => i.dot || i.badge))
             }
-            icpcIsStaff={Boolean(viewer.icpcStaff)}
           />
         )}
         {!isContestLockedForUser && (
@@ -871,7 +870,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             dev={dev}
             isContestLockedForUser={isContestLockedForUser}
             contestLockdown={contestLockdown}
-            icpcIsStaff={Boolean(viewer.icpcStaff)}
             hasLiveContest={live.length > 0}
             groups={groups}
             staff={staff}

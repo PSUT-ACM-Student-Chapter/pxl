@@ -1,4 +1,7 @@
 import { Suspense } from "react";
+import { and, eq } from "drizzle-orm";
+import { cookies } from "next/headers";
+import { db, handleChecks, trackStudents } from "@/db";
 import { CatCrewPerch } from "@/components/CatCompanions";
 import { Pxl } from "@/components/Pxl";
 import { TourButton } from "@/components/PxlTour";
@@ -9,19 +12,23 @@ import { ButtonLink } from "@/components/ui";
 import { getGlobalHomeLayout } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { recentUnlocks } from "@/lib/badges";
+import { BATCH_MIN_YEAR, batchFromStudentEmail } from "@/lib/batch";
 import { memberCount, recentSolves } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
+import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { normalizeHomeLayout } from "@/lib/home-blocks";
 import { LOOKS } from "@/lib/looks";
-import { listNotifications, unreadNotificationCount } from "@/lib/notify";
+import { getNotifyConfig, listNotifications, unreadNotificationCount } from "@/lib/notify";
 import { checkFeature, currentPolicy } from "@/lib/policy";
+import { semesterFor } from "@/lib/semesters";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
 import { hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
 import { latestLiveWrappedYear } from "@/lib/wrapped";
+import { OnboardingCard } from "./_home/OnboardingCard";
 import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNotifications";
 import { TodayRetro } from "./_home/TodayRetro";
 import { TodoCardBody } from "./_home/TodoCard";
@@ -60,27 +67,32 @@ export default async function Home() {
   // Already resolved & React.cache()'d in RootLayout, so this resolves immediately.
   const user = await currentUser();
   const isVerifiedMember = Boolean(user?.cfHandle);
+  const needsOnboarding = Boolean(user && !user.cfHandle);
 
-  const [look, globalLayout, todoGate, wrappedGate, liveWrappedYear, nowMs, policy] = await Promise.all([
+  const [look, globalLayout, todoGate, wrappedGate, trainingGate, liveWrappedYear, nowMs, policy, cookieStore] = await Promise.all([
     currentLook(),
     getGlobalHomeLayout(),
     isVerifiedMember ? checkFeature("todo") : null,
     checkFeature("wrapped"),
+    needsOnboarding ? checkFeature("training") : null,
     latestLiveWrappedYear().catch(() => null),
     serverNow(),
     currentPolicy(),
+    needsOnboarding ? cookies() : null,
     // Only checks the last sync time; the sync itself runs after the response (after()).
     syncIfStale(),
   ]);
   const wrappedYear = wrappedGate.visible ? liveWrappedYear : null;
   const daySeed = Math.floor(nowMs / 86_400_000);
+  const currentYear = new Date(nowMs).getUTCFullYear();
   // On holidays PXL says so (src/lib/looks.ts).
   const greeting = look.on ? LOOKS[look.look].greeting : undefined;
 
   const effectiveLayout = user?.homeLayout ? normalizeHomeLayout(user.homeLayout, globalLayout) : globalLayout;
   const hiddenSet = new Set(effectiveLayout.hidden);
+  const canPickOnboardingTrack = Boolean(needsOnboarding && trainingGate?.writable);
 
-  const [today, members, publicHiit, trackList] = await Promise.all([
+  const [today, members, publicHiit, trackList, onboardingData] = await Promise.all([
     isVerifiedMember
       ? todayFor(user!.id, {
           skipDuels: hiddenSet.has("duels"),
@@ -94,7 +106,39 @@ export default async function Home() {
     isVerifiedMember ? 0 : memberCount(),
     isVerifiedMember ? null : hiitSpotlight(),
     isVerifiedMember ? [] : allTracks(),
+    needsOnboarding
+      ? Promise.all([
+          db.select().from(handleChecks).where(eq(handleChecks.userId, user!.id)).limit(1),
+          canPickOnboardingTrack
+            ? semesterFor(null)
+                .then((sem) =>
+                  db
+                    .select({ trackSlug: trackStudents.trackSlug })
+                    .from(trackStudents)
+                    .where(
+                      and(
+                        eq(trackStudents.semesterId, sem.id),
+                        eq(trackStudents.userId, user!.id),
+                        eq(trackStudents.addedBy, user!.id),
+                      ),
+                    )
+                    .limit(1),
+                )
+                .catch(() => [] as { trackSlug: string }[])
+            : Promise.resolve([] as { trackSlug: string }[]),
+          getNotifyConfig().catch(() => null),
+        ])
+      : null,
   ]);
+
+  const onboardingCheck = onboardingData?.[0]?.[0] ?? null;
+  const onboardingCheckLive = onboardingCheck && onboardingCheck.expiresAt.getTime() > nowMs ? onboardingCheck : null;
+  const onboardingTrackSlug = onboardingData?.[1]?.[0]?.trackSlug ?? null;
+  const onboardingDiscordInvite = onboardingData?.[2]?.discordInviteUrl ?? null;
+  const onboardingDismissed = Boolean(needsOnboarding && user && cookieStore?.get("pxl_onboarding_dismissed")?.value === user.id);
+  const batchYears = needsOnboarding
+    ? Array.from({ length: Math.max(1, currentYear - BATCH_MIN_YEAR + 1) }, (_, i) => currentYear - i)
+    : [];
 
   const hiddenGlobal = new Set(globalLayout.hidden);
   // Public visitors always see the welcoming 2-card HIIT + Training spotlight row,
@@ -167,6 +211,48 @@ export default async function Home() {
         />
       ) : (
         <>
+          {needsOnboarding && user && (
+            <OnboardingCard
+              userId={user.id}
+              firstName={user.name.trim().split(/\s+/)[0] || "Player"}
+              initialDismissed={onboardingDismissed}
+              activeCheck={
+                onboardingCheckLive
+                  ? {
+                      handle: onboardingCheckLive.handle,
+                      contestId: onboardingCheckLive.contestId,
+                      problemIndex: onboardingCheckLive.problemIndex,
+                      problemName: onboardingCheckLive.problemName,
+                      problemUrl: problemUrl(`${onboardingCheckLive.contestId}-${onboardingCheckLive.problemIndex}`),
+                      expiresAtMs: onboardingCheckLive.expiresAt.getTime(),
+                      expiresLabel: onboardingCheckLive.expiresAt.toLocaleTimeString("en-GB", {
+                        timeZone: "Asia/Amman",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      }),
+                    }
+                  : null
+              }
+              expiredCheckHandle={onboardingCheck && !onboardingCheckLive ? onboardingCheck.handle : null}
+              batch={user.batch}
+              inferredBatch={user.batch == null ? batchFromStudentEmail(user.email) : null}
+              batchYears={batchYears}
+              enrolledTrackSlug={onboardingTrackSlug}
+              tracks={
+                canPickOnboardingTrack
+                  ? trackList.map((tr) => ({
+                      slug: tr.slug,
+                      name: tr.name,
+                      level: Math.max(0, tr.position - 1),
+                    }))
+                  : []
+              }
+              hasDiscord={Boolean(user.discordId)}
+              discordOAuthReady={discordOAuthConfigured() && !user.testExpiresAt}
+              discordInviteUrl={onboardingDiscordInvite}
+            />
+          )}
+
           <section className="grid items-center gap-8 md:grid-cols-[1fr_auto]">
             <div className="space-y-5">
               <h1 className="font-pixel text-xl leading-relaxed text-title sm:text-2xl">
@@ -192,11 +278,11 @@ export default async function Home() {
                     </>
                   ) : (
                     <>
-                      <ButtonLink href="/me" variant="primary">
-                        <span aria-hidden>▶</span> Link your handle
-                      </ButtonLink>
                       <ButtonLink href="/leaderboard" variant="secondary">
                         <span aria-hidden>▤</span> Scoreboards
+                      </ButtonLink>
+                      <ButtonLink href="/daily" variant="ghost">
+                        <span aria-hidden>▶</span> Preview Daily Gud
                       </ButtonLink>
                     </>
                   )

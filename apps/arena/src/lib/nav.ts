@@ -83,6 +83,12 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "gitgud")
       ? [{ href: "/gitgud", label: "Gitgud", hint: "a problem picked for you; also Gimme, Upsolve and the TLE sheet" }]
       : []),
+    ...(v.handle && featOn(v, "shop")
+      ? [{ href: "/shop", label: "Shop", hint: "spend GP on cosmetics, cats and effects" }]
+      : []),
+    ...(v.signedIn && featOn(v, "todo")
+      ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }]
+      : []),
     ...(featOn(v, "ide_link")
       ? [{ href: v.signedIn ? "/api/ide/launch" : v.ideUrl, label: "PXL IDE ↗", hint: "write, run and test your code", external: true }]
       : []),
@@ -102,6 +108,7 @@ export function navGroups(v: Viewer): NavGroup[] {
     { href: v.reviewsUrl, label: "Review a lecture ↗", hint: "anonymous feedback for trainers", external: true },
   ];
 
+  const showIcpc = v.features?.icpc === true || Boolean(v.icpcStaff);
   const competeItems: NavItem[] = [
     {
       href: "/contests",
@@ -109,6 +116,15 @@ export function navGroups(v: Viewer): NavGroup[] {
       hint: v.live.length ? `LIVE: ${v.live.join(" + ")}` : "PSUT ICPC, tournaments, Mini Divs, Codeforces & AtCoder",
       dot: v.live.length > 0,
     },
+    ...(showIcpc
+      ? [
+          {
+            href: "/icpc",
+            label: "ICPC Contests",
+            hint: v.icpcStaff ? "contest studio, judging, balloons & scoreboards" : "hosted PSUT ICPC contests, IDE cockpit & scoreboards",
+          },
+        ]
+      : []),
     ...(featOn(v, "duels") ? [{ href: "/duels", label: "Duels", hint: "race a friend on the same problem", badge: v.incoming }] : []),
     ...(featOn(v, "teams")
       ? [
@@ -135,16 +151,15 @@ export function navGroups(v: Viewer): NavGroup[] {
     ...(featOn(v, "forms")
       ? [{ href: "/forms", label: "Forms & events", hint: v.formsManager ? "event registrations, memberships & form builder" : "register for contests, memberships and chapter events" }]
       : []),
-    ...(v.signedIn && featOn(v, "todo") ? [{ href: "/todo", label: "To-do list", hint: "your study list: blocks per exam, tasks, notes and links" }] : []),
   ];
 
   const groups: NavGroup[] = [
-    ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/gifts"], items: practiceItems }] : []),
+    ...(practiceItems.length ? [{ label: "practice", icon: "▶", match: ["/daily", "/hiit", "/gitgud", "/shop", "/todo", "/gifts"], items: practiceItems }] : []),
     ...(learnItems.length ? [{ label: "learn", icon: "📚", match: ["/training", "/coach"], items: learnItems }] : []),
     ...(competeItems.length
-      ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/teams", ...(v.features?.icpc === true && !v.icpcStaff ? ["/icpc"] : [])], items: competeItems }]
+      ? [{ label: "compete", icon: "⚔", match: ["/contests", "/live", "/ratings", "/duels", "/minidiv", "/tournaments", "/teams", ...(showIcpc ? ["/icpc"] : [])], items: competeItems }]
       : []),
-    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/todo", "/wrapped"], items: communityItems }] : []),
+    ...(communityItems.length ? [{ label: "community", icon: "▤", match: ["/leaderboard", "/wrapup", "/stalk", "/forms", "/wrapped"], items: communityItems }] : []),
   ];
   return groups;
 }
@@ -162,10 +177,9 @@ const STAFF_ROUTE_PREFIXES = [
 const TRAINING_MANAGE_RE = /^\/training\/[^/]+\/manage(?:\/|$)/;
 
 /** True when `pathname` is a staff/management workspace route. */
-export function isStaffRoute(pathname: string, includeIcpc = false): boolean {
+export function isStaffRoute(pathname: string): boolean {
   const path = pathname.split("?")[0];
   if (TRAINING_MANAGE_RE.test(path)) return true;
-  if (includeIcpc && (path === "/icpc" || path.startsWith("/icpc/"))) return true;
   return STAFF_ROUTE_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
@@ -203,7 +217,6 @@ export function staffGroup(v: Viewer): NavGroup | null {
     ...(v.formsManager && featOn(v, "forms")
       ? [{ href: "/forms/new", label: "Create a form", hint: "registration, contest or membership", icon: "📝" }]
       : []),
-    ...(v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "contest studio, judging & balloons", icon: "🎈" }] : []),
     ...(v.contestModeManager
       ? [
           {
@@ -256,7 +269,7 @@ export function staffGroup(v: Viewer): NavGroup | null {
   return {
     label: "manage",
     icon: "⚙",
-    match: [...STAFF_ROUTE_PREFIXES, ...(v.icpcStaff ? ["/icpc"] : [])],
+    match: [...STAFF_ROUTE_PREFIXES],
     items,
     ...(portalItems.length > 0 ? { drawer: { label: "Staff Portals", items: portalItems } } : {}),
   };
@@ -348,7 +361,6 @@ export function searchEntries(v: Viewer): SearchEntry[] {
       ? [{ href: "/notifications", label: "Notifications", hint: unread ? `${unread} unread · your inbox and updates` : "your inbox and updates" }]
       : []),
     ...(v.signedIn ? [] : [{ href: "/login", label: "Log in", hint: "sign in with your university Google account" }]),
-    ...(v.handle && featOn(v, "shop") ? [{ href: "/shop", label: "Shop", hint: "spend GIT GUD points on looks" }] : []),
     ...(featOn(v, "leaderboard") ? [{ href: "/stalk", label: "Solved lists (stalk)", hint: "what anyone has solved" }] : []),
     { href: "/screensaver", label: "Screensaver", hint: "PXL, cats, Panda Bo, and retro CRT modes" },
     { href: "/privacy", label: "Privacy", hint: "what the Arena stores" },
@@ -358,7 +370,6 @@ export function searchEntries(v: Viewer): SearchEntry[] {
     ...tab("/contests", "Contests", CONTEST_TABS),
     ...(featOn(v, "tournaments") ? [{ href: "/tournaments", label: "Tournaments", hint: "Knockout & Swiss brackets" }] : []),
     ...(featOn(v, "minidiv") ? [{ href: "/minidiv", label: "Mini Div", hint: "a mini contest with friends: join or host" }, ...tab("/minidiv", "Mini Div", MINIDIV_TABS)] : []),
-    ...(v.features?.icpc === true && !v.icpcStaff ? [{ href: "/icpc", label: "ICPC Contests", hint: "hosted ICPC contests, PXL IDE cockpit & balloons" }] : []),
     ...(featOn(v, "leaderboard")
       ? [
           ...Object.entries(LEADERBOARD_VIEWS).map(([id, b]) => ({ href: `/leaderboard?view=${id}`, label: `Scoreboards · ${b.label}`, hint: b.blurb })),
