@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { csvResponse, tsvResponse } from "@pxl/server/csv";
 import { logAdmin } from "@/lib/admin";
 import { currentUser } from "@/lib/auth";
 import { allQuestions, buildResponsesExport } from "@/lib/form-schema";
@@ -82,13 +83,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
   }
 
   const ext = format === "tsv" ? "tsv" : "csv";
-  const contentType = format === "tsv" ? "text/tab-separated-values; charset=utf-8" : "text/csv; charset=utf-8";
-  const filename = `${form.slug}-responses-${new Date().toISOString().slice(0, 10)}.${ext}`;
-  return new Response(body, {
-    headers: {
-      "content-type": contentType,
-      "content-disposition": `attachment; filename="${filename}"`,
-      "cache-control": "no-store",
-    },
-  });
+  const baseFilename = `${form.slug}-responses-${new Date().toISOString().slice(0, 10)}.${ext}`;
+  return format === "tsv" ? tsvResponse(baseFilename, body) : csvResponse(baseFilename, body);
 }

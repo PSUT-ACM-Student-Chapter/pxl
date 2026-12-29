@@ -499,7 +499,7 @@ function isValidHostHeader(candidate) {
 export function resolveBaseUrl(opts = {}) {
   const nodeEnv = opts?.nodeEnv ?? process.env.NODE_ENV;
   const fallback =
-    typeof opts?.fallback === "string" && opts.fallback.trim()
+    typeof opts?.fallback === "string"
       ? trimTrailingSlashes(opts.fallback.trim())
       : "http://localhost:3000";
 

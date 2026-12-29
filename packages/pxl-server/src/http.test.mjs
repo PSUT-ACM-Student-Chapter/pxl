@@ -238,5 +238,10 @@ test("http security regressions: numeric/hex/octal IPv4 SSRF, IPv6/malformed hos
       `Expected bad host rejected: ${badHost}`,
     );
   }
+  // Explicit empty fallback MUST return "" rather than silently substituting http://localhost:3000
+  assert.equal(
+    resolveBaseUrl({ headers: { host: "evil..com" }, fallback: "", nodeEnv: "production" }),
+    "",
+  );
 });
 

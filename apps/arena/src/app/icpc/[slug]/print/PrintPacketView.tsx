@@ -7,6 +7,7 @@ import {
   formatPacketHeaderLocation,
   formatPacketWatermark,
 } from "@/lib/icpc-print-packet-format";
+import { escapeCsvCell } from "@/lib/icpc-analytics";
 import { buildDeskQrUrl } from "@/lib/icpc-runner-utils";
 import { renderStatementLatexToHtml, type IcpcProblemStatement } from "@/lib/icpc-statement";
 
@@ -289,11 +290,7 @@ export function PrintPacketView({
 
   function downloadCsv() {
     const header = "Team Name,Affiliation,Category,Lab,Seat,Username,Passcode,Login URL\n";
-    // Prefix leading formula characters (including after whitespace) with ' to prevent CSV formula injection.
-    const escape = (v: string) => {
-      const safe = /^\s*[=+\-@|\t\r\n]/.test(v) ? `'${v}` : v;
-      return `"${safe.replace(/"/g, '""')}"`;
-    };
+    const escape = (v: string) => escapeCsvCell(v);
     const rows = teams
       .map((t) =>
         [

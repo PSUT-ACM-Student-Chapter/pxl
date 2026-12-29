@@ -2,6 +2,8 @@
 // submission timeline bucketing, problem difficulty/anomaly stats,
 // judging latency percentiles, team operations radar, and CSV export.
 
+import { escapeCsvCell as escapeCsvCellShared } from "@pxl/server/csv";
+
 export type AnalyticsSubmissionEvent = {
   id: string;
   minuteOffset: number;
@@ -175,7 +177,6 @@ const STUCK_NON_AC_THRESHOLD = 5;
 const STUCK_CE_THRESHOLD = 3;
 const MAX_RADAR_ITEMS = 30;
 const IN_FLIGHT_VERDICTS = new Set(["PENDING", "QUEUED", "RUNNING", "AWAITING_REVIEW"]);
-const CSV_FORMULA_PREFIX_RE = /^(?:[=+\-@|\t\r\n]|[\t\r\n ]+[=+\-@|])/;
 
 function normalizeVerdict(verdict: string | null | undefined): string {
   const clean = verdict?.trim().toUpperCase();
@@ -678,15 +679,7 @@ export function buildContestAnalyticsSummary(input: ContestAnalyticsSummaryInput
 
 /** Escape a single CSV cell safely against quote breaking and spreadsheet formula injection. */
 export function escapeCsvCell(value: string | number | null | undefined): string {
-  if (value === null || value === undefined) return "";
-  let str = String(value);
-  if (CSV_FORMULA_PREFIX_RE.test(str)) {
-    str = `'${str}`;
-  }
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+  return escapeCsvCellShared(value);
 }
 
 function csvRow(cells: ReadonlyArray<string | number | null | undefined>): string {

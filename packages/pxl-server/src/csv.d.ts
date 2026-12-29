@@ -19,10 +19,16 @@ export type CsvResponseOptions = SerializeCsvOptions & {
 };
 
 export function escapeCsvCell(value: CsvCell, opts?: CsvCellOptions): string;
+export function escapeTsvCell(value: CsvCell): string;
 export function serializeCsv(rows: Iterable<Iterable<CsvCell>>, opts?: SerializeCsvOptions): string;
 export function sanitizeCsvFilename(rawFilename: string): { ascii: string; utf8: string };
 export function csvResponse(
   filename: string,
   rowsOrCsv: string | Iterable<Iterable<CsvCell>>,
   opts?: CsvResponseOptions,
+): Response;
+export function tsvResponse(
+  filename: string,
+  body: string,
+  opts?: { status?: number; headers?: HeadersInit },
 ): Response;

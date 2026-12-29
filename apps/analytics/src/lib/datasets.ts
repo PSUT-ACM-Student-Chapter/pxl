@@ -3,6 +3,7 @@
 
 import { PXL_EVENT_CATALOG } from "@pxl/analytics/events";
 import { EXPERIMENT_CATALOG, getExperimentDefinition } from "@pxl/experiments";
+import { serializeCsv, type CsvCell } from "@pxl/server/csv";
 import type { AnalyticsQueryEngine } from "./sql-guard";
 
 export const DATE_RANGES = [
@@ -872,26 +873,22 @@ export function pivotSeriesRows(
 
 /**
  * Formula-injection-safe RFC-4180 CSV serializer for widget & Query Lab exports.
- * Neutralizes leading control characters and leading-whitespace formula triggers (`=`, `+`, `-`, `@`).
+ * Delegates to `@pxl/server/csv` to neutralize formula prefixes (`=`, `+`, `-`, `@`, `|`, tab, CR, leading whitespace/newlines).
  */
 export function formatSafeCsv(columns: readonly string[], rows: readonly (readonly unknown[])[]): string {
-  const escapeCell = (raw: unknown): string => {
+  const normalizeCell = (raw: unknown): CsvCell => {
     if (raw === null || raw === undefined) return "";
-    let text = typeof raw === "object" ? JSON.stringify(raw) : String(raw);
-    if (/^[\t\r\n]|^\s*[=+\-@]/.test(text)) {
-      text = `'${text}`;
+    if (typeof raw === "number" || typeof raw === "boolean" || typeof raw === "bigint" || raw instanceof Date) {
+      return raw;
     }
-    if (/[",\r\n]/.test(text)) {
-      return `"${text.replace(/"/g, '""')}"`;
-    }
-    return text;
+    return typeof raw === "object" ? JSON.stringify(raw) : String(raw);
   };
 
-  const lines: string[] = [columns.map(escapeCell).join(",")];
-  for (const row of rows) {
-    lines.push(columns.map((_, idx) => escapeCell(row[idx])).join(","));
-  }
-  return lines.join("\r\n");
+  const matrix: CsvCell[][] = [
+    [...columns],
+    ...rows.map((row) => columns.map((_, idx) => normalizeCell(row[idx]))),
+  ];
+  return serializeCsv(matrix, { bom: false, lineEnding: "\r\n", trailingNewline: false });
 }
 
 /** Validate a WidgetQuerySpec payload coming from the API before storing in Postgres JSONB. */

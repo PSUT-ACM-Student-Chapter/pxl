@@ -1,74 +1,15 @@
 // Pure Discord webhook validation/masking, CRON_SECRET verification, schedule checks,
 // and Discord embed payload builder for PXL Analytics weekly dashboard digests.
 
-import { safeCompare } from "@pxl/policy/tokens";
+import {
+  maskDiscordWebhookUrl,
+  validateDiscordWebhookUrl,
+} from "@pxl/server/discord-webhook";
+import { verifyCronBearerToken } from "@pxl/server/http";
 
-const ALLOWED_DISCORD_HOSTS = new Set(["discord.com", "discordapp.com"]);
-const DISCORD_WEBHOOK_PATH_RE = /^\/api\/webhooks\/(\d{17,22})\/([A-Za-z0-9_-]{40,120})\/?$/;
-const MIN_CRON_SECRET_LEN = 24;
 export const MIN_DIGEST_INTERVAL_MS = 20 * 60 * 60 * 1000; // 20 hours guard against duplicate ticks
 
-/**
- * Strictly validate a Discord webhook URL to prevent SSRF or credential smuggling.
- * Allows ONLY `https://discord.com/api/webhooks/<snowflake>/<token>` (or `discordapp.com`).
- */
-export function validateDiscordWebhookUrl(
-  raw: string,
-): { ok: true; canonicalUrl: string } | { ok: false; error: string } {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 300) {
-    return { ok: false, error: "Discord webhook URL must be between 1 and 300 characters." };
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { ok: false, error: "Enter a valid Discord webhook URL." };
-  }
-  if (parsed.protocol !== "https:") {
-    return { ok: false, error: "Discord webhook URL must use HTTPS." };
-  }
-  if (parsed.username || parsed.password || parsed.port) {
-    return { ok: false, error: "Discord webhook URL must not include credentials or a custom port." };
-  }
-  if (!ALLOWED_DISCORD_HOSTS.has(parsed.hostname.toLowerCase())) {
-    return { ok: false, error: "Only official discord.com webhook URLs are allowed." };
-  }
-  const match = DISCORD_WEBHOOK_PATH_RE.exec(parsed.pathname);
-  if (!match) {
-    return { ok: false, error: "URL must match https://discord.com/api/webhooks/<id>/<token>." };
-  }
-  const [, webhookId, webhookToken] = match;
-  return {
-    ok: true,
-    canonicalUrl: `https://discord.com/api/webhooks/${webhookId}/${webhookToken}`,
-  };
-}
-
-/** Mask a stored Discord webhook URL so raw tokens are never sent back to browser clients. */
-export function maskDiscordWebhookUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  const validated = validateDiscordWebhookUrl(url);
-  if (!validated.ok) return "https://discord.com/api/webhooks/••••";
-  const match = DISCORD_WEBHOOK_PATH_RE.exec(new URL(validated.canonicalUrl).pathname);
-  if (!match) return "https://discord.com/api/webhooks/••••";
-  const [, webhookId, token] = match;
-  const tail = token.slice(-4);
-  return `https://discord.com/api/webhooks/${webhookId}/••••${tail}`;
-}
-
-/** Constant-time verification of `Authorization: Bearer <CRON_SECRET>` for scheduled digest triggers. */
-export function verifyCronBearerToken(
-  authHeader: string | null | undefined,
-  expectedSecret: string | null | undefined,
-): boolean {
-  const secret = expectedSecret?.trim() ?? "";
-  if (secret.length < MIN_CRON_SECRET_LEN) return false;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
-  const token = authHeader.slice("Bearer ".length).trim();
-  if (!token) return false;
-  return safeCompare(token, secret);
-}
+export { maskDiscordWebhookUrl, validateDiscordWebhookUrl, verifyCronBearerToken };
 
 export type DigestWidgetSummary = {
   title: string;

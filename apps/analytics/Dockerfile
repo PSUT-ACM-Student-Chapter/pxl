@@ -6,6 +6,7 @@ COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
 COPY packages/pxl-policy/package.json /repo/packages/pxl-policy/package.json
 COPY packages/pxl-analytics/package.json /repo/packages/pxl-analytics/package.json
 COPY packages/pxl-experiments/package.json /repo/packages/pxl-experiments/package.json
+COPY packages/pxl-server/package.json /repo/packages/pxl-server/package.json
 COPY apps/analytics/package.json apps/analytics/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -16,6 +17,7 @@ COPY packages/pxl-ui /repo/packages/pxl-ui
 COPY packages/pxl-policy /repo/packages/pxl-policy
 COPY packages/pxl-analytics /repo/packages/pxl-analytics
 COPY packages/pxl-experiments /repo/packages/pxl-experiments
+COPY packages/pxl-server /repo/packages/pxl-server
 COPY apps/analytics ./
 ARG NEXT_PUBLIC_APP_URL=https://analytics.psutacm.com
 ARG NEXT_PUBLIC_ARENA_URL=https://arena.psutacm.com

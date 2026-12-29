@@ -20,8 +20,8 @@ test("validateDiscordWebhookUrl enforces canonical Discord HTTPS URLs and blocks
     assert.equal(ok.tail, "89_-");
   }
 
-  // Legacy discordapp.com host canonicalizes to discord.com
-  const legacy = validateDiscordWebhookUrl(`https://discordapp.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}/`);
+  // Legacy discordapp.com host and trailing query/hash canonicalize to clean discord.com URL
+  const legacy = validateDiscordWebhookUrl(`https://discordapp.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}/?wait=true#frag`);
   assert.equal(legacy.ok, true);
   if (legacy.ok) assert.equal(legacy.canonicalUrl, VALID_WEBHOOK);
 
@@ -30,8 +30,6 @@ test("validateDiscordWebhookUrl enforces canonical Discord HTTPS URLs and blocks
     `http://discord.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}`,
     `https://user:pass@discord.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}`,
     `https://discord.com:8443/api/webhooks/${VALID_ID}/${VALID_TOKEN}`,
-    `https://discord.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}?wait=true`,
-    `https://discord.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}#frag`,
     `https://evil.discord.com/api/webhooks/${VALID_ID}/${VALID_TOKEN}`,
     `https://169.254.169.254/api/webhooks/${VALID_ID}/${VALID_TOKEN}`,
     "https://discord.com/api/webhooks/123/short",

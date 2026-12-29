@@ -99,3 +99,21 @@ test("csv handles bigint, invalid Date, dotfile filenames, RFC 5987 chars, and c
   assert.equal(cd.includes("a%27b%28c%29"), true);
 });
 
+test("escapeTsvCell flattens CR/LF/tabs without false positives and tsvResponse sets RFC 5987 headers", async () => {
+  const { escapeTsvCell, tsvResponse } = await import("./csv.mjs");
+  assert.equal(escapeTsvCell("=SUM(A1)"), "'=SUM(A1)");
+  assert.equal(escapeTsvCell("foo\r=cmd()"), "foo =cmd()");
+  assert.equal(escapeTsvCell("'foo\r=cmd()"), "'foo =cmd()");
+  assert.equal(escapeTsvCell(",=1+1"), ",=1+1");
+  assert.equal(escapeTsvCell("a\tb\nc"), "a b c");
+
+  const res = tsvResponse("form's(1).tsv", "a\tb\n1\t2");
+  assert.equal(res.headers.get("content-type"), "text/tab-separated-values; charset=utf-8");
+  assert.equal(res.headers.get("cache-control"), "private, no-store");
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  const cd = res.headers.get("content-disposition") ?? "";
+  assert.ok(cd.includes(".tsv"));
+  assert.ok(cd.includes("form%27s%281%29.tsv"));
+});
+
+

@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { postDiscordWebhook } from "@pxl/server/discord-webhook";
 import { dashboardWidgets, dashboards, db, isDatabaseConfigured } from "@/db";
 import type { AnalyticsSessionUser } from "./auth";
 import { canEditDashboard } from "./dashboards";
@@ -27,29 +28,8 @@ async function postToDiscordWebhook(
   webhookUrl: string,
   payload: ReturnType<typeof buildDashboardDigestEmbed>,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const validated = validateDiscordWebhookUrl(webhookUrl);
-  if (!validated.ok) return { ok: false, error: validated.error };
-
-  try {
-    const res = await fetch(validated.canonicalUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      redirect: "error",
-      signal: AbortSignal.timeout(DISCORD_POST_TIMEOUT_MS),
-    });
-    await res.body?.cancel().catch(() => {});
-    if (!res.ok) {
-      return { ok: false, error: `Discord webhook returned HTTP ${res.status}.` };
-    }
-    return { ok: true };
-  } catch (err) {
-    const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return {
-      ok: false,
-      error: isTimeout ? "Discord webhook request timed out." : "Could not reach Discord webhook endpoint.",
-    };
-  }
+  const res = await postDiscordWebhook(webhookUrl, payload, { timeoutMs: DISCORD_POST_TIMEOUT_MS });
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
 }
 
 async function deliverDashboardDigest(opts: {

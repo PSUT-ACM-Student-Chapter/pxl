@@ -6,6 +6,7 @@ COPY packages/pxl-ui/package.json /repo/packages/pxl-ui/package.json
 COPY packages/pxl-policy/package.json /repo/packages/pxl-policy/package.json
 COPY packages/pxl-ide-protocol/package.json /repo/packages/pxl-ide-protocol/package.json
 COPY packages/pxl-analytics/package.json /repo/packages/pxl-analytics/package.json
+COPY packages/pxl-server/package.json /repo/packages/pxl-server/package.json
 COPY apps/ide/package.json apps/ide/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
@@ -16,6 +17,7 @@ COPY packages/pxl-ui /repo/packages/pxl-ui
 COPY packages/pxl-policy /repo/packages/pxl-policy
 COPY packages/pxl-ide-protocol /repo/packages/pxl-ide-protocol
 COPY packages/pxl-analytics /repo/packages/pxl-analytics
+COPY packages/pxl-server /repo/packages/pxl-server
 COPY apps/ide ./
 ARG NEXT_PUBLIC_RUN_URL=https://arena.psutacm.com/api/ide/public-run
 ARG NEXT_PUBLIC_FALLBACK_RUN_URL=
@@ -50,6 +52,7 @@ COPY --from=deps --chown=nextjs:nodejs /repo/apps/ide/node_modules/yjs ./node_mo
 COPY --from=deps --chown=nextjs:nodejs /repo/apps/ide/node_modules/y-protocols ./node_modules/y-protocols
 COPY --from=deps --chown=nextjs:nodejs /repo/apps/ide/node_modules/lib0 ./node_modules/lib0
 COPY --from=deps --chown=nextjs:nodejs /repo/apps/ide/node_modules/postgres ./node_modules/postgres
+COPY --from=builder --chown=nextjs:nodejs /repo/packages/pxl-server ./node_modules/@pxl/server
 
 USER nextjs
 EXPOSE 3000

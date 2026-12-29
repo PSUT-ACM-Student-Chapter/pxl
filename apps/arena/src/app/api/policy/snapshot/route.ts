@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { safeCompare } from "@pxl/policy/tokens";
+import { parseBearerToken } from "@pxl/server/http";
 import { ideCorsHeaders, ideOptionsResponse, isAllowedIdeOrigin } from "@/lib/ide-cors";
 import {
   analyticsPolicyPullAuthToken,
@@ -19,12 +20,6 @@ import {
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const IDE_CACHE = "private, no-cache";
-
-function parseBearerToken(header: string | null): string | null {
-  if (!header) return null;
-  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
-  return match ? match[1] : null;
-}
 
 function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
   if (!ifNoneMatch) return false;

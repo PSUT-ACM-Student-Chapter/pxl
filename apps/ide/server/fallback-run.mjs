@@ -1,6 +1,12 @@
 // Pure server-side helpers for PXL IDE's optional `/api/run-fallback` proxy and rate limiting.
 // Extracted from server.mjs so they can be unit-tested cleanly without starting Next.js.
 
+import {
+  createWindowLimiter,
+  isSafeInternalHostname,
+  readBoundedText,
+} from "@pxl/server/http";
+
 export const MAX_FALLBACK_CODE_CHARS = 65_536;
 export const MAX_FALLBACK_INPUT_CHARS = 65_536;
 export const MAX_FALLBACK_TESTS = 20;
@@ -9,60 +15,23 @@ export const MAX_LIMITER_BUCKETS = 5_000;
 
 const ALLOWED_LANGUAGES = new Set(["cpp", "java", "python"]);
 
-export function isInternalHttpHost(hostname) {
-  const h = String(hostname || "").toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") return true;
-  if (/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(h)) return true;
-  return false;
-}
+export { createWindowLimiter };
+
+/** SSRF-safe internal HTTP host check delegated to `@pxl/server/http`. */
+export const isInternalHttpHost = isSafeInternalHostname;
 
 export function resolveFallbackRunUrl(env = process.env) {
   const raw = String(env?.IDE_FALLBACK_RUN_URL || "").trim();
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
+    if (parsed.username || parsed.password) return null;
     if (parsed.protocol === "https:") return parsed.toString();
-    if (parsed.protocol === "http:" && isInternalHttpHost(parsed.hostname)) return parsed.toString();
+    if (parsed.protocol === "http:" && isSafeInternalHostname(parsed.hostname)) return parsed.toString();
   } catch {
     // ignore malformed URL
   }
   return null;
-}
-
-/**
- * Bounded-memory sliding-window rate limiter.
- * Prunes expired buckets when reaching `maxBuckets` and enforces a hard cap
- * by evicting the oldest entries so spoofed IP headers can never OOM or cause O(N) DoS.
- */
-export function createWindowLimiter(windowMs, maxPerWindow, maxBuckets = MAX_LIMITER_BUCKETS) {
-  const buckets = new Map();
-  return (rawKey, now = Date.now()) => {
-    const key = String(rawKey || "unknown").slice(0, 64);
-    const rec = buckets.get(key);
-    if (rec && now <= rec.resetAt) {
-      if (rec.count >= maxPerWindow) return false;
-      rec.count++;
-      return true;
-    }
-    if (rec) buckets.delete(key);
-
-    if (buckets.size >= maxBuckets) {
-      // First pass: remove expired buckets.
-      for (const [k, v] of buckets) {
-        if (now > v.resetAt) buckets.delete(k);
-        if (buckets.size < maxBuckets) break;
-      }
-      // Hard cap: evict oldest entries (Map preserves insertion order).
-      while (buckets.size >= maxBuckets) {
-        const oldestKey = buckets.keys().next().value;
-        if (oldestKey === undefined) break;
-        buckets.delete(oldestKey);
-      }
-    }
-
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  };
 }
 
 /** Validate and normalize a PublicRunRequest payload before proxying to a fallback runner. */
@@ -107,32 +76,10 @@ export function clampUpstreamStatus(status) {
   return status;
 }
 
-/** Read a fetch Response body up to `maxBytes` UTF-8 bytes, cancelling the stream if exceeded. */
+/** Read a fetch Response body up to `maxBytes` UTF-8 bytes via `@pxl/server/http`, returning `null` if exceeded. */
 export async function readBoundedResponseText(res, maxBytes = MAX_FALLBACK_UPSTREAM_BYTES) {
-  if (!res.body) {
-    const text = await res.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) return null;
-    return text;
-  }
-  const reader = res.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
+  const result = await readBoundedText(res, maxBytes);
+  return result.ok ? result.text : null;
 }
 
 /**
@@ -163,16 +110,22 @@ export async function proxyFallbackRun({
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
-    const text = await readBoundedResponseText(upstream, maxBytes);
-    if (text === null) {
+    const read = await readBoundedText(upstream, maxBytes);
+    if (!read.ok) {
       if (!res.writableEnded) {
-        sendJson(res, 502, { ok: false, error: "Backup runner returned an oversized response." });
+        sendJson(res, 502, {
+          ok: false,
+          error:
+            read.status === 413
+              ? "Backup runner returned an oversized response."
+              : "Backup runner is unreachable.",
+        });
       }
       return;
     }
     let data;
     try {
-      data = JSON.parse(text);
+      data = JSON.parse(read.text);
     } catch {
       data = { ok: false, error: `Backup runner answered ${upstream.status}.` };
     }

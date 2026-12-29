@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
+import { hmacSha256Base64Url, safeEqual } from "@pxl/server/session";
 
 function secret() {
   const s = process.env.APP_SECRET;
@@ -13,15 +14,11 @@ function secret() {
  * never be passed off as another.
  */
 export function hmac(value: string) {
-  return createHmac("sha256", secret()).update(value).digest("base64url");
+  return hmacSha256Base64Url(secret(), value, { minSecretLength: 32 });
 }
 
 /** Constant-time string comparison, so response timing doesn't leak how much of a signature matched. */
-export function safeEqual(a: string, b: string) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
+export { safeEqual };
 
 /** Letters used for lecture and live codes. No 0/O/1/I so codes are easy to read off a projector. */
 export const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

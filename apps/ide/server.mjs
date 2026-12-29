@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import next from "next";
 import { WebSocketServer } from "ws";
+import { createErrorAlertReporter } from "@pxl/server/discord-webhook";
+import { resolveClientIp } from "@pxl/server/http";
 import {
   createWindowLimiter,
   proxyFallbackRun,
@@ -29,6 +31,7 @@ const FALLBACK_RUN_TIMEOUT_MS = 25_000;
 
 const checkCreateRateLimit = createWindowLimiter(CREATE_WINDOW_MS, CREATE_MAX_PER_WINDOW);
 const checkFallbackRunRateLimit = createWindowLimiter(FALLBACK_RUN_WINDOW_MS, FALLBACK_RUN_MAX_PER_WINDOW);
+const reportServerError = createErrorAlertReporter({ service: "ide" });
 
 function parsePathname(rawUrl) {
   try {
@@ -87,16 +90,7 @@ function sendJson(res, status, data) {
 
 /** Prefer reverse-proxy headers (Traefik/Cloudflare append rightmost in x-forwarded-for). */
 function clientIp(req) {
-  const cf = req.headers["cf-connecting-ip"];
-  if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
-  const real = req.headers["x-real-ip"];
-  if (typeof real === "string" && real.trim()) return real.trim().slice(0, 64);
-  const xff = req.headers["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) {
-    const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length) return parts[parts.length - 1].slice(0, 64);
-  }
-  return (req.socket?.remoteAddress || "unknown").slice(0, 64);
+  return resolveClientIp(req.headers, (req.socket?.remoteAddress || "unknown").slice(0, 64));
 }
 
 async function main() {
@@ -216,7 +210,15 @@ async function main() {
         const created = await hub.createRoom(body);
         sendJson(res, 201, created);
       } catch (err) {
-        sendJson(res, err?.status || 500, { error: err?.message || "Could not create workspace." });
+        const status = err?.status || 500;
+        if (status >= 500) {
+          void reportServerError(
+            err instanceof Error ? err : { message: String(err) },
+            { path: pathname, method: req.method || "POST" },
+            { routerKind: "Custom Server", routePath: "/api/rooms", routeType: "route" },
+          );
+        }
+        sendJson(res, status, { error: err?.message || "Could not create workspace." });
       }
       return;
     }
@@ -249,7 +251,12 @@ async function main() {
             ? { ...info, policyReadOnly: true, policyMessage: collabGate.message }
             : info,
         );
-      } catch {
+      } catch (err) {
+        void reportServerError(
+          err instanceof Error ? err : { message: String(err) },
+          { path: "/api/rooms/[id]", method: req.method || "GET" },
+          { routerKind: "Custom Server", routePath: "/api/rooms/[id]", routeType: "route" },
+        );
         sendJson(res, 500, { error: "Could not load workspace info." });
       }
       return;

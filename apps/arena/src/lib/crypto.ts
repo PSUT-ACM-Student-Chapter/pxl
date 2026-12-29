@@ -1,4 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { hmacSha256Base64Url, safeEqual } from "@pxl/server/session";
 
 function secret() {
   const s = process.env.APP_SECRET;
@@ -8,15 +9,11 @@ function secret() {
 
 /** HMAC-SHA256 of `value` keyed with APP_SECRET (signs session and OAuth cookies). */
 export function hmac(value: string) {
-  return createHmac("sha256", secret()).update(value).digest("base64url");
+  return hmacSha256Base64Url(secret(), value, { minSecretLength: 32 });
 }
 
 /** Constant-time string comparison, so signature checks don't leak timing. */
-export function safeEqual(a: string, b: string) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
+export { safeEqual };
 
 // AES-256-GCM for small secrets at rest (members' Codeforces API keys).
 // The key is derived from APP_SECRET, so a database dump alone can't read them.

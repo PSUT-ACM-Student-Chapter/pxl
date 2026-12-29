@@ -32,7 +32,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: REPO_ROOT,
-  transpilePackages: ["@pxl/ui", "@pxl/policy", "@pxl/analytics", "@pxl/experiments"],
+  transpilePackages: ["@pxl/ui", "@pxl/policy", "@pxl/analytics", "@pxl/experiments", "@pxl/server"],
   turbopack: { root: REPO_ROOT },
   poweredByHeader: false,
   typescript: {

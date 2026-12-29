@@ -1,4 +1,4 @@
-import { safeEqual } from "@/lib/crypto";
+import { verifyCronBearerToken } from "@pxl/server/http";
 import { checkRoundReminders } from "@/lib/discord";
 import { syncClosedFormsArenaTeams } from "@/lib/form-auto-teams-server";
 import { isIcpcContestPriorityActive } from "@/lib/icpc";
@@ -15,9 +15,9 @@ export const dynamic = "force-dynamic";
 // Arena Teams for closed forms, and To-do list exam reminders (09:00 the day before).
 // Hit by a Coolify scheduled task with `Authorization: Bearer $CRON_SECRET`.
 export async function GET(request: Request) {
-  const secret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization") ?? "";
-  if (!secret || !safeEqual(auth, `Bearer ${secret}`)) return new Response("Unauthorized", { status: 401 });
+  if (!verifyCronBearerToken(request.headers.get("authorization"), process.env.CRON_SECRET, 16)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
 
   // Dedicated Judge Portal (isolated or colocated) & LAN profiles tick ICPC contest lifecycle only.
   const profile = getArenaRuntimeProfile();
