@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/Avatar";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Pxl } from "@/components/Pxl";
@@ -37,10 +37,12 @@ function clock(sec: number) {
 export function LiveDuel({
   initial,
   me,
+  isHost = false,
   actions,
 }: {
   initial: DuelView;
   me: SideKey | null;
+  isHost?: boolean;
   actions: { accept: Action; decline: Action; cancel: Action; resign: Action };
 }) {
   const [view, setView] = useState(initial);
@@ -143,19 +145,46 @@ export function LiveDuel({
         privateGroup: view.problem.privateGroup,
       })
     : null;
-  const metaRatingLabel = problemBadge ? problemBadge.label : String(view.targetRating);
+  const hostDisplay = view.host?.handle ? `@${view.host.handle}` : (view.host?.name ?? "the host");
+  const metaRatingLabel = problemBadge
+    ? problemBadge.label
+    : view.targetRating != null
+      ? String(view.targetRating)
+      : "Mystery";
+  const myBlindReady = Boolean(view.blind && me && view.ready[me]);
+  const otherHandle = me === "a" ? (b.handle ?? "P2") : (a.handle ?? "P1");
+  const isHostPreviewBeforeStart = Boolean(
+    view.blind && isHost && view.problem && (view.status === "pending" || (view.status === "active" && !started)),
+  );
+  const isHostArchivedUnrevealed = Boolean(
+    view.blind &&
+      isHost &&
+      view.problem &&
+      (view.status === "declined" || view.status === "cancelled" || view.status === "expired"),
+  );
 
   const renderProblemWindow = (isPending: boolean) => {
     if (!view.problem || !problemBadge) return null;
-    const hint = isPending
-      ? me === "b"
-        ? "Review the chosen problem before accepting. The 20s countdown starts as soon as you accept — do not submit until the duel starts."
-        : me === "a"
-          ? "Your opponent can review this problem before accepting. Do not submit until the duel starts."
-          : "Custom-problem challenge waiting for the opponent to accept."
-      : "Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few seconds.";
+    const title = isHostPreviewBeforeStart
+      ? "HOST PREVIEW (HIDDEN FROM PLAYERS)"
+      : isHostArchivedUnrevealed
+        ? "HOST ARCHIVE (NEVER REVEALED)"
+        : isPending
+          ? "CHOSEN PROBLEM (UNRATED)"
+          : "PROBLEM.TXT";
+    const hint = isHostPreviewBeforeStart
+      ? "Only you can see this problem until both players accept and the 20s countdown ends."
+      : isHostArchivedUnrevealed
+        ? "This blind duel closed before starting, so the problem was never revealed to players."
+        : isPending
+          ? me === "b"
+            ? "Review the chosen problem before accepting. The 20s countdown starts as soon as you accept — do not submit until the duel starts."
+            : me === "a"
+              ? "Your opponent can review this problem before accepting. Do not submit until the duel starts."
+              : "Custom-problem challenge waiting for the opponent to accept."
+          : "Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few seconds.";
     return (
-      <Window title={isPending ? "CHOSEN PROBLEM (UNRATED)" : "PROBLEM.TXT"}>
+      <Window title={title}>
         <div className="flex flex-wrap items-center gap-3">
           {view.problem.url ? (
             <a
@@ -209,7 +238,10 @@ export function LiveDuel({
       <div className="space-y-6">
         <div data-focus-hide="true" className="crt flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-2xl">
           <span>
-            {view.status === "pending" && "> waiting for the opponent to accept…"}
+            {view.status === "pending" &&
+              (view.blind
+                ? `> blind duel by ${hostDisplay} · waiting for both players…`
+                : "> waiting for the opponent to accept…")}
             {view.status === "active" && !started && view.startsAt && `> FIGHT IN ${Math.ceil((view.startsAt - now) / 1000)}…`}
             {view.status === "active" && started && remaining > 0 && `> ${clock(remaining)} left`}
             {view.status === "active" && started && remaining <= 0 && "> time! waiting for the judge…"}
@@ -234,35 +266,98 @@ export function LiveDuel({
           <PlayerCard side={b} label="P2" won={view.status === "finished" && view.winner === "b"} you={me === "b"} />
         </div>
 
+        {view.status === "pending" && view.blind && (
+          <Window title="BLIND DUEL">
+            <div className="space-y-3">
+              <p className="text-sm text-title">
+                🎭 <strong>{view.hasCustomProblem ? `Mystery problem set by ${hostDisplay}` : `Blind ${view.targetRating ?? ""} duel set by ${hostDisplay}`}</strong>
+                <span className="block text-xs text-ink/75">
+                  The problem stays hidden until both players accept and the 20s countdown finishes.
+                </span>
+              </p>
+              <div className="flex flex-wrap items-center gap-2" aria-live="polite" aria-atomic="true">
+                <Badge tone={view.ready.a ? "success" : "neutral"}>
+                  P1 (@{a.handle ?? "P1"}): {view.ready.a ? "Ready ✓" : "Waiting…"}
+                </Badge>
+                <Badge tone={view.ready.b ? "success" : "neutral"}>
+                  P2 (@{b.handle ?? "P2"}): {view.ready.b ? "Ready ✓" : "Waiting…"}
+                </Badge>
+              </div>
+            </div>
+          </Window>
+        )}
+
         {view.status === "pending" && renderProblemWindow(true)}
 
         {view.status === "pending" && (
-          <div className="flex flex-wrap justify-center gap-3">
-            {me === "b" && (
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            {view.blind ? (
               <>
-                <form action={actions.accept}>
-                  {hidden("id", view.id)}
-                  <SubmitButton pendingText={view.problem ? "STARTING DUEL…" : "PICKING A PROBLEM…"}>⚔ ACCEPT</SubmitButton>
-                </form>
-                <form action={actions.decline}>
-                  {hidden("id", view.id)}
-                  <button className="btn btn-ghost">DECLINE</button>
-                </form>
+                {me && !myBlindReady && (
+                  <form action={actions.accept}>
+                    {hidden("id", view.id)}
+                    <SubmitButton pendingText="MARKING READY…">⚔ ACCEPT &amp; READY</SubmitButton>
+                  </form>
+                )}
+                {me && myBlindReady && (
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex min-h-10 items-center rounded-[2px] border-2 border-line bg-phosphor/20 px-3 py-1.5 font-mono text-xs font-bold text-title"
+                  >
+                    ✓ YOU&apos;RE READY · waiting for @{otherHandle}
+                  </span>
+                )}
+                {me && (
+                  <form action={actions.decline}>
+                    {hidden("id", view.id)}
+                    <button className="btn btn-ghost">DECLINE</button>
+                  </form>
+                )}
+                {isHost && <InviteButton opponent={`${a.handle ?? "P1"} & ${b.handle ?? "P2"}`} blindHost />}
+                {isHost && (
+                  <form action={actions.cancel}>
+                    {hidden("id", view.id)}
+                    <ConfirmButton
+                      title="CANCEL BLIND DUEL"
+                      message={`Cancel this hosted blind duel between ${a.handle ?? "P1"} and ${b.handle ?? "P2"}?`}
+                      confirmLabel="CANCEL DUEL"
+                      className="btn btn-ghost"
+                    >
+                      CANCEL BLIND DUEL
+                    </ConfirmButton>
+                  </form>
+                )}
               </>
-            )}
-            {me === "a" && <InviteButton opponent={b.handle ?? "your opponent"} />}
-            {me === "a" && (
-              <form action={actions.cancel}>
-                {hidden("id", view.id)}
-                <ConfirmButton
-                  title="CANCEL CHALLENGE"
-                  message={`Cancel your outgoing duel challenge to ${b.handle ?? "your opponent"}?`}
-                  confirmLabel="CANCEL CHALLENGE"
-                  className="btn btn-ghost"
-                >
-                  CANCEL CHALLENGE
-                </ConfirmButton>
-              </form>
+            ) : (
+              <>
+                {me === "b" && (
+                  <>
+                    <form action={actions.accept}>
+                      {hidden("id", view.id)}
+                      <SubmitButton pendingText={view.problem ? "STARTING DUEL…" : "PICKING A PROBLEM…"}>⚔ ACCEPT</SubmitButton>
+                    </form>
+                    <form action={actions.decline}>
+                      {hidden("id", view.id)}
+                      <button className="btn btn-ghost">DECLINE</button>
+                    </form>
+                  </>
+                )}
+                {me === "a" && <InviteButton opponent={b.handle ?? "your opponent"} />}
+                {me === "a" && (
+                  <form action={actions.cancel}>
+                    {hidden("id", view.id)}
+                    <ConfirmButton
+                      title="CANCEL CHALLENGE"
+                      message={`Cancel your outgoing duel challenge to ${b.handle ?? "your opponent"}?`}
+                      confirmLabel="CANCEL CHALLENGE"
+                      className="btn btn-ghost"
+                    >
+                      CANCEL CHALLENGE
+                    </ConfirmButton>
+                  </form>
+                )}
+              </>
             )}
           </div>
         )}
@@ -310,7 +405,7 @@ export function LiveDuel({
             </form>
           )}
           <div data-focus-hide="true" className="flex flex-wrap justify-center gap-3">
-            {view.status !== "active" && view.status !== "pending" && (
+            {me != null && view.status !== "active" && view.status !== "pending" && (
               <Link href={`/duels?vs=${encodeURIComponent((me === "a" ? b : a).handle ?? "")}`} className="btn">↻ REMATCH</Link>
             )}
             <Link href="/duels" className="btn btn-ghost">◀ LOBBY</Link>
@@ -359,12 +454,30 @@ function PlayerCard({ side, label, won, you }: { side: DuelView["sides"]["a"]; l
   );
 }
 
-/** Lets the challenger send the duel link (WhatsApp etc.), since the site has no notifications. */
-function InviteButton({ opponent }: { opponent: string }) {
-  const [copied, setCopied] = useState(false);
+/** Lets the challenger or blind-duel host share the duel link (WhatsApp, Discord, etc.). */
+function InviteButton({ opponent, blindHost = false }: { opponent: string; blindHost?: boolean }) {
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const scheduleReset = () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setStatus("idle");
+    }, 2500);
+  };
+
   const share = async () => {
     const url = location.href.split("?")[0];
-    const text = `⚔ ${opponent}, I challenged you to a duel on PXL Arena! Accept here (expires in 15 min):`;
+    const text = blindHost
+      ? `🎭 ${opponent}, I set up a blind duel for you on PXL Arena! Accept here (expires in 15 min):`
+      : `⚔ ${opponent}, I challenged you to a duel on PXL Arena! Accept here (expires in 15 min):`;
     if (navigator.share) {
       try {
         await navigator.share({ title: "PXL Arena duel", text, url });
@@ -373,13 +486,23 @@ function InviteButton({ opponent }: { opponent: string }) {
         // cancelled or unsupported: fall back to copying
       }
     }
-    await navigator.clipboard.writeText(`${text} ${url}`);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
+    try {
+      await navigator.clipboard.writeText(`${text} ${url}`);
+      setStatus("copied");
+      scheduleReset();
+    } catch {
+      setStatus("failed");
+      scheduleReset();
+    }
   };
   return (
-    <button type="button" onClick={share} className="btn">
-      {copied ? "✓ LINK COPIED" : "✉ SEND INVITE LINK"}
-    </button>
+    <span className="inline-flex items-center gap-2">
+      <button type="button" onClick={share} className="btn">
+        {status === "copied" ? "✓ LINK COPIED" : status === "failed" ? "COPY FAILED" : "✉ SEND INVITE LINK"}
+      </button>
+      <span className="sr-only" aria-live="polite">
+        {status === "copied" ? "Invite link copied to clipboard." : status === "failed" ? "Could not copy invite link." : ""}
+      </span>
+    </span>
   );
 }

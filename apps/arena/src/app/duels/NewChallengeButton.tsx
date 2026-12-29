@@ -11,6 +11,8 @@ export function NewChallengeButton({
   defaultRating,
   durations,
   fixedProblem,
+  canHostRated = false,
+  hasCfHandle = true,
   defaultOpen = false,
 }: {
   members: { handle: string; name: string }[];
@@ -18,6 +20,8 @@ export function NewChallengeButton({
   defaultRating: number;
   durations: readonly number[];
   fixedProblem?: FixedDuelProblem | null;
+  canHostRated?: boolean;
+  hasCfHandle?: boolean;
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -49,13 +53,13 @@ export function NewChallengeButton({
           setOpen(true);
         }}
       >
-        ⚔ New challenge
+        {hasCfHandle ? "⚔ New challenge" : "🎭 Host blind duel"}
       </Button>
       <Dialog
         open={open}
         onClose={handleClose}
-        title="New Duel Challenge"
-        icon="⚔"
+        title={hasCfHandle ? "New Duel Challenge" : "Host Blind Duel"}
+        icon={hasCfHandle ? "⚔" : "🎭"}
         description="Same problem, same clock. Challenges expire after 15 minutes and pause during official Codeforces rounds."
         size="md"
       >
@@ -66,6 +70,8 @@ export function NewChallengeButton({
           defaultRating={defaultRating}
           durations={durations}
           fixedProblem={usePrefill ? fixedProblem : null}
+          canHostRated={canHostRated}
+          hasCfHandle={hasCfHandle}
         />
       </Dialog>
     </>

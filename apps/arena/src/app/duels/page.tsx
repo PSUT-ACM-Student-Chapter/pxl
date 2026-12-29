@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import Link from "next/link";
 import { after } from "next/server";
 import { db, problems, users } from "@/db";
@@ -12,32 +12,23 @@ import { Badge, Button, ButtonLink, PageHeader } from "@/components/ui";
 import { ClientTabs } from "@/components/ui/ClientTabs";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
-import { duelProblemHref, formatDuelProblemBadge } from "@/lib/duel-problems";
+import {
+  canHostRatedBlindDuel,
+  duelProblemHref,
+  formatDuelProblemBadge,
+  isHostBlindDuel,
+} from "@/lib/duel-problems";
 import { DURATIONS, duelsFor, expireStale, pollAbandoned, recentDuels } from "@/lib/duels";
-import { checkFeature } from "@/lib/policy";
+import { checkFeature, currentPolicy } from "@/lib/policy";
 import { acceptDuel, cancelDuel, declineDuel } from "./actions";
 import { NewChallengeButton } from "./NewChallengeButton";
 
 export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const me = await requireUser();
-  const gate = await checkFeature("duels");
+  const [gate, policy] = await Promise.all([checkFeature("duels"), currentPolicy()]);
   if (!gate.visible) return <FeatureUnavailable title="1v1 Duels" decision={gate} />;
   const { vs, problem } = await searchParams;
-  if (!me.cfHandle) {
-    return (
-      <div className="flex flex-col items-center gap-6 py-4 text-center">
-        <Pxl mood="think" size={112} />
-        <Window title="Link Codeforces Handle" className="max-w-md">
-          <p className="text-sm text-ink/85">Link your Codeforces handle before you can duel other members.</p>
-          <div className="mt-4 flex justify-center">
-            <ButtonLink href="/me?tab=accounts" variant="primary">
-              Link handle
-            </ButtonLink>
-          </div>
-        </Window>
-      </div>
-    );
-  }
+  const hasCfHandle = Boolean(me.cfHandle);
 
   await expireStale();
   after(() => pollAbandoned().catch((e) => console.error("[duels] background poll failed", e)));
@@ -60,18 +51,52 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
   const fixedProblem = fixedProblemRows[0] ?? null;
   const byId = new Map(members.map((m) => [m.id, m]));
   byId.set(me.id, { id: me.id, handle: me.cfHandle, name: me.name, rating: me.cfRating });
-  const other = (d: (typeof mine)[number]) => byId.get(d.challengerId === me.id ? d.opponentId : d.challengerId);
 
-  const active = mine.find((d) => d.status === "active");
-  const incoming = mine.filter((d) => d.status === "pending" && d.opponentId === me.id);
-  const outgoing = mine.filter((d) => d.status === "pending" && d.challengerId === me.id);
-  const history = mine.filter((d) => d.status === "finished").slice(0, 10);
+  // Fetch any participant or host accounts not already in `members` (e.g. a coach without a linked CF handle).
+  const missingUserIds = [
+    ...new Set(
+      mine
+        .flatMap((d) => [d.challengerId, d.opponentId, d.createdById])
+        .filter((id): id is string => id != null && !byId.has(id)),
+    ),
+  ];
+  if (missingUserIds.length > 0) {
+    const extraUsers = await db
+      .select({ id: users.id, handle: users.cfHandle, name: users.name, rating: users.cfRating })
+      .from(users)
+      .where(inArray(users.id, missingUserIds));
+    for (const u of extraUsers) byId.set(u.id, u);
+  }
+
+  const other = (d: (typeof mine)[number]) => byId.get(d.challengerId === me.id ? d.opponentId : d.challengerId);
+  const hostDisplay = (d: (typeof mine)[number]) => {
+    if (!d.createdById) return null;
+    const h = byId.get(d.createdById);
+    if (h?.handle) return `@${h.handle}`;
+    return h?.name ?? "the host";
+  };
+
+  const isPlayerIn = (d: (typeof mine)[number]) => d.challengerId === me.id || d.opponentId === me.id;
+  const active = mine.find((d) => d.status === "active" && isPlayerIn(d));
+  const activeHosted = mine.filter((d) => d.status === "active" && d.createdById === me.id);
+  const incoming = mine.filter(
+    (d) =>
+      d.status === "pending" &&
+      (isHostBlindDuel(d) ? isPlayerIn(d) : d.opponentId === me.id),
+  );
+  const outgoing = mine.filter(
+    (d) =>
+      d.status === "pending" &&
+      (isHostBlindDuel(d) ? d.createdById === me.id : d.challengerId === me.id),
+  );
+  const history = mine.filter((d) => d.status === "finished" && isPlayerIn(d)).slice(0, 10);
   const defaultRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
   const defaultOpponent = typeof vs === "string" ? vs : undefined;
   const fixedProblemInfo = fixedProblem
     ? { key: fixedProblem.key, name: fixedProblem.name, rating: fixedProblem.rating ?? null }
     : null;
   const memberOptions = members.filter((m) => m.handle).map((m) => ({ handle: m.handle!, name: m.name }));
+  const canHostRated = canHostRatedBlindDuel((cap) => policy.can(cap));
 
   return (
     <div className="space-y-6">
@@ -89,38 +114,77 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
               defaultRating={defaultRating}
               durations={DURATIONS}
               fixedProblem={fixedProblemInfo}
+              canHostRated={canHostRated}
+              hasCfHandle={hasCfHandle}
               defaultOpen={Boolean(defaultOpponent || fixedProblemInfo)}
             />
           ) : undefined
         }
       />
 
+      {!hasCfHandle && (
+        <Flash kind="info">
+          Link your Codeforces handle to play 1v1 duels directly — you can still host blind duels for two members.{" "}
+          <ButtonLink href="/me?tab=accounts" variant="secondary" size="sm" className="ml-2 align-middle">
+            Link handle
+          </ButtonLink>
+        </Flash>
+      )}
+
       {active && (
         <Flash kind="info">
-          ⚔ You&apos;re in an active duel vs {other(active)?.handle}.{" "}
+          ⚔ You&apos;re in an active duel vs {other(active)?.handle ?? "opponent"}.{" "}
           <ButtonLink href={`/duels/${active.id}`} variant="primary" size="sm" className="ml-2 align-middle">
             Open duel ▶
           </ButtonLink>
         </Flash>
       )}
 
+      {activeHosted.map((h) => (
+        <Flash key={h.id} kind="info">
+          🎭 Your hosted blind duel ({byId.get(h.challengerId)?.handle ?? "P1"} vs{" "}
+          {byId.get(h.opponentId)?.handle ?? "P2"}) is live.{" "}
+          <ButtonLink href={`/duels/${h.id}`} variant="primary" size="sm" className="ml-2 align-middle">
+            Watch duel ▶
+          </ButtonLink>
+        </Flash>
+      ))}
+
       {incoming.length > 0 && (
         <Window title={`Incoming Challenges (${incoming.length})`}>
           <ul className="divide-y divide-line-soft">
             {incoming.map((d) => {
               const o = other(d);
-              const badge = d.problemKey
-                ? formatDuelProblemBadge({ key: d.problemKey, rating: d.problemRating, url: d.problemUrl })
-                : null;
+              const blind = isHostBlindDuel(d);
+              const myReady = d.challengerId === me.id ? Boolean(d.challengerAcceptedAt) : Boolean(d.opponentAcceptedAt);
+              const otherReady = d.challengerId === me.id ? Boolean(d.opponentAcceptedAt) : Boolean(d.challengerAcceptedAt);
+              // STRICT BLIND: never read or render problem metadata on a player's pending blind card.
+              const badge =
+                !blind && d.problemKey
+                  ? formatDuelProblemBadge({ key: d.problemKey, rating: d.problemRating, url: d.problemUrl })
+                  : null;
+              const hostName = hostDisplay(d);
               return (
                 <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0">
                   <div className="min-w-[200px] flex-1 space-y-1 text-sm">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span>
-                        {o?.handle && <Handle handle={o.handle} rating={o.rating} />} challenged you
+                        {blind ? (
+                          <>
+                            vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}
+                          </>
+                        ) : (
+                          <>
+                            {o?.handle && <Handle handle={o.handle} rating={o.rating} />} challenged you
+                          </>
+                        )}
                       </span>
                       <span className="inline-flex flex-wrap items-center gap-1.5">
-                        {badge ? (
+                        {blind ? (
+                          <Badge tone="accent">
+                            {d.problemKey ? "🎭 Mystery" : `🎭 Blind ${d.targetRating}`}
+                          </Badge>
+                        ) : badge ? (
                           <Badge tone={badge.isGym || badge.isGroup ? "accent" : "info"}>{badge.label}</Badge>
                         ) : (
                           <Badge tone="info">{d.targetRating}</Badge>
@@ -129,29 +193,48 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                         <Badge tone={d.rated ? "accent" : "neutral"}>{d.rated ? "Rated" : "Unrated"}</Badge>
                       </span>
                     </div>
-                    {d.problemKey && badge && (
-                      <p className="truncate text-xs text-ink/80">
-                        Picked problem:{" "}
-                        <a
-                          href={duelProblemHref(d.problemKey, d.problemUrl)}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          className="font-semibold text-title underline hover:text-acm-dark"
-                        >
-                          <span className="font-mono">{badge.code}</span>
-                          {d.problemName ? ` · ${d.problemName}` : ""} ↗
-                        </a>
+                    {blind ? (
+                      <p className="text-xs text-ink/80">
+                        {d.problemKey ? "Mystery problem set by " : `Blind ${d.targetRating} duel set by `}
+                        <strong className="font-mono">{hostName}</strong> ·{" "}
+                        {myReady
+                          ? `You're ready ✓ — waiting for @${o?.handle ?? "opponent"}`
+                          : otherReady
+                            ? `@${o?.handle ?? "opponent"} is ready ✓ — accept to start`
+                            : "Both players must accept to start"}
                       </p>
+                    ) : (
+                      d.problemKey &&
+                      badge && (
+                        <p className="truncate text-xs text-ink/80">
+                          Picked problem:{" "}
+                          <a
+                            href={duelProblemHref(d.problemKey, d.problemUrl)}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            className="font-semibold text-title underline hover:text-acm-dark"
+                          >
+                            <span className="font-mono">{badge.code}</span>
+                            {d.problemName ? ` · ${d.problemName}` : ""} ↗
+                          </a>
+                        </p>
+                      )
                     )}
                   </div>
                   {gate.writable && (
                     <div className="flex flex-wrap items-center gap-2">
-                      <form action={acceptDuel}>
-                        <input type="hidden" name="id" value={d.id} />
-                        <Button type="submit" variant="primary" size="sm">
-                          Accept
-                        </Button>
-                      </form>
+                      {blind && myReady ? (
+                        <ButtonLink href={`/duels/${d.id}`} variant="secondary" size="sm">
+                          ✓ Ready · Open
+                        </ButtonLink>
+                      ) : (
+                        <form action={acceptDuel}>
+                          <input type="hidden" name="id" value={d.id} />
+                          <Button type="submit" variant="primary" size="sm">
+                            {blind ? "Accept & Ready" : "Accept"}
+                          </Button>
+                        </form>
+                      )}
                       <form action={declineDuel}>
                         <input type="hidden" name="id" value={d.id} />
                         <Button type="submit" variant="ghost" size="sm">
@@ -182,6 +265,9 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                   <Window title={`Waiting for Answer (${outgoing.length})`}>
                     <ul className="divide-y divide-line-soft">
                       {outgoing.map((d) => {
+                        const isHosting = isHostBlindDuel(d) && d.createdById === me.id;
+                        const p1 = byId.get(d.challengerId);
+                        const p2 = byId.get(d.opponentId);
                         const o = other(d);
                         const badge = d.problemKey
                           ? formatDuelProblemBadge({ key: d.problemKey, rating: d.problemRating, url: d.problemUrl })
@@ -191,7 +277,15 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                             <div className="min-w-[200px] flex-1 space-y-1">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                                 <span>
-                                  vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}
+                                  {isHosting ? (
+                                    <>
+                                      🎭 Hosted:{" "}
+                                      {p1?.handle && <Handle handle={p1.handle} rating={p1.rating} />} vs{" "}
+                                      {p2?.handle && <Handle handle={p2.handle} rating={p2.rating} />}
+                                    </>
+                                  ) : (
+                                    <>vs {o?.handle && <Handle handle={o.handle} rating={o.rating} />}</>
+                                  )}
                                 </span>
                                 <span className="inline-flex flex-wrap items-center gap-1.5">
                                   {badge ? (
@@ -203,9 +297,17 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                                   <Badge tone={d.rated ? "accent" : "neutral"}>{d.rated ? "Rated" : "Unrated"}</Badge>
                                 </span>
                               </div>
+                              {isHosting && (
+                                <p className="text-xs text-ink/75">
+                                  Ready: <span className="font-mono">@{p1?.handle ?? "P1"}</span>{" "}
+                                  {d.challengerAcceptedAt ? "✓" : "…"} ·{" "}
+                                  <span className="font-mono">@{p2?.handle ?? "P2"}</span>{" "}
+                                  {d.opponentAcceptedAt ? "✓" : "…"}
+                                </p>
+                              )}
                               {d.problemKey && badge && (
                                 <p className="truncate text-xs text-ink/75">
-                                  Problem:{" "}
+                                  {isHosting ? "Hidden problem (host-only): " : "Problem: "}
                                   <a
                                     href={duelProblemHref(d.problemKey, d.problemUrl)}
                                     target="_blank"
@@ -225,7 +327,9 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
                               {gate.writable && (
                                 <form action={cancelDuel}>
                                   <input type="hidden" name="id" value={d.id} />
-                                  <ConfirmButton message="Cancel this duel challenge?">Cancel</ConfirmButton>
+                                  <ConfirmButton message={isHosting ? "Cancel this hosted blind duel?" : "Cancel this duel challenge?"}>
+                                    Cancel
+                                  </ConfirmButton>
                                 </form>
                               )}
                             </div>

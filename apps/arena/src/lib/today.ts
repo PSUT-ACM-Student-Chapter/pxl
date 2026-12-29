@@ -17,6 +17,7 @@ import { hiitSpotlight } from "./hiit";
 import { formatParticipantModeLabel } from "./icpc-registration";
 import { listUpcomingIcpcContestsForUser } from "./icpc-upcoming";
 import { currentStreak } from "./scoring";
+import { PENDING_MINUTES } from "./duels";
 
 // Everything the home page's "Today" shows a signed-in member: today's Daily
 // Gud, their gitgud, their week, streak and level, duels waiting on them, and
@@ -31,10 +32,24 @@ async function solveDays(userId: string, nowMs: number) {
 }
 
 async function openDuels(userId: string) {
+  const pendingCutoff = new Date(Date.now() - PENDING_MINUTES * 60_000);
   const rows = await db
-    .select({ id: duels.id, status: duels.status, challengerId: duels.challengerId, opponentId: duels.opponentId })
+    .select({
+      id: duels.id,
+      status: duels.status,
+      challengerId: duels.challengerId,
+      opponentId: duels.opponentId,
+      createdById: duels.createdById,
+      challengerAcceptedAt: duels.challengerAcceptedAt,
+      opponentAcceptedAt: duels.opponentAcceptedAt,
+    })
     .from(duels)
-    .where(and(or(eq(duels.challengerId, userId), eq(duels.opponentId, userId)), inArray(duels.status, ["pending", "active"])))
+    .where(
+      and(
+        or(eq(duels.challengerId, userId), eq(duels.opponentId, userId)),
+        or(eq(duels.status, "active"), and(eq(duels.status, "pending"), gte(duels.createdAt, pendingCutoff))),
+      ),
+    )
     .limit(5);
   const others = [...new Set(rows.map((d) => (d.challengerId === userId ? d.opponentId : d.challengerId)))];
   const handles = others.length
@@ -42,7 +57,14 @@ async function openDuels(userId: string) {
     : new Map<string, string | null>();
   return rows.map((d) => {
     const other = d.challengerId === userId ? d.opponentId : d.challengerId;
-    return { id: d.id, status: d.status, incoming: d.opponentId === userId && d.status === "pending", vs: handles.get(other) ?? "someone" };
+    const incoming =
+      d.status === "pending" &&
+      (d.createdById != null
+        ? d.challengerId === userId
+          ? d.challengerAcceptedAt == null
+          : d.opponentAcceptedAt == null
+        : d.opponentId === userId);
+    return { id: d.id, status: d.status, incoming, vs: handles.get(other) ?? "someone" };
   });
 }
 

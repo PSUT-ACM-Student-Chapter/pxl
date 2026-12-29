@@ -763,10 +763,14 @@ export async function cancelDuelAsAdmin(form: FormData) {
   if (await testIntercept(admin, "admin", "duel.cancel", `Cancel duel ${id}`, { id })) return;
   const [d] = await db
     .update(duels)
-    .set({ status: "cancelled" })
+    .set({ status: "cancelled", startsAt: null, endsAt: null })
     .where(and(eq(duels.id, id), inArray(duels.status, ["pending", "active"])))
     .returning({ id: duels.id });
-  if (d) await logAdmin(admin, "duel.cancel", id);
+  if (d) {
+    const { endContestSessionForTarget } = await import("@/lib/ide-contest");
+    await endContestSessionForTarget({ duelId: id }).catch(() => {});
+    await logAdmin(admin, "duel.cancel", id);
+  }
   revalidatePath("/", "layout");
 }
 

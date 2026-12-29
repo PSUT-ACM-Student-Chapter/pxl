@@ -750,6 +750,13 @@
       "when": 1800301200000,
       "tag": "0106_user_shop_prefs",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1800387600000,
+      "tag": "0107_duels_host_blind",
+      "breakpoints": true
     }
   ]
 }

@@ -130,9 +130,12 @@ async function navCounts(userId: string, helpSeenAt: Date | null, isMember: bool
   }>(sql`
     select
       (select count(*)::int from ${duels}
-        where ${duels.opponentId} = ${userId}
-          and ${duels.status} = 'pending'
-          and ${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})) as incoming,
+        where ${duels.status} = 'pending'
+          and ${duels.createdAt} > now() - make_interval(mins => ${PENDING_MINUTES})
+          and (
+            (${duels.opponentId} = ${userId} and ${duels.opponentAcceptedAt} is null)
+            or (${duels.createdById} is not null and ${duels.challengerId} = ${userId} and ${duels.challengerAcceptedAt} is null)
+          )) as incoming,
       (select count(*)::int from ${feedback}
         where ${feedback.userId} = ${userId}
           and ${feedback.reply} is not null

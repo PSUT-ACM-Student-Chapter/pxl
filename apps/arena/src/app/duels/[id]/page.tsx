@@ -20,11 +20,18 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
   ]);
   if (!view) notFound();
   const side = view.sides.a.id === me.id ? "a" : view.sides.b.id === me.id ? "b" : null;
+  const isHost = Boolean(view.host && view.host.id === me.id);
 
   return (
     <div className="space-y-4">
       {typeof e === "string" && <Flash>{e}</Flash>}
-      {unrated && <Flash kind="info">You&apos;ve had 3 rated duels with them this week, so this one is unrated.</Flash>}
+      {unrated && (
+        <Flash kind="info">
+          {view.blind
+            ? "Those players already had 3 rated duels this week, so this one is unrated."
+            : "You've already had 3 rated duels with this opponent this week, so this one is unrated."}
+        </Flash>
+      )}
       <div
         data-focus-hide={contestSession ? undefined : "true"}
         className="flex flex-wrap items-center justify-between gap-2"
@@ -50,6 +57,7 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
       <LiveDuel
         initial={view}
         me={side}
+        isHost={isHost}
         actions={{ accept: acceptDuel, decline: declineDuel, cancel: cancelDuel, resign: resignDuel }}
       />
     </div>
