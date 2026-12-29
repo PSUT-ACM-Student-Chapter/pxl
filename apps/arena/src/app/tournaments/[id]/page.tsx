@@ -106,200 +106,204 @@ export default async function TournamentDetailPage({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link href="/contests" className="btn btn-ghost text-xs">
-          ◀ ALL CONTESTS
-        </Link>
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Badge tone="neutral" className="uppercase">
-            {t.format} · {t.participantMode === "team" ? "Teams" : "Solo"} · {t.maxPlayers}
-          </Badge>
-          {t.deliveryMode !== "online" && (
-            <Badge tone="warning" className="uppercase">
-              {t.deliveryMode}{t.venue ? ` · ${t.venue}` : ""}
-            </Badge>
-          )}
-          {t.arenaRated && ratingsVisible && <Badge tone="info">Arena Rated</Badge>}
-          <Badge tone="neutral">⏱ {t.matchDurationMin}m</Badge>
-          {t.ideContestMode && (
-            <Badge tone="danger">
-              ● IDE MODE{t.ideStrictMode ? " · STRICT" : ""}
-            </Badge>
-          )}
-          <Link href={`/contests/${t.id}/stage`} className="chip">
-            🎬 Stage Mode
+      <div data-focus-hide="true" className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Link href="/contests" className="btn btn-ghost text-xs">
+            ◀ ALL CONTESTS
           </Link>
-          {me && (
-            <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
-              Open PXL IDE (Verified) ↗
-            </a>
-          )}
-          {contestSession && canProctor && (
-            <Link href={`/contest-mode/${contestSession.id}`} className="chip">
-              ● Contest Audit &amp; Replay
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Badge tone="neutral" className="uppercase">
+              {t.format} · {t.participantMode === "team" ? "Teams" : "Solo"} · {t.maxPlayers}
+            </Badge>
+            {t.deliveryMode !== "online" && (
+              <Badge tone="warning" className="uppercase">
+                {t.deliveryMode}{t.venue ? ` · ${t.venue}` : ""}
+              </Badge>
+            )}
+            {t.arenaRated && ratingsVisible && <Badge tone="info">Arena Rated</Badge>}
+            <Badge tone="neutral">⏱ {t.matchDurationMin}m</Badge>
+            {t.ideContestMode && (
+              <Badge tone="danger">
+                ● IDE MODE{t.ideStrictMode ? " · STRICT" : ""}
+              </Badge>
+            )}
+            <Link href={`/contests/${t.id}/stage`} className="chip">
+              🎬 Stage Mode
             </Link>
-          )}
-        </div>
-      </div>
-
-      {/* Hero CRT Stage Banner with Direct Registration CTA */}
-      <div className="crt flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <div className="flex items-center gap-4">
-          <PlayerPxl
-            seed={t.winnerHandle ?? t.title}
-            size={56}
-            crown={t.status === "finished"}
-            mood={t.status === "finished" ? "happy" : t.status === "running" ? "wow" : "idle"}
-          />
-          <div className="space-y-1">
-            <div className="font-pixel text-base text-phosphor sm:text-lg">🏆 {t.title}</div>
-            <div className="text-xl opacity-95">
-              {t.status === "registration" &&
-                `> LOBBY OPEN · ${view.players.length}/${t.maxPlayers} ${t.participantMode === "team" ? "teams" : "PXLs"} joined`}
-              {t.status === "running" && `> ROUND ${t.currentRound}/${t.totalRounds} LIVE · Arena matches active`}
-              {t.status === "finished" && `> CHAMPION: ${t.winnerHandle ?? "TBD"} 🏆`}
-              {t.status === "cancelled" && "> TOURNAMENT CANCELLED"}
-              {t.status === "draft" && "> DRAFT"}
-              <span className="blink">_</span>
-            </div>
-            {t.description && <p className="font-sans text-xs text-glow/85">{t.description}</p>}
+            {me && (
+              <a href="/api/ide/launch" target="_blank" rel="noreferrer" className="chip">
+                Open PXL IDE (Verified) ↗
+              </a>
+            )}
+            {contestSession && canProctor && (
+              <Link href={`/contest-mode/${contestSession.id}`} className="chip">
+                ● Contest Audit &amp; Replay
+              </Link>
+            )}
           </div>
         </div>
 
-        {/* One-click Student / Team Register / Withdraw + Manager Lock & Shuffle */}
-        <div className="relative z-10 flex flex-wrap items-center gap-3">
-          {t.status === "registration" &&
-            (!me ? (
-              <Link href="/login" className="btn text-xs">
-                SIGN IN TO JOIN ▶
-              </Link>
-            ) : view.viewer?.registered ? (
-              <div className="flex items-center gap-2">
-                <span className="border-2 border-phosphor bg-crt px-3 py-2 font-pixel text-[10px] text-phosphor">
-                  ✔ {view.viewer.registeredTeamName ? `TEAM: ${view.viewer.registeredTeamName}` : "IN LOBBY"}
-                </span>
-                {view.viewer.canWithdraw && (
-                  <UndoForm
-                    action={withdrawInlineAction}
-                    undoAction={registerInlineAction}
-                    undoFields={
-                      viewerRegisteredTeamId
-                        ? { tournamentId: t.id, teamId: viewerRegisteredTeamId }
-                        : { tournamentId: t.id }
-                    }
-                    undoMessage={`Left "${t.title}" lobby.`}
-                    undoLabel="REJOIN"
-                  >
-                    <input type="hidden" name="tournamentId" value={t.id} />
-                    <SubmitButton pendingText="…" className="btn-ghost text-xs">
-                      LEAVE
-                    </SubmitButton>
-                  </UndoForm>
-                )}
+        {/* Hero CRT Stage Banner with Direct Registration CTA */}
+        <div className="crt flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+          <div className="flex items-center gap-4">
+            <PlayerPxl
+              seed={t.winnerHandle ?? t.title}
+              size={56}
+              crown={t.status === "finished"}
+              mood={t.status === "finished" ? "happy" : t.status === "running" ? "wow" : "idle"}
+            />
+            <div className="space-y-1">
+              <div className="font-pixel text-base text-phosphor sm:text-lg">🏆 {t.title}</div>
+              <div className="text-xl opacity-95">
+                {t.status === "registration" &&
+                  `> LOBBY OPEN · ${view.players.length}/${t.maxPlayers} ${t.participantMode === "team" ? "teams" : "PXLs"} joined`}
+                {t.status === "running" && `> ROUND ${t.currentRound}/${t.totalRounds} LIVE · Arena matches active`}
+                {t.status === "finished" && `> CHAMPION: ${t.winnerHandle ?? "TBD"} 🏆`}
+                {t.status === "cancelled" && "> TOURNAMENT CANCELLED"}
+                {t.status === "draft" && "> DRAFT"}
+                <span className="blink">_</span>
               </div>
-            ) : !view.viewer?.eligible ? (
-              <span className="border-2 border-signal bg-crt px-3 py-2 font-sans text-xs text-amber">
-                {view.viewer?.reason ?? "Not eligible"}
-              </span>
-            ) : t.participantMode === "team" ? (
-              myTeams.length > 0 ? (
-                <form action={registerAction} className="flex flex-wrap items-center gap-2">
-                  <input type="hidden" name="tournamentId" value={t.id} />
-                  <select
-                    name="teamId"
-                    aria-label="Choose team to register"
-                    className="min-h-9 rounded-[2px] border-2 border-control bg-surface px-2.5 py-1 font-sans text-xs font-semibold text-ink [text-shadow:none] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
-                  >
-                    {myTeams.map((tm) => (
-                      <option key={tm.id} value={tm.id}>
-                        {tm.name} ({tm.memberCount})
-                      </option>
-                    ))}
-                  </select>
-                  <SubmitButton pendingText="JOINING…">⚔ REGISTER TEAM</SubmitButton>
-                </form>
-              ) : (
-                <Link href="/teams" className="btn text-xs">
-                  CREATE OR JOIN A TEAM FIRST ▶
-                </Link>
-              )
-            ) : (
-              <form action={registerAction}>
-                <input type="hidden" name="tournamentId" value={t.id} />
-                <SubmitButton pendingText="JOINING…">⚔ JOIN LOBBY</SubmitButton>
-              </form>
-            ))}
+              {t.description && <p className="font-sans text-xs text-glow/85">{t.description}</p>}
+            </div>
+          </div>
 
-          {isManager && t.status === "registration" && view.players.length >= 2 && (
-            <form action={lockBracketAction}>
-              <input type="hidden" name="tournamentId" value={t.id} />
-              <SubmitButton pendingText="SEEDING…">⚡ LOCK &amp; BUILD BRACKET</SubmitButton>
-            </form>
-          )}
+          {/* One-click Student / Team Register / Withdraw + Manager Lock & Shuffle */}
+          <div className="relative z-10 flex flex-wrap items-center gap-3">
+            {t.status === "registration" &&
+              (!me ? (
+                <Link href="/login" className="btn text-xs">
+                  SIGN IN TO JOIN ▶
+                </Link>
+              ) : view.viewer?.registered ? (
+                <div className="flex items-center gap-2">
+                  <span className="border-2 border-phosphor bg-crt px-3 py-2 font-pixel text-[10px] text-phosphor">
+                    ✔ {view.viewer.registeredTeamName ? `TEAM: ${view.viewer.registeredTeamName}` : "IN LOBBY"}
+                  </span>
+                  {view.viewer.canWithdraw && (
+                    <UndoForm
+                      action={withdrawInlineAction}
+                      undoAction={registerInlineAction}
+                      undoFields={
+                        viewerRegisteredTeamId
+                          ? { tournamentId: t.id, teamId: viewerRegisteredTeamId }
+                          : { tournamentId: t.id }
+                      }
+                      undoMessage={`Left "${t.title}" lobby.`}
+                      undoLabel="REJOIN"
+                    >
+                      <input type="hidden" name="tournamentId" value={t.id} />
+                      <SubmitButton pendingText="…" className="btn-ghost text-xs">
+                        LEAVE
+                      </SubmitButton>
+                    </UndoForm>
+                  )}
+                </div>
+              ) : !view.viewer?.eligible ? (
+                <span className="border-2 border-signal bg-crt px-3 py-2 font-sans text-xs text-amber">
+                  {view.viewer?.reason ?? "Not eligible"}
+                </span>
+              ) : t.participantMode === "team" ? (
+                myTeams.length > 0 ? (
+                  <form action={registerAction} className="flex flex-wrap items-center gap-2">
+                    <input type="hidden" name="tournamentId" value={t.id} />
+                    <select
+                      name="teamId"
+                      aria-label="Choose team to register"
+                      className="min-h-9 rounded-[2px] border-2 border-control bg-surface px-2.5 py-1 font-sans text-xs font-semibold text-ink [text-shadow:none] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+                    >
+                      {myTeams.map((tm) => (
+                        <option key={tm.id} value={tm.id}>
+                          {tm.name} ({tm.memberCount})
+                        </option>
+                      ))}
+                    </select>
+                    <SubmitButton pendingText="JOINING…">⚔ REGISTER TEAM</SubmitButton>
+                  </form>
+                ) : (
+                  <Link href="/teams" className="btn text-xs">
+                    CREATE OR JOIN A TEAM FIRST ▶
+                  </Link>
+                )
+              ) : (
+                <form action={registerAction}>
+                  <input type="hidden" name="tournamentId" value={t.id} />
+                  <SubmitButton pendingText="JOINING…">⚔ JOIN LOBBY</SubmitButton>
+                </form>
+              ))}
+
+            {isManager && t.status === "registration" && view.players.length >= 2 && (
+              <form action={lockBracketAction}>
+                <input type="hidden" name="tournamentId" value={t.id} />
+                <SubmitButton pendingText="SEEDING…">⚡ LOCK &amp; BUILD BRACKET</SubmitButton>
+              </form>
+            )}
+          </div>
         </div>
+
+        {isManager && (
+          <Tabs
+            label="Bracket Sections"
+            tabs={[
+              { icon: "🏆", label: "BRACKET & LOBBY", href: `/tournaments/${t.id}`, current: tab === "bracket" },
+              { icon: "📚", label: "PROBLEM BANK", href: `/tournaments/${t.id}?tab=bank`, current: tab === "bank", count: view.pool.length },
+              { icon: "⚙", label: "MANAGE", href: `/tournaments/${t.id}?tab=manage`, current: tab === "manage" },
+            ]}
+          />
+        )}
       </div>
 
       {sp.ok && <Flash kind="ok">{sp.ok}</Flash>}
       {sp.err && <Flash kind="error">{sp.err}</Flash>}
 
-      {isManager && (
-        <Tabs
-          label="Bracket Sections"
-          tabs={[
-            { icon: "🏆", label: "BRACKET & LOBBY", href: `/tournaments/${t.id}`, current: tab === "bracket" },
-            { icon: "📚", label: "PROBLEM BANK", href: `/tournaments/${t.id}?tab=bank`, current: tab === "bank", count: view.pool.length },
-            { icon: "⚙", label: "MANAGE", href: `/tournaments/${t.id}?tab=manage`, current: tab === "manage" },
-          ]}
-        />
-      )}
-
       {tab === "bracket" && (
         <div className="space-y-6">
           <LiveBracket initial={view} isManager={isManager} />
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line/50 bg-panel px-4 py-2.5 text-xs text-ink/80">
-            <div className="flex flex-wrap gap-4">
-              <span>{drawModeLabel} draw · {gateLabel}</span>
-              {(tierCfg.publicVisible || isManager) && (
-                <span>
-                  Tiers: 🟢 {tierCfg.easyLabel} &lt; {t.easyMaxRating} · 🟡 {tierCfg.mediumLabel} &lt; {t.mediumMaxRating} · 🔴 {tierCfg.hardLabel} ≥ {t.mediumMaxRating}
-                  {!tierCfg.publicVisible && isManager ? " (organizers only)" : ""}
-                </span>
-              )}
-              {t.regClosesAt && <span>Reg closes: {weekdayTimeFmt.format(new Date(t.regClosesAt))}</span>}
-              {t.startsAt && <span>Kickoff: {weekdayTimeFmt.format(new Date(t.startsAt))}</span>}
+          <div data-focus-hide="true" className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line/50 bg-panel px-4 py-2.5 text-xs text-ink/80">
+              <div className="flex flex-wrap gap-4">
+                <span>{drawModeLabel} draw · {gateLabel}</span>
+                {(tierCfg.publicVisible || isManager) && (
+                  <span>
+                    Tiers: 🟢 {tierCfg.easyLabel} &lt; {t.easyMaxRating} · 🟡 {tierCfg.mediumLabel} &lt; {t.mediumMaxRating} · 🔴 {tierCfg.hardLabel} ≥ {t.mediumMaxRating}
+                    {!tierCfg.publicVisible && isManager ? " (organizers only)" : ""}
+                  </span>
+                )}
+                {t.regClosesAt && <span>Reg closes: {weekdayTimeFmt.format(new Date(t.regClosesAt))}</span>}
+                {t.startsAt && <span>Kickoff: {weekdayTimeFmt.format(new Date(t.startsAt))}</span>}
+              </div>
+              <span>
+                {t.arenaRated ? "PXL Arena Rated" : "Unrated for Arena Rating"} · {t.ratedDuels ? "Rated Duels" : "Unrated Duels"}
+              </span>
             </div>
-            <span>
-              {t.arenaRated ? "PXL Arena Rated" : "Unrated for Arena Rating"} · {t.ratedDuels ? "Rated Duels" : "Unrated Duels"}
-            </span>
-          </div>
 
-          {t.arenaRated && t.status === "finished" && (isManager || canManageRatings) && arenaRatingConfig && (
-            <SourceRatingPublishBox
-              sourceType="tournament"
-              sourceId={t.id}
-              revalidateHref={`/tournaments/${t.id}`}
-              canPublish={canManageRatings}
-              isPublished={publishedRatings?.event?.status === "finalized"}
-              existingStatus={publishedRatings?.event?.status ?? null}
-              publishedAtIso={publishedRatings?.event?.publishedAt?.toISOString() ?? null}
-              rankLadder={arenaRatingConfig.rankLadder}
-              provisionalCount={arenaRatingConfig.provisionalCount}
-            />
-          )}
-
-          {publishedRatings?.event?.status === "finalized" && arenaRatingConfig && (
-            <Window title="ARENA RATING CHANGES">
-              <ArenaRatingChangesView
+            {t.arenaRated && t.status === "finished" && (isManager || canManageRatings) && arenaRatingConfig && (
+              <SourceRatingPublishBox
                 sourceType="tournament"
-                semesterName={publishedRatings.semesterName}
+                sourceId={t.id}
+                revalidateHref={`/tournaments/${t.id}`}
+                canPublish={canManageRatings}
+                isPublished={publishedRatings?.event?.status === "finalized"}
+                existingStatus={publishedRatings?.event?.status ?? null}
+                publishedAtIso={publishedRatings?.event?.publishedAt?.toISOString() ?? null}
                 rankLadder={arenaRatingConfig.rankLadder}
                 provisionalCount={arenaRatingConfig.provisionalCount}
-                allTime={publishedRatings.allTime}
-                semester={publishedRatings.semester}
               />
-            </Window>
-          )}
+            )}
+
+            {publishedRatings?.event?.status === "finalized" && arenaRatingConfig && (
+              <Window title="ARENA RATING CHANGES">
+                <ArenaRatingChangesView
+                  sourceType="tournament"
+                  semesterName={publishedRatings.semesterName}
+                  rankLadder={arenaRatingConfig.rankLadder}
+                  provisionalCount={arenaRatingConfig.provisionalCount}
+                  allTime={publishedRatings.allTime}
+                  semester={publishedRatings.semester}
+                />
+              </Window>
+            )}
+          </div>
         </div>
       )}
 

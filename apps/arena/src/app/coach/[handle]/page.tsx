@@ -13,7 +13,7 @@ import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { PAIR_MENU as MENU } from "@/components/sections";
 import { type MenuGroup } from "@/components/SideMenu";
 import { TleProgress } from "@/components/TleProgress";
-import { Badge, Button, ButtonLink } from "@/components/ui";
+import { Badge, Button, ButtonLink, FocusModeShell } from "@/components/ui";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
 import { requireUser } from "@/lib/auth";
@@ -668,141 +668,172 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const body = (
     <>
       {tab === "next" && (
-        <Window title="NEXT.EXE">
-          {road ? (
-            <div className="space-y-4">
-              {edit && topicList.length === 0 && set.length === 0 && (
-                <CoachNudge
-                  id={isSelfCoach ? "self-next-start-plan" : "coach-next-start-plan"}
-                  text={
-                    isSelfCoach
-                      ? "Get started by adding your first problems on PLAN or setting an auto-tracked HIIT / Solves / TLE goal on TARGETS."
-                      : "Get started by creating a 2–4 week Training Block, adding Topics, or pasting Codeforces problems on PLAN."
-                  }
-                  action={{ label: "OPEN PLAN ▶", href: href("plan") }}
-                />
-              )}
-              {isTraineeViewer && !running && (road.next || road.overdue.length > 0) && (
-                <CoachNudge
-                  id="trainee-next-timer"
-                  text="Press ⏱ STUDY TIMER when working on a problem to build your Time-to-Solve chart, or 🙈 HIDE RATINGS to practice without rating bias."
-                />
-              )}
-              {running && (
-                <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-amber/30 p-2 text-sm">
-                  <span className="label">Studying now</span>
-                  <span className="min-w-0 flex-1">
-                    <UserText as="span" text={running.name} />
-                  </span>
-                  <SessionClock startedAt={running.startedAt} serverNow={now.getTime()} />
-                  <StillThere running={running} self={isTraineeViewer} />
-                  {isTraineeViewer && <StopButton />}
-                </div>
-              )}
-              {road.active && (
-                <div className="space-y-2">
-                  <BlockHeading block={road.active.block} state="active" />
-                  <Meter label={`${road.active.daysLeft} day${road.active.daysLeft === 1 ? "" : "s"} left`} value={road.active.done} max={road.active.total}>
-                    {road.active.done}/{road.active.total} problems done
-                  </Meter>
-                  {activeBlockTopics.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-                      <span className="label">Topics:</span>
-                      {activeBlockTopics.map((t) => (
-                        <Link key={t.id} href={topicFilterHref(t.id)} className="inline-flex items-center gap-1 border border-line bg-surface px-1.5 py-0.5 hover:bg-beige">
-                          <span className={`inline-block h-2 w-2 border border-line ${TOPIC_STATUS[t.status].className}`} title={TOPIC_STATUS[t.status].word} />
-                          <UserText as="span" text={t.title} />
-                          {t.total > 0 && <span className="text-ink/70">({t.done}/{t.total})</span>}
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {(road.overdue.length > 0 || road.next) && (
-                <HideRatingsScope>
-                  {road.overdue.length > 0 && (
-                    <div className="space-y-1">
-                      <h2 className="label">Overdue</h2>
-                      <SetList set={road.overdue} now={now} plan={topicList} topicHref={topicFilterHref} hints={hints} self={isTraineeViewer} running={running} />
-                    </div>
-                  )}
-                  {road.next && (
-                    <div className="space-y-1">
-                      <h2 className="label">Next problem</h2>
-                      <SetList set={[road.next]} now={now} plan={topicList} topicHref={topicFilterHref} hints={hints} self={isTraineeViewer} running={running} />
-                    </div>
-                  )}
-                </HideRatingsScope>
-              )}
-              {road.windows.length > 0 && (
-                <div className="space-y-1">
-                  <h2 className="label">Open rule windows</h2>
-                  <ul className="divide-y-2 divide-ink/10">
-                    {road.windows.map((w) => (
-                      <li key={`${w.rule}-${w.contestId}`} className="space-y-1 py-1.5 text-sm">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className={`${badge} bg-surface`}>{RULE_LABELS[w.rule]}</span>
-                          <span className="min-w-0 flex-1">{w.name}</span>
-                          <span className="text-ink/70">until {dateTimeFmt.format(w.deadline)}</span>
-                        </div>
-                        <p className="text-ink/80">
-                          {w.rule === "stretch"
-                            ? w.targetLetter
-                              ? `Solve ${w.left} more at ${w.targetLetter}+: `
-                              : `Solve ${w.left} more rated ${w.bar} or more: `
-                            : w.targetLetter
-                              ? `Upsolve up to ${w.targetLetter}: `
-                              : "Upsolve: "}
-                          {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none matching yet."}
-                        </p>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {road.upcoming && (
-                <div className="space-y-1">
-                  <h2 className="label">Next block</h2>
-                  <BlockHeading block={road.upcoming} state="upcoming" />
-                </div>
-              )}
-              {!road.active && !road.overdue.length && !road.next && !road.windows.length && !road.upcoming &&
-                empty(
-                  `nothing open${isSelfCoach ? ": add problems on PLAN or goals on TARGETS." : access.role === "self" ? ": add a Self problem on PLAN or wait for your coach." : edit ? ": add topics or problems on PLAN." : "."}`,
-                )}
-            </div>
-          ) : (
-            noCoach
-          )}
-        </Window>
-      )}
-
-      {tab === "plan" && (
-        <Window
-          title={pair ? `TRAINING_PLAN (${sum.done}/${sum.total} DONE${sum.overdue ? ` · ${sum.overdue} OVERDUE` : ""})` : "TRAINING_PLAN.EXE"}
-          barRight={
-            pair && edit ? (
-              <AddProblemDialog
-                pairId={pair.id}
-                blocks={choice.blocks}
-                topics={topicList.map((t) => ({ id: t.id, title: t.title }))}
-                defaultBlockId={choice.picked}
-                defaultTopicId={activeTopic}
-                triggerLabel="+ Add problem"
-                canOrganize
-              />
-            ) : pair && canAddSelf ? (
-              <AddProblemDialog
-                pairId={pair.id}
-                triggerLabel="+ Add self problem"
-                triggerVariant="secondary"
-                canOrganize={false}
-                isSelfAddon
-              />
+        <HideRatingsScope
+          key="coach-next"
+          focusTitle={`${trainee.handle} · Up Next`}
+          focusSubtitle={road?.active ? road.active.block.name : "Active study queue"}
+          allowBlindSolve={Boolean(road && (road.overdue.length > 0 || road.next))}
+          showTimer={!running}
+          statusSlot={
+            running ? (
+              <Badge tone="warning" className="font-mono">
+                ● Study session active
+              </Badge>
             ) : undefined
           }
         >
+          <Window title="NEXT.EXE">
+            {road ? (
+              <div className="space-y-4">
+                {edit && topicList.length === 0 && set.length === 0 && (
+                  <CoachNudge
+                    id={isSelfCoach ? "self-next-start-plan" : "coach-next-start-plan"}
+                    text={
+                      isSelfCoach
+                        ? "Get started by adding your first problems on PLAN or setting an auto-tracked HIIT / Solves / TLE goal on TARGETS."
+                        : "Get started by creating a 2–4 week Training Block, adding Topics, or pasting Codeforces problems on PLAN."
+                    }
+                    action={{ label: "OPEN PLAN ▶", href: href("plan") }}
+                  />
+                )}
+                {isTraineeViewer && !running && (road.next || road.overdue.length > 0) && (
+                  <div data-focus-hide="true">
+                    <CoachNudge
+                      id="trainee-next-timer"
+                      text="Press ⏱ STUDY TIMER when working on a problem to build your Time-to-Solve chart, or toggle Study Focus & Blind Solve above."
+                    />
+                  </div>
+                )}
+                {running && (
+                  <div className="flex flex-wrap items-center gap-2 border-2 border-line bg-amber/30 p-2 text-sm">
+                    <span className="label">Studying now</span>
+                    <span className="min-w-0 flex-1">
+                      <UserText as="span" text={running.name} />
+                    </span>
+                    <SessionClock startedAt={running.startedAt} serverNow={now.getTime()} />
+                    <StillThere running={running} self={isTraineeViewer} />
+                    {isTraineeViewer && <StopButton />}
+                  </div>
+                )}
+                {road.active && (
+                  <div className="space-y-2">
+                    <BlockHeading block={road.active.block} state="active" />
+                    <Meter label={`${road.active.daysLeft} day${road.active.daysLeft === 1 ? "" : "s"} left`} value={road.active.done} max={road.active.total}>
+                      {road.active.done}/{road.active.total} problems done
+                    </Meter>
+                    {activeBlockTopics.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
+                        <span className="label">Topics:</span>
+                        {activeBlockTopics.map((t) => (
+                          <Link key={t.id} href={topicFilterHref(t.id)} className="inline-flex items-center gap-1 border border-line bg-surface px-1.5 py-0.5 hover:bg-subtle hover:text-title">
+                            <span className={`inline-block h-2 w-2 border border-line ${TOPIC_STATUS[t.status].className}`} title={TOPIC_STATUS[t.status].word} />
+                            <UserText as="span" text={t.title} />
+                            {t.total > 0 && <span className="text-ink/70">({t.done}/{t.total})</span>}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {(road.overdue.length > 0 || road.next) && (
+                  <div className="space-y-4">
+                    {road.overdue.length > 0 && (
+                      <div className="space-y-1">
+                        <h2 className="label">Overdue</h2>
+                        <SetList set={road.overdue} now={now} plan={topicList} topicHref={topicFilterHref} hints={hints} self={isTraineeViewer} running={running} />
+                      </div>
+                    )}
+                    {road.next && (
+                      <div className="space-y-1">
+                        <h2 className="label">Next problem</h2>
+                        <SetList set={[road.next]} now={now} plan={topicList} topicHref={topicFilterHref} hints={hints} self={isTraineeViewer} running={running} />
+                      </div>
+                    )}
+                  </div>
+                )}
+                {road.windows.length > 0 && (
+                  <div className="space-y-1">
+                    <h2 className="label">Open rule windows</h2>
+                    <ul className="divide-y-2 divide-ink/10">
+                      {road.windows.map((w) => (
+                        <li key={`${w.rule}-${w.contestId}`} className="space-y-1 py-1.5 text-sm">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`${badge} bg-surface`}>{RULE_LABELS[w.rule]}</span>
+                            <span className="min-w-0 flex-1">{w.name}</span>
+                            <span className="text-ink/70">until {dateTimeFmt.format(w.deadline)}</span>
+                          </div>
+                          <p className="text-ink/80">
+                            {w.rule === "stretch"
+                              ? w.targetLetter
+                                ? `Solve ${w.left} more at ${w.targetLetter}+: `
+                                : `Solve ${w.left} more rated ${w.bar} or more: `
+                              : w.targetLetter
+                                ? `Upsolve up to ${w.targetLetter}: `
+                                : "Upsolve: "}
+                            {w.problems.some((p) => !p.inTime) ? <ProblemLinks list={w.problems.filter((p) => !p.inTime)} /> : "none matching yet."}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {road.upcoming && (
+                  <div data-focus-hide="true" className="space-y-1">
+                    <h2 className="label">Next block</h2>
+                    <BlockHeading block={road.upcoming} state="upcoming" />
+                  </div>
+                )}
+                {!road.active && !road.overdue.length && !road.next && !road.windows.length && !road.upcoming &&
+                  empty(
+                    `nothing open${isSelfCoach ? ": add problems on PLAN or goals on TARGETS." : access.role === "self" ? ": add a Self problem on PLAN or wait for your coach." : edit ? ": add topics or problems on PLAN." : "."}`,
+                  )}
+              </div>
+            ) : (
+              noCoach
+            )}
+          </Window>
+        </HideRatingsScope>
+      )}
+
+      {tab === "plan" && (
+        <HideRatingsScope
+          key="coach-plan"
+          focusTitle={`${trainee.handle} · Training Plan`}
+          focusSubtitle={activeTopic ? (topicList.find((t) => t.id === activeTopic)?.title ?? "Topic study") : `${sum.done}/${sum.total} problems done`}
+          allowBlindSolve={Boolean(pair && set.length > 0)}
+          showTimer={!running}
+          statusSlot={
+            running ? (
+              <Badge tone="warning" className="font-mono">
+                ● Study session active
+              </Badge>
+            ) : undefined
+          }
+        >
+          <Window
+            title={pair ? `TRAINING_PLAN (${sum.done}/${sum.total} DONE${sum.overdue ? ` · ${sum.overdue} OVERDUE` : ""})` : "TRAINING_PLAN.EXE"}
+            barRight={
+              pair && edit ? (
+                <AddProblemDialog
+                  pairId={pair.id}
+                  blocks={choice.blocks}
+                  topics={topicList.map((t) => ({ id: t.id, title: t.title }))}
+                  defaultBlockId={choice.picked}
+                  defaultTopicId={activeTopic}
+                  triggerLabel="+ Add problem"
+                  canOrganize
+                />
+              ) : pair && canAddSelf ? (
+                <AddProblemDialog
+                  pairId={pair.id}
+                  triggerLabel="+ Add self problem"
+                  triggerVariant="secondary"
+                  canOrganize={false}
+                  isSelfAddon
+                />
+              ) : undefined
+            }
+          >
           {pair ? (
             <div className="space-y-5">
               {fresh && access.role !== "manager" && <CheckNow handle={trainee.handle} synced={trainee.syncedAt ? agoShort(trainee.syncedAt, now) : "never"} />}
@@ -892,7 +923,7 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                         href={topicFilterHref(t.id)}
                         scroll={false}
                         aria-current={picked ? "true" : undefined}
-                        className={`inline-flex items-center gap-1 border-2 border-line px-2 py-0.5 text-xs font-semibold ${picked ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-beige"}`}
+                        className={`inline-flex items-center gap-1 border-2 border-line px-2 py-0.5 text-xs font-semibold ${picked ? "bg-navy text-paper" : "bg-surface text-ink hover:bg-subtle hover:text-title"}`}
                       >
                         <UserText as="span" text={t.title} />
                         <span className={picked ? "text-glow" : "text-ink/70"}>
@@ -904,44 +935,43 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
                 </nav>
               )}
 
-              <HideRatingsScope>
-                {activeTopic ? (
-                  renderTopicWithProblems(topicList.find((t) => t.id === activeTopic)!, 0, 1)
-                ) : topicList.length === 0 && set.length === 0 ? (
-                  empty(
-                    edit
-                      ? "nothing planned yet: click + Add problem above or add a topic."
-                      : canAddSelf
-                        ? "nothing assigned yet — click + Add self problem to log your own practice."
-                        : "nothing assigned yet.",
-                  )
-                ) : (
-                  <div className="space-y-6">
-                    {blockSections.map((s) => (
-                      <section key={s.block?.id ?? "none"} className="space-y-3">
-                        {blockList.length > 0 && <BlockHeading block={s.block} state={s.state} noneLabel="General / Backlog" />}
-                        {s.topics.length > 0 && (
-                          <div className="space-y-3">
-                            {s.topics.map((t, i) => renderTopicWithProblems(t, i, s.topics.length))}
-                          </div>
-                        )}
-                        {s.general.length > 0 && (
-                          <div className="space-y-1">
-                            {s.topics.length > 0 && <h3 className="label text-ink/70">Other problems</h3>}
-                            {renderProblems(s.general, s.block?.id ?? null, true)}
-                          </div>
-                        )}
-                        {s.topics.length === 0 && s.general.length === 0 && empty("nothing in this block yet.")}
-                      </section>
-                    ))}
-                  </div>
-                )}
-              </HideRatingsScope>
+              {activeTopic ? (
+                renderTopicWithProblems(topicList.find((t) => t.id === activeTopic)!, 0, 1)
+              ) : topicList.length === 0 && set.length === 0 ? (
+                empty(
+                  edit
+                    ? "nothing planned yet: click + Add problem above or add a topic."
+                    : canAddSelf
+                      ? "nothing assigned yet — click + Add self problem to log your own practice."
+                      : "nothing assigned yet.",
+                )
+              ) : (
+                <div className="space-y-6">
+                  {blockSections.map((s) => (
+                    <section key={s.block?.id ?? "none"} className="space-y-3">
+                      {blockList.length > 0 && <BlockHeading block={s.block} state={s.state} noneLabel="General / Backlog" />}
+                      {s.topics.length > 0 && (
+                        <div className="space-y-3">
+                          {s.topics.map((t, i) => renderTopicWithProblems(t, i, s.topics.length))}
+                        </div>
+                      )}
+                      {s.general.length > 0 && (
+                        <div className="space-y-1">
+                          {s.topics.length > 0 && <h3 className="label text-ink/70">Other problems</h3>}
+                          {renderProblems(s.general, s.block?.id ?? null, true)}
+                        </div>
+                      )}
+                      {s.topics.length === 0 && s.general.length === 0 && empty("nothing in this block yet.")}
+                    </section>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             noCoach
           )}
-        </Window>
+          </Window>
+        </HideRatingsScope>
       )}
 
       {tab === "targets" && (
@@ -1309,30 +1339,39 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
       )}
 
       {tab === "notes" && (
-        <>
-          {(access.role === "coach" || access.role === "manager") && (
-            <Window title="PRIVATE_NOTES.EXE">
-              {pair && notes ? (
+        <FocusModeShell
+          key="coach-notes"
+          title={`${trainee.handle} · Study Notes`}
+          subtitle="Notebook, scratchpad & coach feedback"
+          mode="study"
+          triggerLabel="Study Focus"
+          showTimer
+        >
+          <div className="space-y-5">
+            {(access.role === "coach" || access.role === "manager") && (
+              <Window title="PRIVATE_NOTES.EXE">
+                {pair && notes ? (
+                  <div className="space-y-4">
+                    <p className="text-xs text-ink/70">Only you and coaching managers can see these notes — never the trainee.</p>
+                    {isHumanCoach && <NoteForm pair={pair.id} />}
+                    <NoteList list={notes} edit={isHumanCoach} />
+                  </div>
+                ) : (
+                  noCoach
+                )}
+              </Window>
+            )}
+            {pair && pair.mode === "paired" && feedback && (
+              <Window title={`COACH_FEEDBACK (${feedback.length})`}>
                 <div className="space-y-4">
-                  <p className="text-xs text-ink/70">Only you and coaching managers can see these notes — never the trainee.</p>
-                  {isHumanCoach && <NoteForm pair={pair.id} />}
-                  <NoteList list={notes} edit={isHumanCoach} />
+                  {isHumanCoach && <FeedbackForm pair={pair.id} />}
+                  <FeedbackList list={feedback} edit={isHumanCoach} />
                 </div>
-              ) : (
-                noCoach
-              )}
-            </Window>
-          )}
-          {pair && pair.mode === "paired" && feedback && (
-            <Window title={`COACH_FEEDBACK (${feedback.length})`}>
-              <div className="space-y-4">
-                {isHumanCoach && <FeedbackForm pair={pair.id} />}
-                <FeedbackList list={feedback} edit={isHumanCoach} />
-              </div>
-            </Window>
-          )}
-          {noteBook && <Notebook list={noteBook} edit={isTraineeViewer} handle={trainee.handle} />}
-        </>
+              </Window>
+            )}
+            {noteBook && <Notebook list={noteBook} edit={isTraineeViewer} handle={trainee.handle} />}
+          </div>
+        </FocusModeShell>
       )}
     </>
   );

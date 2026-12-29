@@ -7,7 +7,9 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { Pxl } from "@/components/Pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@/components/Window";
+import { Badge, FocusModeShell } from "@/components/ui";
 import type { DuelView } from "@/lib/duels";
+import { formatDuelRaceBadge } from "@/lib/race-focus";
 
 type Action = (form: FormData) => Promise<void>;
 type SideKey = "a" | "b";
@@ -50,6 +52,7 @@ export function LiveDuel({
   const [skew, setSkew] = useState(() => initial.serverNow - Date.now());
   const [now, setNow] = useState(() => Date.now() + skew);
   const live = view.status === "active" || view.status === "pending";
+  const ticking = view.status === "active";
 
   // A server action (accept, resign…) re-renders the page with fresh data: adopt it.
   const [seen, setSeen] = useState(initial);
@@ -59,10 +62,19 @@ export function LiveDuel({
   }
 
   useEffect(() => {
-    if (!live) return;
-    const tick = setInterval(() => setNow(Date.now() + skew), 500);
-    return () => clearInterval(tick);
-  }, [live, skew]);
+    if (!ticking) return;
+    const updateNow = () => {
+      if (!document.hidden) setNow(Date.now() + skew);
+    };
+    const immediate = window.setTimeout(updateNow, 0);
+    const tick = window.setInterval(updateNow, 500);
+    document.addEventListener("visibilitychange", updateNow);
+    return () => {
+      window.clearTimeout(immediate);
+      window.clearInterval(tick);
+      document.removeEventListener("visibilitychange", updateNow);
+    };
+  }, [ticking, skew]);
 
   // Reveal the problem the moment the countdown ends instead of on the next poll.
   const startsAt = view.startsAt;
@@ -89,6 +101,7 @@ export function LiveDuel({
         if (res.ok && !stopped) {
           const next = (await res.json()) as DuelView;
           setSkew(next.serverNow - Date.now());
+          setNow(next.serverNow);
           setView(next);
         }
       } catch {
@@ -115,127 +128,164 @@ export function LiveDuel({
 
   const hidden = (name: string, value: string) => <input type="hidden" name={name} value={value} />;
 
+  const raceBadge = formatDuelRaceBadge({
+    status: view.status,
+    started,
+    startsInSec: view.startsAt != null ? (view.startsAt - now) / 1000 : null,
+    remainingSec: remaining,
+    winnerHandle: view.winner ? (view.sides[view.winner].handle ?? null) : null,
+  });
+
+  const aState = a.solvedSec != null ? "AC" : `${a.wrong} WA`;
+  const bState = b.solvedSec != null ? "AC" : `${b.wrong} WA`;
+  const showScorePill = view.status === "active" || view.status === "finished";
+
   return (
-    <div className="space-y-6">
-      <div className="crt flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-2xl">
-        <span>
-          {view.status === "pending" && "> waiting for the opponent to accept…"}
-          {view.status === "active" && !started && view.startsAt && `> FIGHT IN ${Math.ceil((view.startsAt - now) / 1000)}…`}
-          {view.status === "active" && started && remaining > 0 && `> ${clock(remaining)} left`}
-          {view.status === "active" && started && remaining <= 0 && "> time! waiting for the judge…"}
-          {view.status === "finished" &&
-            (view.winner
-              ? `> ${view.sides[view.winner].handle} WINS${view.resigned ? " (resignation)" : ""}`
-              : "> DRAW")}
-          {(view.status === "declined" || view.status === "cancelled" || view.status === "expired") && `> challenge ${view.status}`}
-          <span className="blink">_</span>
-        </span>
-        <span className="text-lg opacity-80">
-          {view.targetRating} · {view.durationMin} min · {view.rated ? "rated" : "unrated"}
-        </span>
-      </div>
-
-      <div className="grid items-center gap-4 md:grid-cols-[1fr_auto_1fr]">
-        <PlayerCard side={a} label="P1" won={view.status === "finished" && view.winner === "a"} you={me === "a"} />
-        <div className="flex flex-col items-center gap-2">
-          <Pxl mood={mood} size={90} />
-          <span className="font-pixel text-sm text-signal">VS</span>
+    <FocusModeShell
+      title={`${a.handle ?? "P1"} vs ${b.handle ?? "P2"}`}
+      subtitle={`${view.targetRating} · ${view.durationMin} min · ${view.rated ? "rated" : "unrated"}`}
+      mode="race"
+      triggerLabel="Race Focus"
+      showTimer={false}
+      timerSlot={
+        <Badge tone={raceBadge.tone} className="font-mono tabular-nums">
+          {raceBadge.text}
+        </Badge>
+      }
+      statusSlot={
+        showScorePill ? (
+          <span className="inline-block rounded-[2px] border border-line-soft bg-surface px-2 py-0.5 font-mono text-xs text-ink/85">
+            <span className="md:hidden">{aState} vs {bState}</span>
+            <span className="hidden md:inline">
+              {a.handle ?? "P1"}: {aState} vs {b.handle ?? "P2"}: {bState}
+            </span>
+          </span>
+        ) : undefined
+      }
+    >
+      <div className="space-y-6">
+        <div data-focus-hide="true" className="crt flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-2xl">
+          <span>
+            {view.status === "pending" && "> waiting for the opponent to accept…"}
+            {view.status === "active" && !started && view.startsAt && `> FIGHT IN ${Math.ceil((view.startsAt - now) / 1000)}…`}
+            {view.status === "active" && started && remaining > 0 && `> ${clock(remaining)} left`}
+            {view.status === "active" && started && remaining <= 0 && "> time! waiting for the judge…"}
+            {view.status === "finished" &&
+              (view.winner
+                ? `> ${view.sides[view.winner].handle} WINS${view.resigned ? " (resignation)" : ""}`
+                : "> DRAW")}
+            {(view.status === "declined" || view.status === "cancelled" || view.status === "expired") && `> challenge ${view.status}`}
+            <span className="blink">_</span>
+          </span>
+          <span className="text-lg opacity-80">
+            {view.targetRating} · {view.durationMin} min · {view.rated ? "rated" : "unrated"}
+          </span>
         </div>
-        <PlayerCard side={b} label="P2" won={view.status === "finished" && view.winner === "b"} you={me === "b"} />
-      </div>
 
-      {view.status === "pending" && (
+        <div className="grid items-center gap-4 md:grid-cols-[1fr_auto_1fr]">
+          <PlayerCard side={a} label="P1" won={view.status === "finished" && view.winner === "a"} you={me === "a"} />
+          <div className="flex flex-col items-center gap-2">
+            <Pxl mood={mood} size={90} />
+            <span className="font-pixel text-sm text-signal">VS</span>
+          </div>
+          <PlayerCard side={b} label="P2" won={view.status === "finished" && view.winner === "b"} you={me === "b"} />
+        </div>
+
+        {view.status === "pending" && (
+          <div className="flex flex-wrap justify-center gap-3">
+            {me === "b" && (
+              <>
+                <form action={actions.accept}>
+                  {hidden("id", view.id)}
+                  <SubmitButton pendingText="PICKING A PROBLEM…">⚔ ACCEPT</SubmitButton>
+                </form>
+                <form action={actions.decline}>
+                  {hidden("id", view.id)}
+                  <button className="btn btn-ghost">DECLINE</button>
+                </form>
+              </>
+            )}
+            {me === "a" && <InviteButton opponent={b.handle ?? "your opponent"} />}
+            {me === "a" && (
+              <form action={actions.cancel}>
+                {hidden("id", view.id)}
+                <ConfirmButton
+                  title="CANCEL CHALLENGE"
+                  message={`Cancel your outgoing duel challenge to ${b.handle ?? "your opponent"}?`}
+                  confirmLabel="CANCEL CHALLENGE"
+                  className="btn btn-ghost"
+                >
+                  CANCEL CHALLENGE
+                </ConfirmButton>
+              </form>
+            )}
+          </div>
+        )}
+
+        {view.problem && (
+          <Window title="PROBLEM.TXT">
+            <div className="flex flex-wrap items-center gap-4">
+              <a href={view.problem.url ?? problemHref(view.problem.key)} target="_blank" rel="noreferrer" className="btn">
+                ▶ OPEN {view.problem.key.replace("-", "")} · {view.problem.name}
+              </a>
+              {view.problem.rating != null && <span className="font-term text-xl">rating {view.problem.rating}</span>}
+            </div>
+            <p className="mt-3 text-xs text-ink/70">
+              Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few
+              seconds.
+            </p>
+          </Window>
+        )}
+
+        {(view.status === "active" || view.status === "finished") && (
+          <Window title="JUDGE_FEED.LOG" bodyClassName="p-0">
+            <div className="crt px-4 py-3 text-lg">
+              {view.events.length === 0 ? (
+                <p>&gt; no submissions yet{started ? ` · ${clock(elapsed)} elapsed` : ""}</p>
+              ) : (
+                <ul>
+                  {view.events.map((e) => (
+                    <li key={e.id}>
+                      &gt; [{clock(e.sec)}] {view.sides[e.side].handle}:{" "}
+                      <span className={e.verdict === "OK" ? "text-phosphor" : e.verdict === "TESTING" || e.verdict === "COMPILATION_ERROR" ? "text-glow" : "text-amber"}>
+                        {VERDICTS[e.verdict] ?? e.verdict}
+                        {e.verdict !== "OK" && e.verdict !== "TESTING" && e.verdict !== "COMPILATION_ERROR" ? ` on test ${e.passedTests + 1} (+20)` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </Window>
+        )}
+
         <div className="flex flex-wrap justify-center gap-3">
-          {me === "b" && (
-            <>
-              <form action={actions.accept}>
-                {hidden("id", view.id)}
-                <SubmitButton pendingText="PICKING A PROBLEM…">⚔ ACCEPT</SubmitButton>
-              </form>
-              <form action={actions.decline}>
-                {hidden("id", view.id)}
-                <button className="btn btn-ghost">DECLINE</button>
-              </form>
-            </>
-          )}
-          {me === "a" && <InviteButton opponent={b.handle ?? "your opponent"} />}
-          {me === "a" && (
-            <form action={actions.cancel}>
+          {view.status === "active" && me && (
+            <form action={actions.resign}>
               {hidden("id", view.id)}
               <ConfirmButton
-                title="CANCEL CHALLENGE"
-                message={`Cancel your outgoing duel challenge to ${b.handle ?? "your opponent"}?`}
-                confirmLabel="CANCEL CHALLENGE"
-                className="btn btn-ghost"
+                title={started ? "RESIGN DUEL" : "BACK OUT OF DUEL"}
+                message={
+                  started
+                    ? "Resign this duel? It counts as a loss and cannot be undone."
+                    : "Back out before this duel starts? (No rating change.)"
+                }
+                confirmLabel={started ? "RESIGN" : "BACK OUT"}
+                className="btn btn-danger"
               >
-                CANCEL CHALLENGE
+                {started ? "⚑ RESIGN" : "✕ BACK OUT"}
               </ConfirmButton>
             </form>
           )}
-        </div>
-      )}
-
-      {view.problem && (
-        <Window title="PROBLEM.TXT">
-          <div className="flex flex-wrap items-center gap-4">
-            <a href={view.problem.url ?? problemHref(view.problem.key)} target="_blank" rel="noreferrer" className="btn">
-              ▶ OPEN {view.problem.key.replace("-", "")} · {view.problem.name}
-            </a>
-            {view.problem.rating != null && <span className="font-term text-xl">rating {view.problem.rating}</span>}
-          </div>
-          <p className="mt-3 text-xs text-ink/70">
-            Submit on Codeforces as usual. Only submissions made between the start and the end count. PXL checks every few
-            seconds.
-          </p>
-        </Window>
-      )}
-
-      {(view.status === "active" || view.status === "finished") && (
-        <Window title="JUDGE_FEED.LOG" bodyClassName="p-0">
-          <div className="crt px-4 py-3 text-lg">
-            {view.events.length === 0 ? (
-              <p>&gt; no submissions yet{started ? ` · ${clock(elapsed)} elapsed` : ""}</p>
-            ) : (
-              <ul>
-                {view.events.map((e) => (
-                  <li key={e.id}>
-                    &gt; [{clock(e.sec)}] {view.sides[e.side].handle}:{" "}
-                    <span className={e.verdict === "OK" ? "text-phosphor" : e.verdict === "TESTING" || e.verdict === "COMPILATION_ERROR" ? "text-glow" : "text-amber"}>
-                      {VERDICTS[e.verdict] ?? e.verdict}
-                      {e.verdict !== "OK" && e.verdict !== "TESTING" && e.verdict !== "COMPILATION_ERROR" ? ` on test ${e.passedTests + 1} (+20)` : ""}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+          <div data-focus-hide="true" className="flex flex-wrap justify-center gap-3">
+            {view.status !== "active" && view.status !== "pending" && (
+              <Link href={`/duels?vs=${encodeURIComponent((me === "a" ? b : a).handle ?? "")}`} className="btn">↻ REMATCH</Link>
             )}
+            <Link href="/duels" className="btn btn-ghost">◀ LOBBY</Link>
           </div>
-        </Window>
-      )}
-
-      <div className="flex flex-wrap justify-center gap-3">
-        {view.status === "active" && me && (
-          <form action={actions.resign}>
-            {hidden("id", view.id)}
-            <ConfirmButton
-              title={started ? "RESIGN DUEL" : "BACK OUT OF DUEL"}
-              message={
-                started
-                  ? "Resign this duel? It counts as a loss and cannot be undone."
-                  : "Back out before this duel starts? (No rating change.)"
-              }
-              confirmLabel={started ? "RESIGN" : "BACK OUT"}
-              className="btn btn-danger"
-            >
-              {started ? "⚑ RESIGN" : "✕ BACK OUT"}
-            </ConfirmButton>
-          </form>
-        )}
-        {view.status !== "active" && view.status !== "pending" && (
-          <Link href={`/duels?vs=${encodeURIComponent((me === "a" ? b : a).handle ?? "")}`} className="btn">↻ REMATCH</Link>
-        )}
-        <Link href="/duels" className="btn btn-ghost">◀ LOBBY</Link>
+        </div>
       </div>
-    </div>
+    </FocusModeShell>
   );
 }
 

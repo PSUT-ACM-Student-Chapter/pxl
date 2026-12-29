@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Pxl } from "@/components/Pxl";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
+import { serverNow } from "@/lib/clock";
 import { canDownloadVaultStatement, getTournamentMatchRoom } from "@/lib/problem-vault";
 import { normalizeTierConfig, tierLabelFor } from "@/lib/tournament-engine";
 import { canManageTournament } from "@/lib/tournaments";
@@ -20,7 +21,7 @@ export default async function TournamentMatchPage({
   const { id, matchId } = await params;
   if (!UUID_RE.test(id) || !UUID_RE.test(matchId)) notFound();
 
-  const user = await currentUser();
+  const [user, nowMs] = await Promise.all([currentUser(), serverNow()]);
   const isManager = user ? await canManageTournament(id, user) : false;
   const room = await getTournamentMatchRoom(matchId, user ? { id: user.id, isManager } : null);
   if (!room || room.tournament.id !== id) notFound();
@@ -39,16 +40,18 @@ export default async function TournamentMatchPage({
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        icon={<Pxl mood={room.match.status === "live" ? "wow" : "happy"} size={56} />}
-        title={`${room.tournament.title} · Round ${room.match.round}`}
-        subtitle={`Match #${room.match.slot + 1}`}
-        actions={
-          <ButtonLink href={`/tournaments/${room.tournament.id}`} variant="secondary" size="sm">
-            ← Back to Bracket
-          </ButtonLink>
-        }
-      />
+      <div data-focus-hide="true">
+        <PageHeader
+          icon={<Pxl mood={room.match.status === "live" ? "wow" : "happy"} size={56} />}
+          title={`${room.tournament.title} · Round ${room.match.round}`}
+          subtitle={`Match #${room.match.slot + 1}`}
+          actions={
+            <ButtonLink href={`/tournaments/${room.tournament.id}`} variant="secondary" size="sm">
+              ← Back to Bracket
+            </ButtonLink>
+          }
+        />
+      </div>
 
       <MatchRoomClient
         tournamentId={room.tournament.id}
@@ -58,6 +61,7 @@ export default async function TournamentMatchPage({
         difficulty={difficulty}
         difficultyLabel={difficultyLabel}
         endsAtIso={room.match.endsAt ? room.match.endsAt.toISOString() : null}
+        serverNow={nowMs}
         playerA={
           room.playerA
             ? { id: room.playerA.id, label: room.playerA.cfHandle ?? room.playerA.name }

@@ -10,6 +10,7 @@ import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { UndoForm } from "@/components/UndoToast";
 import { UserText } from "@/components/UserText";
 import { Window } from "@/components/Window";
+import { Badge, FocusModeShell } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { checkFeature } from "@/lib/policy";
@@ -82,10 +83,13 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
     },
   ];
 
+  const looseTasks = tasksOf(null);
+  const looseLeft = timeLeft(looseTasks);
+
   return (
     <div className="space-y-6">
       <FeatureReadOnlyBanner title="To-do list" decision={gate} />
-      <div className="flex items-end gap-4">
+      <div data-focus-hide="true" className="flex items-end gap-4">
         <Pxl mood="happy" size={56} />
         <div>
           <h1 className="font-pixel text-lg leading-relaxed text-title sm:text-xl">TO-DO LIST</h1>
@@ -115,13 +119,29 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
       >
         {block && <BlockView block={block} tasks={tasksOf(block.id)} now={now} choices={choices} readOnly={!gate.writable} />}
         {current === "loose" && (
-          <Window title="LOOSE TASKS" tour="todo-block">
-            <div className="space-y-4">
-              <p className="text-sm text-ink/80">Quick to-dos that don&apos;t belong to an exam. Move one into a block from its editor.</p>
-              {gate.writable && <QuickAdd block={null} />}
-              <TaskList tasks={tasksOf(null)} choices={choices} readOnly={!gate.writable} />
-            </div>
-          </Window>
+          <FocusModeShell
+            key="todo-loose"
+            title="Loose Tasks"
+            subtitle="Quick study checklist"
+            mode="study"
+            triggerLabel="Study Focus"
+            showTimer
+            statusSlot={
+              looseTasks.length > 0 ? (
+                <Badge tone={looseLeft.open === 0 ? "success" : "info"} className="font-mono">
+                  {looseLeft.done}/{looseTasks.length} done
+                </Badge>
+              ) : undefined
+            }
+          >
+            <Window title="LOOSE TASKS" tour="todo-block">
+              <div className="space-y-4">
+                <p className="text-sm text-ink/80">Quick to-dos that don&apos;t belong to an exam. Move one into a block from its editor.</p>
+                {gate.writable && <QuickAdd block={null} />}
+                <TaskList tasks={looseTasks} choices={choices} readOnly={!gate.writable} />
+              </div>
+            </Window>
+          </FocusModeShell>
         )}
         {current === "new" && (
           <Window title="NEW BLOCK" tour="todo-block">
@@ -142,84 +162,106 @@ export default async function TodoPage({ searchParams }: PageProps<"/todo">) {
 function BlockView({ block, tasks, now, choices, readOnly }: { block: TodoBlock; tasks: TodoTask[]; now: Date; choices: { id: string; name: string }[]; readOnly: boolean }) {
   const left = timeLeft(tasks);
   const when = examBadge(block.examAt, now);
+  const studySubtitle = block.examAt
+    ? when === "over"
+      ? "Exam passed"
+      : `Exam ${examCountdown(block.examAt, now)}`
+    : `${PRIORITY_LABEL[block.priority]} priority`;
+
   return (
-    <Window title={block.name.toUpperCase()} tour="todo-block">
-      <div className="space-y-4">
-        {/* Compact sticky-note summary strip */}
-        <div className="grid gap-2.5 sm:grid-cols-3">
-          <div className={`border-2 border-line p-2.5 text-sm ${when === "today" || when === "tomorrow" ? "bg-signal/15" : "bg-surface"}`}>
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-pixel text-[7px] text-ink/65">EXAM</span>
-              <span className={`${badge} ${PRIORITY_STYLE[block.priority].color}`}>{PRIORITY_LABEL[block.priority].toUpperCase()}</span>
-            </div>
-            {block.examAt ? (
-              <>
-                <p className="mt-1 font-semibold">
-                  {when === "over" ? "Exam passed" : `Exam ${examCountdown(block.examAt, now)}`}
-                </p>
-                <p className="text-xs text-ink/75">{weekdayTimeFmt.format(block.examAt)}</p>
-              </>
-            ) : (
-              <p className="mt-1 text-ink/70">No exam date set</p>
-            )}
-          </div>
-
-          <div className="border-2 border-line bg-surface p-2.5 text-sm">
-            <span className="font-pixel text-[7px] text-ink/65">STUDY LEFT</span>
-            <p className="mt-1 font-semibold">
-              {left.open === 0 ? (tasks.length ? "All done! ✓" : "No tasks yet") : left.minutes ? `⏱ ${minutesText(left.minutes)}` : "No estimates"}
-            </p>
-            <p className="text-xs text-ink/75">
-              {left.open > 0
-                ? `${left.open} open${left.unestimated > 0 && left.minutes > 0 ? ` · ${left.unestimated} unestimated` : ""}`
-                : tasks.length
-                  ? `${tasks.length}/${tasks.length} finished`
-                  : "Add tasks below"}
-            </p>
-          </div>
-
-          <div className="border-2 border-line bg-surface p-2.5 text-sm">
-            <span className="font-pixel text-[7px] text-ink/65">PROGRESS</span>
-            {tasks.length > 0 ? (
-              <div className="mt-1.5">
-                <Meter label="Progress" value={left.done} max={tasks.length}>
-                  {left.done}/{tasks.length} done
-                </Meter>
+    <FocusModeShell
+      key={`todo-${block.id}`}
+      title={block.name}
+      subtitle={studySubtitle}
+      mode="study"
+      triggerLabel="Study Focus"
+      showTimer
+      statusSlot={
+        tasks.length > 0 ? (
+          <Badge tone={left.open === 0 ? "success" : "info"} className="font-mono">
+            {left.done}/{tasks.length} done{left.open > 0 && left.minutes ? ` · ${minutesText(left.minutes)} left` : ""}
+          </Badge>
+        ) : undefined
+      }
+    >
+      <Window title={block.name.toUpperCase()} tour="todo-block">
+        <div className="space-y-4">
+          {/* Compact sticky-note summary strip */}
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            <div className={`border-2 border-line p-2.5 text-sm ${when === "today" || when === "tomorrow" ? "bg-signal/15" : "bg-surface"}`}>
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-pixel text-[7px] text-ink/65">EXAM</span>
+                <span className={`${badge} ${PRIORITY_STYLE[block.priority].color}`}>{PRIORITY_LABEL[block.priority].toUpperCase()}</span>
               </div>
-            ) : (
-              <p className="mt-1 text-ink/70">0/0 tasks</p>
-            )}
+              {block.examAt ? (
+                <>
+                  <p className="mt-1 font-semibold">
+                    {when === "over" ? "Exam passed" : `Exam ${examCountdown(block.examAt, now)}`}
+                  </p>
+                  <p className="text-xs text-ink/75">{weekdayTimeFmt.format(block.examAt)}</p>
+                </>
+              ) : (
+                <p className="mt-1 text-ink/70">No exam date set</p>
+              )}
+            </div>
+
+            <div className="border-2 border-line bg-surface p-2.5 text-sm">
+              <span className="font-pixel text-[7px] text-ink/65">STUDY LEFT</span>
+              <p className="mt-1 font-semibold">
+                {left.open === 0 ? (tasks.length ? "All done! ✓" : "No tasks yet") : left.minutes ? `⏱ ${minutesText(left.minutes)}` : "No estimates"}
+              </p>
+              <p className="text-xs text-ink/75">
+                {left.open > 0
+                  ? `${left.open} open${left.unestimated > 0 && left.minutes > 0 ? ` · ${left.unestimated} unestimated` : ""}`
+                  : tasks.length
+                    ? `${tasks.length}/${tasks.length} finished`
+                    : "Add tasks below"}
+              </p>
+            </div>
+
+            <div className="border-2 border-line bg-surface p-2.5 text-sm">
+              <span className="font-pixel text-[7px] text-ink/65">PROGRESS</span>
+              {tasks.length > 0 ? (
+                <div className="mt-1.5">
+                  <Meter label="Progress" value={left.done} max={tasks.length}>
+                    {left.done}/{tasks.length} done
+                  </Meter>
+                </div>
+              ) : (
+                <p className="mt-1 text-ink/70">0/0 tasks</p>
+              )}
+            </div>
           </div>
+
+          {!readOnly && when === "over" && (
+            <div data-focus-hide="true" className="space-y-2">
+              <Flash kind="info">Exam&apos;s over: archive it? Its tasks go with it, and you can restore it any time.</Flash>
+              <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
+            </div>
+          )}
+          {!readOnly && <QuickAdd block={block.id} />}
+          <TaskList tasks={tasks} choices={choices} readOnly={readOnly} />
+          {!readOnly && (
+            <details data-focus-hide="true" className="border-t-2 border-line/15 pt-3">
+              <summary className="chip">✎ EDIT BLOCK</summary>
+              <div className="mt-3 space-y-3">
+                <BlockForm block={{ id: block.id, name: block.name, priority: block.priority, examAt: block.examAt ? toAmmanInput(block.examAt) : "" }} />
+                <div className="flex flex-wrap gap-2">
+                  <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
+                  <form action={tidyAction}>
+                    <input type="hidden" name="block" value={block.id} />
+                    <input type="hidden" name="delete" value="1" />
+                    <ConfirmSubmit message={`Delete ${quoteText(block.name)} and its ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}? This can't be undone (archive keeps them).`}>
+                      DELETE BLOCK
+                    </ConfirmSubmit>
+                  </form>
+                </div>
+              </div>
+            </details>
+          )}
         </div>
-
-        {!readOnly && when === "over" && (
-          <div className="space-y-2">
-            <Flash kind="info">Exam&apos;s over: archive it? Its tasks go with it, and you can restore it any time.</Flash>
-            <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
-          </div>
-        )}
-        {!readOnly && <QuickAdd block={block.id} />}
-        <TaskList tasks={tasks} choices={choices} readOnly={readOnly} />
-        {!readOnly && (
-          <details className="border-t-2 border-line/15 pt-3">
-            <summary className="chip">✎ EDIT BLOCK</summary>
-            <div className="mt-3 space-y-3">
-              <BlockForm block={{ id: block.id, name: block.name, priority: block.priority, examAt: block.examAt ? toAmmanInput(block.examAt) : "" }} />
-              <div className="flex flex-wrap gap-2">
-                <TidyButton block={block.id} archived="1" label="ARCHIVE BLOCK" />
-                <form action={tidyAction}>
-                  <input type="hidden" name="block" value={block.id} />
-                  <input type="hidden" name="delete" value="1" />
-                  <ConfirmSubmit message={`Delete ${quoteText(block.name)} and its ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}? This can't be undone (archive keeps them).`}>
-                    DELETE BLOCK
-                  </ConfirmSubmit>
-                </form>
-              </div>
-            </div>
-          </details>
-        )}
-      </div>
-    </Window>
+      </Window>
+    </FocusModeShell>
   );
 }
 

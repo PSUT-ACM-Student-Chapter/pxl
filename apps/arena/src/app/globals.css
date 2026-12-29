@@ -1126,6 +1126,10 @@ main#main:has([data-wide-workspace="true"]) {
   padding-bottom: calc(2.5rem + env(safe-area-inset-bottom));
 }
 
+:root[data-focus-mode="on"] main#main:has([data-focus-wide="true"]) {
+  max-width: 72rem;
+}
+
 :root[data-focus-mode="on"] [data-focus-grid="true"] {
   display: block !important;
 }

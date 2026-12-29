@@ -25,7 +25,10 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
     <div className="space-y-4">
       {typeof e === "string" && <Flash>{e}</Flash>}
       {unrated && <Flash kind="info">You&apos;ve had 3 rated duels with them this week, so this one is unrated.</Flash>}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div
+        data-focus-hide={contestSession ? undefined : "true"}
+        className="flex flex-wrap items-center justify-between gap-2"
+      >
         <div>
           {contestSession && (
             <span className="inline-flex items-center gap-1.5 border-2 border-signal bg-signal/10 px-2.5 py-1 font-mono text-xs font-bold text-signal">
@@ -38,7 +41,7 @@ export default async function DuelPage({ params, searchParams }: PageProps<"/due
             Open PXL IDE (Verified) ↗
           </a>
           {contestSession && canProctor && (
-            <Link href={`/contest-mode/${contestSession.id}`} className="chip">
+            <Link href={`/contest-mode/${contestSession.id}`} data-focus-hide="true" className="chip">
               ● Contest Audit &amp; Replay
             </Link>
           )}
