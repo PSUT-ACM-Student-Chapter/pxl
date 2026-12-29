@@ -244,59 +244,85 @@ export function SolvesListClient({
         </span>
       </div>
 
-      {/* Problem rows */}
+      {/* Problem rows: mobile stacked cards (< md) + compact desktop list (md+) */}
       {shown.length === 0 ? (
         <Empty>nothing matches those filters.</Empty>
       ) : (
-        <ul className="divide-y-2 divide-ink/10">
-          {shown.map((s) => (
-            <li key={s.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm">
-              <span className="w-12 shrink-0 font-term text-lg font-semibold" style={{ color: s.rating ? rankInk(s.rating) : undefined }}>
-                {s.rating ?? "?"}
-              </span>
-              <a href={problemHref(s.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-medium hover:underline">
-                {s.key.replace("-", "")} · {s.name}
-              </a>
-              {s.wrong !== null && (
-                <span
-                  className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 font-pixel text-[8px] ${
-                    s.wrong === 0
-                      ? "border-phosphor/60 bg-phosphor/10 text-acm-dark"
-                      : s.wrong >= 3
-                        ? "border-signal/60 bg-signal/10 text-signal"
-                        : "border-amber/70 bg-amber/15 text-ink"
-                  }`}
-                  title={s.wrong === 0 ? "Solved on first attempt" : `${s.wrong} wrong attempt${s.wrong === 1 ? "" : "s"} before AC`}
-                >
-                  {s.wrong === 0 ? "1ST TRY" : `${s.wrong} WA${s.wrong === 1 ? "" : "s"}`}
-                </span>
-              )}
-              <div className="hidden flex-wrap gap-1 md:flex">
-                {s.tags
-                  .filter((t) => t !== "*special")
-                  .slice(0, 3)
-                  .map((t) => (
-                    <button
-                      key={t}
-                      type="button"
-                      onClick={() => {
-                        setTag(tag === t ? "" : t);
-                        setPage(1);
-                      }}
-                      className={`border px-1.5 py-0.5 text-[11px] hover:bg-beige ${tag === t ? "border-acm bg-sky text-title" : "border-line/40 bg-surface text-ink/80"}`}
+        <ul className="space-y-2.5 md:space-y-0 md:divide-y-2 md:divide-ink/10">
+          {shown.map((s) => {
+            const visibleTags = s.tags.filter((t) => t !== "*special").slice(0, 3);
+            const waTone =
+              s.wrong === 0
+                ? "border-phosphor/60 bg-phosphor/10 text-acm-dark"
+                : (s.wrong ?? 0) >= 3
+                  ? "border-signal/60 bg-signal/10 text-signal"
+                  : "border-amber/70 bg-amber/15 text-ink";
+            return (
+              <li
+                key={s.key}
+                className="rounded-[2px] border-2 border-line-soft bg-surface p-3 shadow-[2px_2px_0_0_var(--color-shadow)] md:flex md:flex-wrap md:items-center md:gap-x-3 md:gap-y-1 md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-1.5 md:shadow-none text-sm"
+              >
+                <div className="flex items-start justify-between gap-2 md:contents">
+                  <div className="flex min-w-0 flex-1 items-baseline gap-2 md:contents">
+                    <span
+                      className="w-12 shrink-0 font-term text-lg font-semibold tabular-nums"
+                      style={{ color: s.rating ? rankInk(s.rating) : undefined }}
                     >
-                      {t}
-                    </button>
-                  ))}
-              </div>
-              {s.viewerSolved && (
-                <span className="border border-phosphor/70 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
-                  ✓ SOLVED
-                </span>
-              )}
-              <span className="shrink-0 font-term text-lg text-ink/75">{ago(s.at, now)}</span>
-            </li>
-          ))}
+                      {s.rating ?? "?"}
+                    </span>
+                    <a
+                      href={problemHref(s.key)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-w-0 flex-1 line-clamp-2 font-medium text-title hover:underline md:line-clamp-none md:truncate md:text-ink"
+                    >
+                      {s.key.replace("-", "")} · {s.name}
+                    </a>
+                  </div>
+                  <span className="shrink-0 font-term text-base text-ink/75 md:hidden">{ago(s.at, now)}</span>
+                </div>
+
+                {/* Metadata + tags row (always visible on mobile cards; inline on md+) */}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 md:mt-0 md:contents">
+                  {s.wrong !== null && (
+                    <span
+                      className={`shrink-0 rounded-[3px] border px-1.5 py-0.5 font-pixel text-[8px] ${waTone}`}
+                      title={s.wrong === 0 ? "Solved on first attempt" : `${s.wrong} wrong attempt${s.wrong === 1 ? "" : "s"} before AC`}
+                    >
+                      {s.wrong === 0 ? "1ST TRY" : `${s.wrong} WA${s.wrong === 1 ? "" : "s"}`}
+                    </span>
+                  )}
+                  {visibleTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {visibleTags.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          aria-pressed={tag === t}
+                          onClick={() => {
+                            setTag(tag === t ? "" : t);
+                            setPage(1);
+                          }}
+                          className={`inline-flex cursor-pointer items-center border px-1.5 py-0.5 text-[11px] pointer-coarse:min-h-10 pointer-coarse:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber hover:bg-subtle hover:text-title ${
+                            tag === t ? "border-acm bg-sky text-title" : "border-line/40 bg-panel text-ink/80 md:bg-surface"
+                          }`}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {s.viewerSolved && (
+                    <span className="border border-phosphor/70 bg-phosphor/15 px-1.5 py-0.5 font-pixel text-[8px] text-acm-dark">
+                      ✓ SOLVED
+                    </span>
+                  )}
+                </div>
+
+                <span className="hidden shrink-0 font-term text-lg text-ink/75 md:inline">{ago(s.at, now)}</span>
+              </li>
+            );
+          })}
         </ul>
       )}
 

@@ -144,11 +144,6 @@ export async function cancelCheck() {
   revalidatePath("/");
 }
 
-const settingsSchema = z.object({
-  batch: z.coerce.number().int().min(BATCH_MIN_YEAR).max(new Date().getFullYear()),
-  hidden: z.boolean(),
-});
-
 const onboardingTrackSchema = z.string().trim().regex(/^[a-z0-9-]{1,40}$/);
 
 /** Inline Step 2 action for the Home onboarding card: saves batch + optional self-selected training track without navigating away. */
@@ -223,17 +218,17 @@ export async function saveOnboardingProfile(_prev: FormState, form: FormData): P
   return { ok: trackSlug ? "Saved your batch and training track!" : "Saved your batch!" };
 }
 
-export async function saveSettings(_prev: FormState, form: FormData): Promise<FormState> {
+export async function saveBatch(_prev: FormState, form: FormData): Promise<FormState> {
   const user = await requireUser();
-  const parsed = settingsSchema.safeParse({ batch: String(form.get("batch") ?? ""), hidden: form.get("hidden") === "on" });
+  const parsed = z.coerce.number().int().min(BATCH_MIN_YEAR).max(new Date().getFullYear()).safeParse(String(form.get("batch") ?? ""));
   if (!parsed.success) return { error: "Pick your batch (the year you joined PSUT)." };
-  await db.update(users).set({ batch: parsed.data.batch, hidden: parsed.data.hidden }).where(eq(users.id, user.id));
-  if (user.batch !== parsed.data.batch) {
+  await db.update(users).set({ batch: parsed.data }).where(eq(users.id, user.id));
+  if (user.batch !== parsed.data) {
     trackServer(
       user.id,
       "batch_selected",
-      { batch: parsed.data.batch, is_first_time: user.batch == null },
-      { isTestAccount: Boolean(user.testExpiresAt), $set: { batch: parsed.data.batch } },
+      { batch: parsed.data, is_first_time: user.batch == null },
+      { isTestAccount: Boolean(user.testExpiresAt), $set: { batch: parsed.data } },
     );
   }
   bustTag("boards");
@@ -244,10 +239,29 @@ export async function saveSettings(_prev: FormState, form: FormData): Promise<Fo
       console.error("[me] wrapped profile refresh failed", e);
     }
   });
-  revalidatePath("/", "layout");
-  // Straight to your batch's scoreboard: see who you're up against.
-  if (user.cfHandle && !parsed.data.hidden) redirect(`/leaderboard?scope=batch:${parsed.data.batch}&joined=1`);
-  return { ok: "Saved." };
+  revalidatePath("/me");
+  revalidatePath("/");
+  if (user.cfHandle) revalidatePath(`/u/${user.cfHandle}`);
+  if (user.cfHandle && !user.hidden) redirect(`/leaderboard?scope=batch:${parsed.data}&joined=1`);
+  return { ok: "Batch saved." };
+}
+
+export async function savePrivacy(_prev: FormState, form: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const hidden = form.get("hidden") === "on";
+  await db.update(users).set({ hidden }).where(eq(users.id, user.id));
+  bustTag("boards");
+  after(async () => {
+    try {
+      await onMemberWrappedProfileChanged(user.id);
+    } catch (e) {
+      console.error("[me] wrapped profile refresh failed", e);
+    }
+  });
+  revalidatePath("/me");
+  revalidatePath("/");
+  if (user.cfHandle) revalidatePath(`/u/${user.cfHandle}`);
+  return { ok: hidden ? "You are now hidden from public scoreboards and profiles." : "Your profile is visible on public scoreboards." };
 }
 
 export async function logoutEverywhere() {

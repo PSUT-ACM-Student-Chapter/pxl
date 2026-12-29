@@ -11,7 +11,7 @@ import {
   type NotifyCategory,
   type NotifyPrefs,
 } from "@/lib/notify-rules";
-import { confirmCheck, connectApiKey, saveNotificationPrefs, saveSettings, startCheck, type FormState } from "./actions";
+import { confirmCheck, connectApiKey, saveBatch, saveNotificationPrefs, savePrivacy, startCheck, type FormState } from "./actions";
 
 export function StartCheckForm({ current }: { current?: string | null }) {
   const [state, action] = useActionState<FormState, FormData>(startCheck, undefined);
@@ -41,46 +41,59 @@ export function ConfirmCheckForm() {
 /** Intake years to pick from, newest first. */
 const YEARS = Array.from({ length: new Date().getFullYear() - BATCH_MIN_YEAR + 1 }, (_, i) => new Date().getFullYear() - i);
 
-export function SettingsForm({
+export function BatchForm({
   batch,
   batchInferred = false,
-  hidden,
 }: {
   batch: number | null;
   batchInferred?: boolean;
-  hidden: boolean;
 }) {
-  const [state, action] = useActionState<FormState, FormData>(saveSettings, undefined);
+  const [state, action] = useActionState<FormState, FormData>(saveBatch, undefined);
   return (
-    <form action={action} className="space-y-4">
+    <form action={action} className="space-y-3">
       <div>
-        <label className="label block" htmlFor="batch">
-          Batch (the year you joined PSUT)
+        <label className="label block" htmlFor="batch-select">
+          University batch (year you joined PSUT)
         </label>
-        <select id="batch" name="batch" required defaultValue={batch ?? ""} aria-describedby="batch-help" className="field mt-1 max-w-48 scroll-mt-28">
-          <option value="" disabled>
-            Pick your batch
-          </option>
-          {YEARS.map((y) => (
-            <option key={y} value={y}>
-              {y}
+        <div className="mt-1 flex flex-wrap items-center gap-3">
+          <select id="batch-select" name="batch" required defaultValue={batch ?? ""} aria-describedby="batch-help" className="field max-w-48 scroll-mt-28">
+            <option value="" disabled>
+              Pick your batch
             </option>
-          ))}
-        </select>
-        <p id="batch-help" className="mt-1 text-xs text-ink/75">
+            {YEARS.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+          <SubmitButton pendingText="SAVING…">SAVE BATCH</SubmitButton>
+        </div>
+        <p id="batch-help" className="mt-1.5 text-xs text-ink/75">
           {batchInferred
-            ? "Detected from your PSUT email — change if needed, then press SAVE to join your batch's scoreboard."
-            : "Required. It puts you on your batch's scoreboard, and saving takes you there."}
+            ? "Detected from your PSUT email — confirm or change it to join your batch's scoreboard."
+            : "Places you on your batch's scoreboard so you can compare progress with your year."}
         </p>
       </div>
-      <label className="flex items-start gap-3">
-        <input type="checkbox" name="hidden" defaultChecked={hidden} className="mt-1 h-5 w-5 accent-acm" />
+      {state?.error && <Flash>{state.error}</Flash>}
+      {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
+    </form>
+  );
+}
+
+export function PrivacyForm({ hidden }: { hidden: boolean }) {
+  const [state, action] = useActionState<FormState, FormData>(savePrivacy, undefined);
+  return (
+    <form action={action} className="space-y-3">
+      <label className="flex cursor-pointer items-start gap-3">
+        <input type="checkbox" name="hidden" defaultChecked={hidden} className="mt-0.5 h-5 w-5 accent-acm" />
         <span>
-          <strong>Hide me from public scoreboards and profiles.</strong>
-          <span className="block text-xs text-ink/70">You still see your own stats and can still duel.</span>
+          <strong className="text-sm text-title">Hide me from public scoreboards and profiles</strong>
+          <span className="block text-xs text-ink/70">
+            You still see your own stats, practice normally, and can still challenge friends to duels.
+          </span>
         </span>
       </label>
-      <SubmitButton>SAVE</SubmitButton>
+      <SubmitButton pendingText="SAVING…">SAVE PRIVACY</SubmitButton>
       {state?.error && <Flash>{state.error}</Flash>}
       {state?.ok && <Flash kind="ok">{state.ok}</Flash>}
     </form>

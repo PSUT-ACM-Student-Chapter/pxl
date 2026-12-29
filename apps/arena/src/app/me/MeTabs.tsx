@@ -12,13 +12,23 @@ const PILL_OK = `${PILL_BASE} border-line/45 bg-phosphor/20 text-title hover:bor
 const PILL_INFO = `${PILL_BASE} border-acm/50 bg-acm/12 text-title hover:border-acm`;
 const PILL_MUTED = `${PILL_BASE} border-line-soft bg-panel text-ink/80 hover:border-line hover:text-title`;
 
+function focusAnchor(anchor: string) {
+  const el = document.getElementById(anchor);
+  if (!el) return;
+  if (anchor === "apikey") {
+    const details = document.getElementById("apikey-details");
+    if (details instanceof HTMLDetailsElement) details.open = true;
+  }
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 export function MeTabs({
   initialTab,
   showGuidedSetup = true,
   status,
-  accountsContent,
   profileContent,
   notificationsContent,
+  appearanceContent,
 }: {
   initialTab: MeTabId;
   showGuidedSetup?: boolean;
@@ -27,10 +37,11 @@ export function MeTabs({
     hasDiscord: boolean;
     batch: number | null;
     hasApiKey: boolean;
+    hidden: boolean;
   };
-  accountsContent: ReactNode;
   profileContent: ReactNode;
   notificationsContent: ReactNode;
+  appearanceContent: ReactNode;
 }) {
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab");
@@ -44,7 +55,7 @@ export function MeTabs({
     const anchor = pendingAnchorRef.current;
     if (!anchor) return;
     pendingAnchorRef.current = null;
-    document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    focusAnchor(anchor);
   }, [tab]);
 
   // Keep tab in sync when navigating via /me?tab=... or /me#<hash> (including PXL Tour & soft router.push).
@@ -53,14 +64,14 @@ export function MeTabs({
       const parsed = tabFromHash(window.location.hash);
       if (parsed) {
         if (activeTabRef.current === parsed.tab) {
-          document.getElementById(parsed.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          focusAnchor(parsed.anchor);
         } else {
           pendingAnchorRef.current = parsed.anchor;
           setTab(parsed.tab);
         }
         return;
       }
-      const next = tabParam ? resolveMeTab(tabParam) : initialTab;
+      const next = resolveMeTab(tabParam ?? undefined);
       if (activeTabRef.current !== next) setTab(next);
     };
     const t = setTimeout(applyFromLocation, 0);
@@ -69,12 +80,12 @@ export function MeTabs({
       clearTimeout(t);
       window.removeEventListener("hashchange", applyFromLocation);
     };
-  }, [tabParam, initialTab]);
+  }, [tabParam]);
 
   const switchTab = (next: MeTabId, anchor?: string) => {
     if (anchor) {
       if (activeTabRef.current === next) {
-        document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        focusAnchor(anchor);
       } else {
         pendingAnchorRef.current = anchor;
       }
@@ -83,7 +94,7 @@ export function MeTabs({
     setTab(next);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
-      if (next === "accounts") url.searchParams.delete("tab");
+      if (next === "profile") url.searchParams.delete("tab");
       else url.searchParams.set("tab", next);
       url.hash = "";
       window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
@@ -92,17 +103,40 @@ export function MeTabs({
   };
 
   const incomplete = !status.cfHandle || !status.hasDiscord;
+  const profileDoneCount = Number(Boolean(status.cfHandle)) + Number(status.batch != null);
 
-  const tabs: { id: MeTabId; icon: string; label: string; badge?: string }[] = [
+  const tabs: { id: MeTabId; icon: string; label: string; shortLabel: string; badge?: string }[] = [
     {
-      id: "accounts",
-      icon: "🔗",
-      label: "Accounts",
-      badge: `${Number(Boolean(status.cfHandle)) + Number(status.hasDiscord)}/2`,
+      id: "profile",
+      icon: "👤",
+      label: "Profile & Handle",
+      shortLabel: "Profile",
+      badge: `${profileDoneCount}/2`,
     },
-    { id: "profile", icon: "⚙", label: "Profile & Preferences" },
-    { id: "notifications", icon: "🔔", label: "Notifications" },
+    {
+      id: "notifications",
+      icon: "🔔",
+      label: "Notifications & Accounts",
+      shortLabel: "Alerts & Discord",
+      badge: status.hasDiscord ? "Discord ✓" : undefined,
+    },
+    {
+      id: "appearance",
+      icon: "🎨",
+      label: "Appearance & Privacy",
+      shortLabel: "Appearance",
+      badge: status.hidden ? "Hidden" : undefined,
+    },
   ];
+
+  useEffect(() => {
+    const idx = tabs.findIndex((t) => t.id === tab);
+    if (idx >= 0) {
+      tabRefs.current[idx]?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+    // Only scroll tab strip when active tab ID changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, idx: number) {
     let nextIdx: number | null = null;
@@ -125,19 +159,11 @@ export function MeTabs({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
-            onClick={() => switchTab("accounts", "handle")}
+            onClick={() => switchTab("profile", "handle")}
             className={status.cfHandle ? PILL_OK : PILL_MUTED}
           >
             <span aria-hidden>{status.cfHandle ? "✓" : "○"}</span>
             <span>{status.cfHandle ? `CF: ${status.cfHandle}` : "Codeforces"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchTab("accounts", "discord")}
-            className={status.hasDiscord ? PILL_OK : PILL_MUTED}
-          >
-            <span aria-hidden>{status.hasDiscord ? "✓" : "○"}</span>
-            <span>Discord</span>
           </button>
           <button
             type="button"
@@ -153,10 +179,18 @@ export function MeTabs({
               </>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => switchTab("notifications", "discord")}
+            className={status.hasDiscord ? PILL_OK : PILL_MUTED}
+          >
+            <span aria-hidden>{status.hasDiscord ? "✓" : "○"}</span>
+            <span>Discord</span>
+          </button>
           {status.cfHandle && (
             <button
               type="button"
-              onClick={() => switchTab("accounts", "apikey")}
+              onClick={() => switchTab("appearance", "apikey")}
               className={status.hasApiKey ? PILL_OK : PILL_MUTED}
             >
               <span aria-hidden>{status.hasApiKey ? "🔑" : "○"}</span>
@@ -172,7 +206,7 @@ export function MeTabs({
         )}
       </Card>
 
-      {/* Unified Calm Retro tab bar with WAI-ARIA keyboard navigation */}
+      {/* Unified Calm Retro 3-tab bar with WAI-ARIA keyboard navigation */}
       <div className="overflow-x-auto">
         <div role="tablist" aria-label="Settings sections" className="flex min-w-max gap-1 border-b-2 border-line-soft">
           {tabs.map((t, idx) => {
@@ -196,7 +230,8 @@ export function MeTabs({
                 <span aria-hidden className="text-base leading-none">
                   {t.icon}
                 </span>
-                <span>{t.label}</span>
+                <span className="sm:hidden">{t.shortLabel}</span>
+                <span className="hidden sm:inline">{t.label}</span>
                 {t.badge && <span className={tabCountClasses(active)}>{t.badge}</span>}
               </button>
             );
@@ -206,9 +241,9 @@ export function MeTabs({
 
       {/* Active tab panel */}
       <div id={`me-panel-${tab}`} role="tabpanel" aria-labelledby={`me-tab-${tab}`} className="space-y-5">
-        {tab === "accounts" && accountsContent}
         {tab === "profile" && profileContent}
         {tab === "notifications" && notificationsContent}
+        {tab === "appearance" && appearanceContent}
       </div>
     </div>
   );

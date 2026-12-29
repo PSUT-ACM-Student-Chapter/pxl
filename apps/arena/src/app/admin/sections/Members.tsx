@@ -138,7 +138,7 @@ export async function Members({
         {rows.length === 0 ? (
           <p className="py-6 font-term text-xl text-ink/70">&gt; nobody matches these filters.</p>
         ) : (
-          <ul className="divide-y-2 divide-ink/15">
+          <ul className="mt-3 space-y-3 md:mt-0 md:space-y-0 md:divide-y-2 md:divide-ink/15">
             {rows.map((m) => {
               const memberRoleSlugs = new Set(assignedMap.get(m.id) ?? []);
               if (m.isAdmin) memberRoleSlugs.add("admin");
@@ -154,7 +154,10 @@ export async function Members({
                 memberRoles.some((r) => r.isSuper || r.capabilities.includes("*"));
 
               return (
-                <li key={m.id} className="py-3">
+                <li
+                  key={m.id}
+                  className="rounded-[2px] border-2 border-line-soft bg-surface p-3 shadow-[2px_2px_0_0_var(--color-shadow)] md:rounded-none md:border-0 md:bg-transparent md:px-0 md:py-3 md:shadow-none"
+                >
                   <div className="grid items-center gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto]">
                     {/* Identity */}
                     <div className="flex min-w-0 items-center gap-3">
@@ -166,69 +169,84 @@ export async function Members({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-baseline gap-x-2">
                           {m.cfHandle ? <Handle handle={m.cfHandle} rating={m.cfRating} /> : <span className="font-semibold text-ink/65">unlinked</span>}
-                          <span className="truncate text-sm font-medium">{m.name}</span>
-                          {m.id === me.id && <span className="bg-phosphor px-1 font-pixel text-[7px]">YOU</span>}
+                          <span className="truncate text-sm font-medium text-title md:text-ink">{m.name}</span>
+                          {m.id === me.id && <span className="bg-phosphor px-1 font-pixel text-[7px] text-console">YOU</span>}
                         </div>
                         <p className="truncate text-xs text-ink/70">{m.email}</p>
                       </div>
                     </div>
 
-                    {/* Metadata columns */}
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                      <span className="border border-line/50 bg-panel px-1.5 py-0.5 font-semibold">
-                        {kindLabel(m.kind)}
-                        {m.batch ? ` · ${m.batch}` : ""}
-                      </span>
-                      <span className="font-term text-base text-ink/80">
-                        {m.cfRating != null ? `CF ${m.cfRating}` : "unrated"}
-                      </span>
-                      {m.skillTier && (
-                        <span
-                          className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${
-                            m.skillTier === "easy"
-                              ? "bg-phosphor/30 text-ink"
-                              : m.skillTier === "hard"
-                                ? "bg-signal/25 text-ink"
-                                : "bg-amber/40 text-ink"
-                          }`}
-                        >
-                          {m.skillTier}
+                    {/* Metadata: structured key/value grid on mobile cards, inline flow on desktop */}
+                    <div className="grid grid-cols-2 gap-2 border-t border-line-soft pt-2 text-xs md:flex md:flex-wrap md:items-center md:gap-x-3 md:gap-y-1 md:border-0 md:pt-0">
+                      <div className="md:contents">
+                        <span className="block font-mono text-[10px] uppercase text-ink/70 md:hidden">Type &amp; Batch</span>
+                        <span className="inline-block border border-line/50 bg-panel px-1.5 py-0.5 font-semibold">
+                          {kindLabel(m.kind)}
+                          {m.batch ? ` · ${m.batch}` : ""}
                         </span>
+                      </div>
+                      <div className="md:contents">
+                        <span className="block font-mono text-[10px] uppercase text-ink/70 md:hidden">Codeforces</span>
+                        <span className="font-term text-base text-ink/80">
+                          {m.cfRating != null ? `CF ${m.cfRating}` : "unrated"}
+                        </span>
+                      </div>
+                      {(m.skillTier || (m.cohortTags && m.cohortTags.length > 0) || m.discordId) && (
+                        <div className="col-span-2 flex flex-wrap items-center gap-1.5 md:contents">
+                          {m.skillTier && (
+                            <span
+                              className={`px-1.5 py-0.5 font-pixel text-[7px] uppercase ${
+                                m.skillTier === "easy"
+                                  ? "bg-phosphor/30 text-ink"
+                                  : m.skillTier === "hard"
+                                    ? "bg-signal/25 text-ink"
+                                    : "bg-amber/40 text-ink"
+                              }`}
+                            >
+                              {m.skillTier}
+                            </span>
+                          )}
+                          {m.cohortTags?.slice(0, 2).map((tag) => (
+                            <span key={tag} className="bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/80">
+                              {tag}
+                            </span>
+                          ))}
+                          {m.cohortTags && m.cohortTags.length > 2 && (
+                            <span
+                              title={m.cohortTags.slice(2).join(", ")}
+                              className="bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/70"
+                            >
+                              +{m.cohortTags.length - 2}
+                            </span>
+                          )}
+                          {m.discordId && <span className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-acm-dark">DC ✓</span>}
+                        </div>
                       )}
-                      {m.cohortTags?.slice(0, 2).map((tag) => (
-                        <span key={tag} className="bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/80">
-                          {tag}
-                        </span>
-                      ))}
-                      {m.cohortTags && m.cohortTags.length > 2 && (
-                        <span
-                          title={m.cohortTags.slice(2).join(", ")}
-                          className="bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/70"
-                        >
-                          +{m.cohortTags.length - 2}
-                        </span>
-                      )}
-                      {m.discordId && <span className="bg-acm/15 px-1.5 py-0.5 font-pixel text-[7px] text-acm-dark">DC ✓</span>}
-                      <span className="font-term text-sm text-ink/65">
+                      <span className="col-span-2 font-term text-sm text-ink/65 md:col-span-1">
                         {m.lastSolvedAt ? `active ${fullDateFmt.format(m.lastSolvedAt)}` : `joined ${fullDateFmt.format(m.createdAt)}`}
                       </span>
                     </div>
 
                     {/* Roles + status tags */}
-                    <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
-                      {memberRoles.map((r) => (
-                        <span key={r.slug} className={`px-1.5 py-0.5 font-pixel text-[7px] ${r.color}`}>
-                          {r.name.toUpperCase()}
-                        </span>
-                      ))}
-                      {m.banned && <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] text-white">BANNED</span>}
-                      {m.hidden && <span className="bg-beige px-1.5 py-0.5 font-pixel text-[7px]">HIDDEN</span>}
-                    </div>
+                    {(memberRoles.length > 0 || m.banned || m.hidden) && (
+                      <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
+                        {memberRoles.map((r) => (
+                          <span key={r.slug} className={`px-1.5 py-0.5 font-pixel text-[7px] ${r.color}`}>
+                            {r.name.toUpperCase()}
+                          </span>
+                        ))}
+                        {m.banned && <span className="bg-signal px-1.5 py-0.5 font-pixel text-[7px] text-white">BANNED</span>}
+                        {m.hidden && <span className="bg-beige px-1.5 py-0.5 font-pixel text-[7px] text-console">HIDDEN</span>}
+                      </div>
+                    )}
                   </div>
 
                   {/* Collapsible management drawer */}
-                  <details className="mt-2">
-                    <summary className="chip cursor-pointer text-xs">MANAGE ▾</summary>
+                  <details className="group mt-2.5 border-t border-line-soft pt-2 md:mt-2 md:border-0 md:pt-0">
+                    <summary className="chip inline-flex cursor-pointer list-none items-center text-xs pointer-coarse:min-h-10 [&::-webkit-details-marker]:hidden">
+                      <span className="group-open:hidden">MANAGE ▾</span>
+                      <span className="hidden group-open:inline">CLOSE ▴</span>
+                    </summary>
                     <div className="mt-2.5 grid gap-4 border-2 border-line bg-panel p-3 lg:grid-cols-3">
                       {/* Column 1: Profile */}
                       <div className="space-y-2.5">
