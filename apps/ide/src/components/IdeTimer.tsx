@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import { currentTimer, timerKey, timerTotal, toggleTimer, type TimerState } from "@/lib/ide";
 
 export const AUTO_TIMER_KEY = "pxl-ide:auto-timer";
@@ -74,6 +75,7 @@ export function IdeTimer({
       }
       setTimer({ key: current.key, t: next });
       setNow(n);
+      captureIdeEvent("ide_timer_started", { source: "auto" });
     }, 0);
     return () => clearTimeout(id);
   }, [startSignal, fileId, controlled, value, onChange]);
@@ -87,6 +89,9 @@ export function IdeTimer({
           ? timer
           : load(fileId, n);
     const next = toggleTimer(t, n);
+    if (t.since === null && next.since !== null) {
+      captureIdeEvent("ide_timer_started", { source: "manual" });
+    }
     if (onChange) {
       onChange(next);
       setTimer({ key, t: next });

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, useTransition } from "react";
 import { ConfirmModal } from "@/components/ConfirmButton";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { showUndoToast } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { Button, Card } from "@/components/ui";
@@ -558,12 +559,37 @@ export function HomeBlocks({
           </div>
         </Card>
       ) : (
-        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0">
+        <div
+          className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 [&>*]:min-w-0"
+          onClick={(e) => {
+            const target = e.target instanceof Element ? e.target.closest("a, button") : null;
+            if (!target) return;
+            if (
+              target.matches(":disabled") ||
+              target.getAttribute("aria-disabled") === "true" ||
+              target.closest("[data-home-non-cta]")
+            ) {
+              return;
+            }
+            const container = target.closest("[data-home-block]");
+            const blockId = container?.getAttribute("data-home-block");
+            if (blockId) {
+              captureArenaEvent("home_cta_clicked", {
+                block: blockId,
+                element: target.tagName.toLowerCase(),
+              });
+            }
+          }}
+        >
           {visibleIds.map((id) => {
             const block = blocks[id]!;
             const isFull = HOME_BLOCK_META[id].span === "full";
             return (
-              <div key={id} className={`min-w-0 ${isFull ? "md:col-span-2 lg:col-span-3" : ""}`}>
+              <div
+                key={id}
+                data-home-block={id}
+                className={`min-w-0 ${isFull ? "md:col-span-2 lg:col-span-3" : ""}`}
+              >
                 <Window title={block.title} className={`h-full ${block.className ?? ""}`} bodyClassName={block.bodyClassName}>
                   {block.content}
                 </Window>

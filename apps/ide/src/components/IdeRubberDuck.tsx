@@ -15,6 +15,7 @@ import {
 import { BO_DUCK_PROFILE, matchesBoSecretQuery, replyAsBo } from "@/lib/panda";
 import { CatFace, CatSprite, RubberDuckSprite } from "./CatSprite";
 import { PandaFace, PandaSprite } from "./PandaSprite";
+import { captureIdeEvent } from "./PostHogAnalytics";
 
 type ActiveDuckBuddyId = RunReactionBuddyId;
 
@@ -158,6 +159,7 @@ function IdeRubberDuckBody({
       { id: userId, sender: "user", text },
       { id: buddyId, sender: "buddy", buddy: activeBuddy, text: reply },
     );
+    captureIdeEvent("ide_rubber_duck_used", { action: "message", buddy: activeBuddy });
     setDraft("");
     inputRef.current?.focus();
   };
@@ -180,6 +182,7 @@ function IdeRubberDuckBody({
     setCelebrating(true);
     const id = nextIdRef.current++;
     appendMessages({ id, sender: "buddy", buddy, text: profile.celebration });
+    captureIdeEvent("ide_rubber_duck_used", { action: "solved", buddy });
   };
 
   const handleReset = () => {

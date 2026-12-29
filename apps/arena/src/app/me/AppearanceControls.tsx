@@ -1,6 +1,12 @@
 "use client";
 
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import {
+  normalizeThemePreference,
+  resolveThemeMode,
+  sanitizePostHogPath,
+} from "@pxl/analytics/config";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { savePref, setHtmlData } from "@/components/nav/prefs";
 import type { Look } from "@/lib/looks";
 
@@ -68,10 +74,22 @@ export function AppearanceControls({
   }, []);
 
   const pickTheme = (next: Theme) => {
+    const changed = next !== theme;
+    const fromPref = normalizeThemePreference(theme);
+    const toPref = normalizeThemePreference(next);
     setTheme(next);
     setHtmlData("theme", next);
     savePref("pxl-theme", next);
     document.dispatchEvent(new CustomEvent<Theme>("pxl:theme", { detail: next }));
+    if (changed) {
+      const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+      captureArenaEvent("theme_toggled", {
+        from_preference: fromPref,
+        to_preference: toPref,
+        resolved_theme: resolveThemeMode(toPref, prefersDark),
+        pathname: sanitizePostHogPath(window.location.pathname) ?? "/",
+      });
+    }
   };
 
   const onRadioKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {

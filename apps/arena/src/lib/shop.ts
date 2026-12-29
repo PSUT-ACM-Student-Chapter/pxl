@@ -74,7 +74,16 @@ export type ShopErrorCode =
   | "pool_empty"
   | "invalid";
 
-type Result = { ok: true; message: string } | { ok: false; error: string; code?: ShopErrorCode };
+type BuyMeta = {
+  rarity: string;
+  price: number;
+  wasFeatured: boolean;
+  balanceAfter: number;
+};
+
+type Result =
+  | { ok: true; message: string; meta?: BuyMeta }
+  | { ok: false; error: string; code?: ShopErrorCode; gpShortfall?: number };
 
 /** Every item with today's price, and whether it's on sale (holiday and season items only on their holidays and seasons). */
 export function shopCatalog(now = new Date()) {
@@ -293,6 +302,7 @@ export async function buy(userId: string, itemId: string): Promise<Result> {
       return {
         ok: false as const,
         code: "insufficient_gp" as const,
+        gpShortfall: item.cost - balance,
         error: `You need ${item.cost - balance} more GP. Solve Daily Gud, HIIT, Gitguds, or Duels to earn GP!`,
       };
     }
@@ -304,7 +314,16 @@ export async function buy(userId: string, itemId: string): Promise<Result> {
         shopPrefs: clearPinnedIfMatches(item.id),
       })
       .where(eq(users.id, userId));
-    return { ok: true as const, message: `${item.name} is yours, and it's on!` };
+    return {
+      ok: true as const,
+      message: `${item.name} is yours, and it's on!`,
+      meta: {
+        rarity: item.rarity,
+        price: item.cost,
+        wasFeatured: item.featured,
+        balanceAfter: balance - item.cost,
+      },
+    };
   });
 }
 

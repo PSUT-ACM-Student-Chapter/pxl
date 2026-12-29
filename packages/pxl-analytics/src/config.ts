@@ -236,6 +236,8 @@ export function sanitizePostHogUrl(raw: string | null | undefined): string | nul
 }
 
 /** Strip `#hash` fragments (e.g. IDE share links carry compressed source code in the fragment). */
+export function stripUrlHash(value: string): string;
+export function stripUrlHash(value: unknown): unknown;
 export function stripUrlHash(value: unknown): unknown {
   if (typeof value !== "string") return value;
   const idx = value.indexOf("#");
@@ -250,24 +252,82 @@ const EVENT_URL_KEYS = [
   "$session_entry_url",
 ] as const;
 
+const EVENT_PATH_KEYS = [
+  "$pathname",
+  "pathname",
+  "$initial_pathname",
+  "$session_entry_pathname",
+] as const;
+
 function sanitizeUrlValue(value: unknown, mode: "strip_hash" | "strip_query_and_hash"): unknown {
   if (typeof value !== "string") return value;
   return mode === "strip_query_and_hash" ? (sanitizePostHogUrl(value) ?? value) : stripUrlHash(value);
 }
 
+export type ViewportBucket = "mobile" | "tablet" | "desktop";
+export type ThemePreference = "light" | "dark" | "auto";
+export type ResolvedTheme = "light" | "dark";
+
+/** Bucket viewport width into coarse device classes (zero fingerprinting). */
+export function viewportBucketForWidth(width: number): ViewportBucket {
+  if (!Number.isFinite(width) || width < 640) return "mobile";
+  if (width < 1024) return "tablet";
+  return "desktop";
+}
+
+/** Normalize app theme cookie/state (`system` -> `auto`) into canonical analytics values. */
+export function normalizeThemePreference(raw: string | null | undefined): ThemePreference {
+  if (raw === "light" || raw === "dark") return raw;
+  return "auto";
+}
+
+/** Resolve active visual mode from preference + `prefers-color-scheme: dark`. */
+export function resolveThemeMode(preference: ThemePreference, prefersDark: boolean): ResolvedTheme {
+  if (preference === "dark") return "dark";
+  if (preference === "light") return "light";
+  return prefersDark ? "dark" : "light";
+}
+
 /**
- * Scrub URL properties on a PostHog event (including nested `$set` and `$set_once` person properties)
- * so share-link `#hash` fragments and query tokens never leak into PostHog.
+ * Scrub URL and pathname properties on a PostHog event (including nested `$set` and `$set_once`
+ * person properties) so share-link `#hash` fragments, query tokens, and redacted path segments
+ * (such as private collab room IDs) never leak into PostHog.
  */
 export function sanitizePostHogEventProperties(
   properties: Record<string, unknown> | null | undefined,
   mode: "strip_hash" | "strip_query_and_hash",
+  redactPath?: (pathname: string) => string,
 ): void {
   if (!properties || typeof properties !== "object") return;
+  const scrubPath = (raw: string): string => {
+    const cleaned =
+      mode === "strip_query_and_hash" ? (sanitizePostHogPath(raw) ?? raw) : stripUrlHash(raw);
+    return redactPath ? redactPath(cleaned) : cleaned;
+  };
+  const scrubUrl = (value: unknown): unknown => {
+    const cleaned = sanitizeUrlValue(value, mode);
+    if (!redactPath || typeof cleaned !== "string") return cleaned;
+    try {
+      const parsed = new URL(cleaned);
+      const nextPath = redactPath(parsed.pathname);
+      if (nextPath !== parsed.pathname) {
+        parsed.pathname = nextPath;
+        return parsed.toString();
+      }
+      return cleaned;
+    } catch {
+      return cleaned.startsWith("/") ? scrubPath(cleaned) : cleaned;
+    }
+  };
   const scrubBag = (bag: Record<string, unknown>) => {
     for (const key of EVENT_URL_KEYS) {
       if (key in bag) {
-        bag[key] = sanitizeUrlValue(bag[key], mode);
+        bag[key] = scrubUrl(bag[key]);
+      }
+    }
+    for (const key of EVENT_PATH_KEYS) {
+      if (typeof bag[key] === "string") {
+        bag[key] = scrubPath(bag[key] as string);
       }
     }
   };

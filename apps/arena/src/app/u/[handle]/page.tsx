@@ -13,6 +13,7 @@ import { agoShort } from "@/components/format";
 import { GitGudStats } from "@/components/GitGudStats";
 import { TitleChip } from "@/components/Handle";
 import { Meter } from "@/components/Meter";
+import { PostHogTrackMount } from "@/components/PostHogTrackMount";
 import { ProfileCharts } from "@/components/ProfileCharts";
 import { ProfileInsightChart } from "@/components/ProfileInsights";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
@@ -261,6 +262,11 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
 
   return (
     <div className="space-y-6">
+      <PostHogTrackMount
+        key={`profile:${isMe ? "self" : "other"}:${tab}`}
+        event="profile_viewed"
+        properties={{ is_self: isMe, tab }}
+      />
       <div className="flex flex-wrap justify-end gap-2">
         {/* The shop is only reachable from your own profile. */}
         {isMe && shop && (

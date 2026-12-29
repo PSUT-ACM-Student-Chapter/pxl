@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { normalizeThemePreference, sanitizePostHogPath } from "@pxl/analytics/config";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { savePref, setHtmlData } from "./prefs";
 
 type Theme = "system" | "light" | "dark";
@@ -39,11 +41,18 @@ export function ThemeToggle({
   }, []);
 
   const toggle = () => {
+    const prevPref = normalizeThemePreference(theme);
     const next: Theme = dark ? "light" : "dark";
     setTheme(next);
     setHtmlData("theme", next);
     savePref("pxl-theme", next);
     document.dispatchEvent(new CustomEvent<Theme>("pxl:theme", { detail: next }));
+    captureArenaEvent("theme_toggled", {
+      from_preference: prevPref,
+      to_preference: next,
+      resolved_theme: next,
+      pathname: sanitizePostHogPath(window.location.pathname) ?? "/",
+    });
   };
   const label = dark ? "Switch to light mode" : "Switch to dark mode";
   if (variant === "menu") {

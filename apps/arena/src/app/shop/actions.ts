@@ -34,12 +34,38 @@ export async function buyItem(itemId: string): Promise<ShopResult> {
   if (!id.success) return { ok: false, error: "That item doesn't exist." };
   const res = await buy(me.id, id.data);
   if (res.ok) {
-    trackServer(me.id, "shop_item_purchased", { item_kind: "cosmetic", item_id: id.data }, { isTestAccount: Boolean(me.testExpiresAt) });
+    trackServer(
+      me.id,
+      "shop_item_purchased",
+      {
+        item_kind: "cosmetic",
+        item_id: id.data,
+        ...(res.meta
+          ? {
+              rarity: res.meta.rarity,
+              price: res.meta.price,
+              was_featured: res.meta.wasFeatured,
+              balance_after: res.meta.balanceAfter,
+            }
+          : {}),
+      },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
     refresh(me.cfHandle);
-  } else {
-    trackServer(me.id, "shop_purchase_blocked", { item_kind: "cosmetic", item_id: id.data, reason: res.code ?? "blocked" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    return { ok: true, message: res.message };
   }
-  return res;
+  trackServer(
+    me.id,
+    "shop_purchase_blocked",
+    {
+      item_kind: "cosmetic",
+      item_id: id.data,
+      reason: res.code === "insufficient_gp" ? "not_enough_gp" : (res.code ?? "blocked"),
+      ...(res.gpShortfall != null ? { gp_shortfall: res.gpShortfall } : {}),
+    },
+    { isTestAccount: Boolean(me.testExpiresAt) },
+  );
+  return { ok: false, error: res.error };
 }
 
 export type PackageResult =

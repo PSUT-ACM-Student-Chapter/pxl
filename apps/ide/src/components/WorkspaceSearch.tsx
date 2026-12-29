@@ -9,6 +9,7 @@ import {
 } from "@/lib/editor-search";
 import type { Language } from "@/lib/ide";
 import type { IdeFile } from "@/lib/workspace";
+import { captureIdeEvent } from "./PostHogAnalytics";
 
 const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
 
@@ -103,6 +104,11 @@ export function WorkspaceSearch({
     if (!f || !query) return;
     const res = replaceAllInText(f.code, query, replacement, opts);
     if (res.count > 0) {
+      captureIdeEvent("ide_workspace_search_used", {
+        action: "replace_file",
+        regex: Boolean(opts.regexp),
+        match_count: res.count,
+      });
       onReplaceInFiles([{ fileId: f.id, code: res.next, count: res.count }], replacement);
     }
   };
@@ -116,7 +122,14 @@ export function WorkspaceSearch({
       const res = replaceAllInText(f.code, query, replacement, opts);
       if (res.count > 0) updates.push({ fileId: f.id, code: res.next, count: res.count });
     }
-    if (updates.length > 0) onReplaceInFiles(updates, replacement);
+    if (updates.length > 0) {
+      captureIdeEvent("ide_workspace_search_used", {
+        action: "replace_all",
+        regex: Boolean(opts.regexp),
+        match_count: updates.reduce((sum, u) => sum + u.count, 0),
+      });
+      onReplaceInFiles(updates, replacement);
+    }
   };
 
   return (
@@ -295,7 +308,14 @@ export function WorkspaceSearch({
                         <li key={`${m.line}:${m.col}:${idx}`}>
                           <button
                             type="button"
-                            onClick={() => onOpenMatch(group.fileId, m.line, m.col)}
+                            onClick={() => {
+                              captureIdeEvent("ide_workspace_search_used", {
+                                action: "jump",
+                                regex: Boolean(opts.regexp),
+                                match_count: totalMatches,
+                              });
+                              onOpenMatch(group.fileId, m.line, m.col);
+                            }}
                             className="flex w-full items-baseline gap-2 px-3 py-1 text-left hover:bg-acm/15"
                           >
                             <span className="w-7 shrink-0 text-right font-mono text-[10px] text-ink/50 tabular-nums">
