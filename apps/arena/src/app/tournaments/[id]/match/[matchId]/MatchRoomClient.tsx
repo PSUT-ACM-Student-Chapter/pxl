@@ -3,8 +3,9 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ConfirmModal } from "@/components/ConfirmButton";
-import { Badge, Button, ButtonLink, Inset, resolveSafeHref, type BadgeTone } from "@/components/ui";
+import { Badge, Button, ButtonLink, FocusModeShell, Inset, resolveSafeHref, type BadgeTone } from "@/components/ui";
 import { Window } from "@/components/Window";
+import { formatClock } from "@/lib/focus-timer";
 import { judgingModeBadge, vaultDifficultyBadge, type VaultDifficulty, type VaultJudgingMode } from "@/lib/problem-vault-rules";
 import { declareMatchWinnerAction, submitMatchCodeAction } from "./actions";
 
@@ -28,6 +29,7 @@ export type MatchRoomProps = {
   difficulty: VaultDifficulty | null;
   difficultyLabel?: string | null;
   endsAtIso: string | null;
+  serverNow: number;
   playerA: { id: string; label: string } | null;
   playerB: { id: string; label: string } | null;
   winnerId: string | null;
@@ -53,16 +55,6 @@ function verdictTone(verdict: string): BadgeTone {
   return "danger";
 }
 
-function formatCountdown(remainingSec: number): string {
-  const clamped = Math.max(0, Math.floor(remainingSec));
-  const h = Math.floor(clamped / 3600);
-  const m = Math.floor((clamped % 3600) / 60);
-  const s = clamped % 60;
-  const mm = String(m).padStart(2, "0");
-  const ss = String(s).padStart(2, "0");
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
 export function MatchRoomClient(props: MatchRoomProps) {
   const router = useRouter();
   const [status, setStatus] = useState(props.status);
@@ -73,89 +65,136 @@ export function MatchRoomClient(props: MatchRoomProps) {
   const [submitFeedback, setSubmitFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [organizerFeedback, setOrganizerFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [confirmAwardPlayer, setConfirmAwardPlayer] = useState<{ id: string; label: string } | null>(null);
-  const [remainingSec, setRemainingSec] = useState<number | null>(null);
+  const [skew] = useState(() => props.serverNow - Date.now());
+  const [nowMs, setNowMs] = useState(() => props.serverNow);
   const [pending, start] = useTransition();
 
   const shouldPoll = status === "live" || subs.some((s) => s.verdict === "PENDING");
+  const endsAtMs = props.endsAtIso ? Date.parse(props.endsAtIso) : Number.NaN;
+  const hasCountdown = status === "live" && Number.isFinite(endsAtMs);
+  const remainingSec = hasCountdown ? Math.max(0, Math.ceil((endsAtMs - nowMs) / 1000)) : null;
 
   useEffect(() => {
-    if (status !== "live" || !props.endsAtIso) {
-      return;
-    }
-    const endsAtMs = Date.parse(props.endsAtIso);
-    if (!Number.isFinite(endsAtMs)) return;
-
-    const tick = () => {
-      setRemainingSec(Math.max(0, Math.ceil((endsAtMs - Date.now()) / 1000)));
+    if (!hasCountdown) return;
+    const updateClock = () => {
+      if (!document.hidden) setNowMs(Date.now() + skew);
     };
-    tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [status, props.endsAtIso]);
+    const immediate = window.setTimeout(updateClock, 0);
+    const timer = window.setInterval(updateClock, 1000);
+    document.addEventListener("visibilitychange", updateClock);
+    return () => {
+      window.clearTimeout(immediate);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateClock);
+    };
+  }, [hasCountdown, skew]);
 
   useEffect(() => {
     if (!shouldPoll) return;
-    const timer = setInterval(async () => {
+    let stopped = false;
+    let inFlight = false;
+    let lastPollAt = 0;
+    const poll = async () => {
+      if (document.hidden || stopped || inFlight) return;
+      inFlight = true;
+      lastPollAt = Date.now();
       try {
         const res = await fetch(`/api/tournaments/${props.tournamentId}/match/${props.matchId}`, {
           cache: "no-store",
         });
-        if (!res.ok) return;
+        if (!res.ok || stopped) return;
         const data = (await res.json()) as {
           status: string;
           winnerHandle: string | null;
           submissions: MatchRoomSubmission[];
         };
+        if (stopped) return;
         setStatus(data.status);
         if (data.winnerHandle) setWinnerLabel(data.winnerHandle);
         setSubs(data.submissions);
       } catch {
         // Non-fatal poll skip
+      } finally {
+        inFlight = false;
       }
-    }, 3000);
-    return () => clearInterval(timer);
+    };
+    const onVisible = () => {
+      if (!document.hidden && Date.now() - lastPollAt >= 1000) void poll();
+    };
+    const timer = window.setInterval(poll, 3000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [shouldPoll, props.tournamentId, props.matchId]);
 
   const judgeBadge = judgingModeBadge(props.judgingMode);
   const diffBadge = props.difficulty ? vaultDifficultyBadge(props.difficulty) : null;
   const safeExternalUrl =
     props.problem && !props.problem.hasStatementPdf ? resolveSafeHref(props.problem.problemUrl) : null;
+  const matchTitle = `${props.playerA?.label ?? "TBD"} vs ${props.playerB?.label ?? "TBD"}`;
 
   return (
-    <div className="space-y-6">
-      {/* Match Banner */}
-      <Window title="Match Status">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-lg font-semibold text-title">
-              <span>{props.playerA?.label ?? "TBD"}</span>
-              <span className="text-sm font-normal text-ink/60">vs</span>
-              <span>{props.playerB?.label ?? "TBD"}</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge tone={status === "live" ? "live" : status === "finished" ? "success" : "neutral"} className="uppercase">
-                {status === "live" ? "● LIVE" : status}
-              </Badge>
-              <Badge tone={judgeBadge.tone}>{judgeBadge.label}</Badge>
-              {diffBadge && <Badge tone={diffBadge.tone}>{props.difficultyLabel ?? diffBadge.label}</Badge>}
-              {status === "live" && remainingSec !== null && (
-                <Badge
-                  tone={remainingSec <= 120 ? "danger" : "neutral"}
-                  className="font-mono tabular-nums"
-                >
-                  {remainingSec > 0 ? `⏱ ${formatCountdown(remainingSec)}` : "⏱ TIME UP"}
-                </Badge>
+    <FocusModeShell
+      title={matchTitle}
+      subtitle={props.problem?.title}
+      mode="race"
+      triggerLabel="Race Focus"
+      showTimer={false}
+      statusSlot={
+        <Badge
+          tone={status === "live" ? "live" : status === "finished" ? "success" : "neutral"}
+          className={winnerLabel ? undefined : "uppercase"}
+        >
+          {winnerLabel ? `🏆 ${winnerLabel}` : status === "live" ? "● LIVE" : status}
+        </Badge>
+      }
+      timerSlot={
+        remainingSec !== null ? (
+          <Badge tone={remainingSec <= 120 ? "danger" : "info"} className="font-mono tabular-nums">
+            {remainingSec > 0 ? `⏱ ${formatClock(remainingSec)}` : "⏱ TIME UP"}
+          </Badge>
+        ) : undefined
+      }
+    >
+      <div className="space-y-6">
+        {/* Match Banner (hidden in Race Focus Mode since the sticky bar displays live status & clock) */}
+        <div data-focus-hide="true">
+          <Window title="Match Status">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-lg font-semibold text-title">
+                  <span>{props.playerA?.label ?? "TBD"}</span>
+                  <span className="text-sm font-normal text-ink/60">vs</span>
+                  <span>{props.playerB?.label ?? "TBD"}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tone={status === "live" ? "live" : status === "finished" ? "success" : "neutral"} className="uppercase">
+                    {status === "live" ? "● LIVE" : status}
+                  </Badge>
+                  <Badge tone={judgeBadge.tone}>{judgeBadge.label}</Badge>
+                  {diffBadge && <Badge tone={diffBadge.tone}>{props.difficultyLabel ?? diffBadge.label}</Badge>}
+                  {remainingSec !== null && (
+                    <Badge
+                      tone={remainingSec <= 120 ? "danger" : "neutral"}
+                      className="font-mono tabular-nums"
+                    >
+                      {remainingSec > 0 ? `⏱ ${formatClock(remainingSec)}` : "⏱ TIME UP"}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+
+              {winnerLabel && (
+                <Inset tone="success" className="text-sm font-semibold text-title">
+                  🏆 Winner: {winnerLabel}
+                </Inset>
               )}
             </div>
-          </div>
-
-          {winnerLabel && (
-            <Inset tone="success" className="text-sm font-semibold text-title">
-              🏆 Winner: {winnerLabel}
-            </Inset>
-          )}
+          </Window>
         </div>
-      </Window>
 
       {/* Problem Details */}
       {props.problem && (
@@ -392,6 +431,7 @@ export function MatchRoomClient(props: MatchRoomProps) {
           )}
         </Window>
       )}
-    </div>
+      </div>
+    </FocusModeShell>
   );
 }

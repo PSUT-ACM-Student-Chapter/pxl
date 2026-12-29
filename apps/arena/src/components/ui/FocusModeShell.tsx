@@ -171,6 +171,7 @@ export function FocusModeShell({
   statusSlot,
   actionsSlot,
   triggerLabel = "Focus",
+  wide = false,
   children,
 }: {
   title: string;
@@ -184,6 +185,8 @@ export function FocusModeShell({
   statusSlot?: ReactNode;
   actionsSlot?: ReactNode;
   triggerLabel?: string;
+  /** Preserve wider viewport width (72rem) for multi-column brackets or standings tables. */
+  wide?: boolean;
   children: ReactNode | ((state: FocusModeState) => ReactNode);
 }) {
   const [focused, setFocused] = useState(defaultFocused);
@@ -309,7 +312,10 @@ export function FocusModeShell({
   };
 
   return (
-    <div className={focused ? "space-y-4" : "space-y-3"}>
+    <div
+      data-focus-wide={focused && wide ? "true" : undefined}
+      className={focused ? "space-y-4" : "space-y-3"}
+    >
       <span className="sr-only" role="status" aria-live="polite">
         {announcement}
       </span>

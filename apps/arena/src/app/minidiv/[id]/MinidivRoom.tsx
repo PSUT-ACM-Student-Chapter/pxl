@@ -6,7 +6,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { hms } from "@/components/format";
 import { MinidivVaultPicker } from "@/components/MinidivVaultPicker";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Badge, Button, ButtonLink, Inset, type BadgeTone } from "@/components/ui";
+import { Badge, Button, ButtonLink, FocusModeShell, Inset, type BadgeTone } from "@/components/ui";
 import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@/components/Window";
 import { deliveryBadge, normalizeDeliveryMode } from "@/lib/contests-unified-rules";
@@ -19,6 +19,7 @@ import {
   type MinidivLanguage,
   type MinidivVaultPickerItem,
 } from "@/lib/minidiv-polygon-rules";
+import { formatMinidivRaceBadge, formatMinidivRaceStatus } from "@/lib/race-focus";
 import { rankInk } from "@/lib/scoring";
 import type { MinidivActionResult } from "../actions";
 import { CopyButtonInline } from "./CopyInline";
@@ -105,6 +106,7 @@ const fieldCls =
 
 export function MinidivRoom({
   initial,
+  viewerId = null,
   canJoin,
   canStart,
   canEditPolygon = false,
@@ -113,6 +115,7 @@ export function MinidivRoom({
   actions,
 }: {
   initial: MinidivView;
+  viewerId?: string | null;
   canJoin: boolean;
   /** The host or an admin: may start the lobby before its start time. */
   canStart: boolean;
@@ -187,8 +190,15 @@ export function MinidivRoom({
 
   useEffect(() => {
     if (!live) return;
-    const t = setInterval(() => setNow(Date.now() + skew), 1000);
-    return () => clearInterval(t);
+    const updateNow = () => {
+      if (!document.hidden) setNow(Date.now() + skew);
+    };
+    const t = setInterval(updateNow, 1000);
+    document.addEventListener("visibilitychange", updateNow);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", updateNow);
+    };
   }, [live, skew]);
 
   useEffect(() => {
@@ -259,29 +269,69 @@ export function MinidivRoom({
     }
   }
 
-  return (
-    <div className="space-y-6">
-      <div className="crt flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-2xl">
-        <span>
-          &gt; {view.title}{" "}
-          {view.status === "lobby" && view.startsAt && <span className="text-amber">starts in {hms((view.startsAt - now) / 1000)}</span>}
-          {view.status === "running" && view.endsAt && (now < view.endsAt ? <span className="text-amber">{hms((view.endsAt - now) / 1000)} left</span> : <span className="text-glow">time! final judging…</span>)}
-          {view.status === "finished" && <span className="text-phosphor">FINISHED{view.standings[0]?.solved ? ` · 🏆 ${view.standings[0].handle}` : ""}</span>}
-          {view.status === "cancelled" && <span className="text-signal">cancelled</span>}
-          <span className="blink">_</span>
-        </span>
-        <span className="text-lg opacity-80">
-          host {view.host} · {view.problems.length || view.problemCount} problems · {view.durationMin} min
-          {isPolygon ? " · Polygon" : view.tag?.startsWith("@letters") ? ` · ${view.letters}` : view.tag ? ` · ${view.tag}` : ""}
-        </span>
-      </div>
+  const myRankIdx = viewerId ? view.standings.findIndex((s) => s.userId === viewerId) : -1;
+  const myRow = myRankIdx >= 0 ? view.standings[myRankIdx] : null;
+  const leader = view.standings[0];
+  const problemTotal = view.problems.length || view.problemCount;
+  const remainingSec = view.status === "running" && view.endsAt ? Math.max(0, (view.endsAt - now) / 1000) : null;
+  const startsInSec = view.status === "lobby" && view.startsAt ? Math.max(0, (view.startsAt - now) / 1000) : null;
+  const raceBadge = formatMinidivRaceBadge({
+    status: view.status,
+    startsInSec,
+    remainingSec,
+  });
+  const raceStatus = formatMinidivRaceStatus({
+    status: view.status,
+    problemTotal,
+    standingsCount: view.standings.length,
+    myRankIndex: myRankIdx,
+    mySolved: myRow?.solved ?? null,
+    leaderHandle: leader?.handle ?? null,
+    leaderSolved: leader?.solved ?? 0,
+  });
 
-      {(isPolygon || delivery) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {isPolygon && <Badge tone="accent">Polygon · Native Judge</Badge>}
-          {delivery && <Badge tone={delivery.tone}>{delivery.label}</Badge>}
+  return (
+    <FocusModeShell
+      title={view.title}
+      subtitle={`${problemTotal} problems · ${view.durationMin} min${isPolygon ? " · Polygon" : ""}`}
+      mode="race"
+      triggerLabel="Race Focus"
+      showTimer={false}
+      wide
+      timerSlot={
+        <Badge tone={raceBadge.tone} className="font-mono tabular-nums">
+          {raceBadge.text}
+        </Badge>
+      }
+      statusSlot={
+        <span className="inline-block rounded-[2px] border border-line-soft bg-surface px-2 py-0.5 font-mono text-xs text-ink/85">
+          <span className="sm:hidden">{raceStatus.compact}</span>
+          <span className="hidden sm:inline">{raceStatus.full}</span>
+        </span>
+      }
+    >
+      <div className="space-y-6">
+        <div data-focus-hide="true" className="crt flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-2xl">
+          <span>
+            &gt; {view.title}{" "}
+            {view.status === "lobby" && view.startsAt && <span className="text-amber">starts in {hms((view.startsAt - now) / 1000)}</span>}
+            {view.status === "running" && view.endsAt && (now < view.endsAt ? <span className="text-amber">{hms((view.endsAt - now) / 1000)} left</span> : <span className="text-glow">time! final judging…</span>)}
+            {view.status === "finished" && <span className="text-phosphor">FINISHED{view.standings[0]?.solved ? ` · 🏆 ${view.standings[0].handle}` : ""}</span>}
+            {view.status === "cancelled" && <span className="text-signal">cancelled</span>}
+            <span className="blink">_</span>
+          </span>
+          <span className="text-lg opacity-80">
+            host {view.host} · {view.problems.length || view.problemCount} problems · {view.durationMin} min
+            {isPolygon ? " · Polygon" : view.tag?.startsWith("@letters") ? ` · ${view.letters}` : view.tag ? ` · ${view.tag}` : ""}
+          </span>
         </div>
-      )}
+
+        {(isPolygon || delivery) && (
+          <div data-focus-hide="true" className="flex flex-wrap items-center gap-2">
+            {isPolygon && <Badge tone="accent">Polygon · Native Judge</Badge>}
+            {delivery && <Badge tone={delivery.tone}>{delivery.label}</Badge>}
+          </div>
+        )}
 
       {view.status === "lobby" && (
         <Window title="LOBBY">
@@ -409,9 +459,11 @@ export function MinidivRoom({
       )}
 
       {view.status === "running" && (
-        <Window title="PLAYERS.BKT">
-          <PlayerBucket players={view.standings} hostId={view.hostId} />
-        </Window>
+        <div data-focus-hide="true">
+          <Window title="PLAYERS.BKT">
+            <PlayerBucket players={view.standings} hostId={view.hostId} />
+          </Window>
+        </div>
       )}
 
       {view.problems.length > 0 && (
@@ -809,7 +861,10 @@ export function MinidivRoom({
         </Window>
       )}
 
-      <Link href="/minidiv" className="btn btn-ghost">◀ ALL MINI DIVS</Link>
-    </div>
+      <div data-focus-hide="true">
+        <Link href="/minidiv" className="btn btn-ghost">◀ ALL MINI DIVS</Link>
+      </div>
+      </div>
+    </FocusModeShell>
   );
 }

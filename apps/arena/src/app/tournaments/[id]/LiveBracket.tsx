@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { PlayerPxl, playerPxlAccent } from "@/components/PlayerPxl";
 import { Window } from "@/components/Window";
+import { Badge, FocusModeShell } from "@/components/ui";
+import { formatTournamentBracketFocus } from "@/lib/race-focus";
 import { tierLabelFor, type TournamentTierConfig } from "@/lib/tournament-engine";
 import type { TournamentView } from "@/lib/tournaments";
 import { forceWinnerAction, respawnMatchAction, spawnMatchAction, spawnRoundAction } from "../actions";
@@ -450,9 +452,30 @@ export function LiveBracket({
   for (const r of rounds) byRound.set(r, view.matches.filter((m) => m.round === r));
 
   const lobbyPlayers = phase === "shuffling" ? shuffledOrder : view.players;
+  const bracketFocus = formatTournamentBracketFocus({
+    status: view.tournament.status,
+    currentRound: view.tournament.currentRound,
+    totalRounds: view.tournament.totalRounds,
+    winnerHandle: view.tournament.winnerHandle,
+    playerCount: view.players.length,
+    maxPlayers: view.tournament.maxPlayers,
+  });
 
   return (
-    <div className="space-y-6">
+    <FocusModeShell
+      title={view.tournament.title}
+      subtitle={bracketFocus.subtitle}
+      mode="race"
+      triggerLabel="Bracket Focus"
+      showTimer={false}
+      wide
+      statusSlot={
+        <Badge tone={bracketFocus.badge.tone} className="uppercase">
+          {bracketFocus.badge.text}
+        </Badge>
+      }
+    >
+      <div className="space-y-6">
       <style>{`
 @keyframes pxl-pop { 0% { opacity: 0; transform: scale(0.75) translateY(10px); } 70% { transform: scale(1.04) translateY(-2px); } 100% { opacity: 1; transform: scale(1) translateY(0); } }
 @keyframes pxl-shake { 0%, 100% { transform: rotate(0deg) scale(1); } 25% { transform: rotate(-2.5deg) scale(1.04); } 75% { transform: rotate(2.5deg) scale(1.04); } }
@@ -799,6 +822,7 @@ export function LiveBracket({
           </div>
         </Window>
       )}
-    </div>
+      </div>
+    </FocusModeShell>
   );
 }

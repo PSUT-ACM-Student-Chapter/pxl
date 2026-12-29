@@ -9,7 +9,7 @@ import { assignmentState, assignmentUrl, isLink, submissionUrl, type AssignmentS
 import type { topics } from "@/lib/coach-topics";
 import type { blocks, problemSet, traineeHints } from "@/lib/coaching";
 import { toAmmanInput } from "@/lib/track-input";
-import { Badge, Button } from "@/components/ui";
+import { Badge, Button, FocusModeShell } from "@/components/ui";
 import { ConfirmSubmit } from "../../training/forms";
 import { deleteFeedbackAction, markLinkAction, reorderAssignmentsAction, unassignAction } from "../actions";
 import { EditAssignmentForm, FeedbackForm, HintForm } from "../forms";
@@ -45,18 +45,41 @@ function sortAssignments(list: Assignment[], sortBy: ProbSort, now: Date): Assig
   });
 }
 
-/** Wraps coaching problem lists with a HIDE RATINGS / SHOW RATINGS button (same style as training ProblemSet). */
-export function HideRatingsScope({ children }: { children: React.ReactNode }) {
-  const [hideRatings, setHideRatings] = useState(false);
+/**
+ * Wraps coaching problem lists with Study Focus Mode (`FocusModeShell`) and
+ * unified Blind Solve rating hiding (`data-hide-ratings="1"`).
+ */
+export function HideRatingsScope({
+  focusTitle,
+  focusSubtitle,
+  allowBlindSolve = true,
+  showTimer = true,
+  statusSlot,
+  children,
+}: {
+  focusTitle: string;
+  focusSubtitle?: string;
+  allowBlindSolve?: boolean;
+  showTimer?: boolean;
+  statusSlot?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
-    <div className="group/ratings space-y-4" data-hide-ratings={hideRatings ? "1" : undefined}>
-      <div className="flex justify-end">
-        <button type="button" onClick={() => setHideRatings((v) => !v)} className="chip cursor-pointer">
-          {hideRatings ? "👁 SHOW RATINGS" : "🙈 HIDE RATINGS"}
-        </button>
-      </div>
-      {children}
-    </div>
+    <FocusModeShell
+      title={focusTitle}
+      subtitle={focusSubtitle}
+      mode="study"
+      triggerLabel="Study Focus"
+      allowBlindSolve={allowBlindSolve}
+      showTimer={showTimer}
+      statusSlot={statusSlot}
+    >
+      {({ blindSolve }) => (
+        <div className="group/ratings space-y-4" data-hide-ratings={blindSolve ? "1" : undefined}>
+          {children}
+        </div>
+      )}
+    </FocusModeShell>
   );
 }
 

@@ -51,66 +51,68 @@ export function CoachingWorkspaceShell({
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        breadcrumbs={breadcrumbs}
-        icon={icon}
-        title={title}
-        subtitle={subtitle}
-        badge={
-          roleLabel || extraBadges ? (
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              {roleLabel && <Badge tone={roleTone}>{roleLabel}</Badge>}
-              {extraBadges}
-            </span>
-          ) : undefined
-        }
-        actions={actions}
-      />
+      <div data-focus-hide="true" className="space-y-5">
+        <PageHeader
+          breadcrumbs={breadcrumbs}
+          icon={icon}
+          title={title}
+          subtitle={subtitle}
+          badge={
+            roleLabel || extraBadges ? (
+              <span className="inline-flex flex-wrap items-center gap-1.5">
+                {roleLabel && <Badge tone={roleTone}>{roleLabel}</Badge>}
+                {extraBadges}
+              </span>
+            ) : undefined
+          }
+          actions={actions}
+        />
 
-      {/* Cross-entity switcher: jump between 1:1 trainees and coached teams in 1 click */}
-      {switcher && switcher.length > 1 && (
-        <nav
-          aria-label="Switch coached student or team"
-          className="flex flex-wrap items-center gap-1.5 rounded-[2px] border-2 border-line-soft bg-panel/70 px-3 py-2"
-        >
-          <span className="mr-1 font-mono text-[11px] font-semibold uppercase tracking-wide text-ink/65">
-            Switch:
-          </span>
-          {switcher.map((item) => {
-            const active = item.key === currentEntityKey;
-            return (
-              <Link
-                key={item.key}
-                href={item.href}
-                aria-current={active ? "page" : undefined}
-                className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  active
-                    ? "border-line bg-navy text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
-                    : "border-line-soft bg-surface text-ink hover:border-line hover:bg-sky/35"
-                }`}
-              >
-                <span aria-hidden className="text-[11px] opacity-80">
-                  {item.kind === "team" ? "👥" : "👤"}
-                </span>
-                <span
-                  style={
-                    !active && item.kind === "solo" && item.rating
-                      ? { color: rankInk(item.rating) }
-                      : undefined
-                  }
+        {/* Cross-entity switcher: jump between 1:1 trainees and coached teams in 1 click */}
+        {switcher && switcher.length > 1 && (
+          <nav
+            aria-label="Switch coached student or team"
+            className="flex flex-wrap items-center gap-1.5 rounded-[2px] border-2 border-line-soft bg-panel/70 px-3 py-2"
+          >
+            <span className="mr-1 font-mono text-[11px] font-semibold uppercase tracking-wide text-ink/65">
+              Switch:
+            </span>
+            {switcher.map((item) => {
+              const active = item.key === currentEntityKey;
+              return (
+                <Link
+                  key={item.key}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={`inline-flex items-center gap-1.5 rounded-[2px] border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    active
+                      ? "border-line bg-navy text-paper shadow-[2px_2px_0_0_var(--color-shadow)]"
+                      : "border-line-soft bg-surface text-ink hover:border-line hover:bg-sky/35"
+                  }`}
                 >
-                  {item.label}
-                </span>
-                {item.kind === "team" && item.contestLabel && (
-                  <span className={`font-mono text-[10px] ${active ? "text-paper/80" : "text-ink/60"}`}>
-                    · {item.contestLabel}
+                  <span aria-hidden className="text-[11px] opacity-80">
+                    {item.kind === "team" ? "👥" : "👤"}
                   </span>
-                )}
-              </Link>
-            );
-          })}
-        </nav>
-      )}
+                  <span
+                    style={
+                      !active && item.kind === "solo" && item.rating
+                        ? { color: rankInk(item.rating) }
+                        : undefined
+                    }
+                  >
+                    {item.label}
+                  </span>
+                  {item.kind === "team" && item.contestLabel && (
+                    <span className={`font-mono text-[10px] ${active ? "text-paper/80" : "text-ink/60"}`}>
+                      · {item.contestLabel}
+                    </span>
+                  )}
+                </Link>
+              );
+            })}
+          </nav>
+        )}
+      </div>
 
       {flatItems.length > 1 ? (
         <WithSideMenu
@@ -120,7 +122,7 @@ export function CoachingWorkspaceShell({
             </div>
           }
         >
-          <div className="lg:hidden">
+          <div data-focus-hide="true" className="lg:hidden">
             <Tabs
               label="Workspace sections"
               tour={tourAnchor}
