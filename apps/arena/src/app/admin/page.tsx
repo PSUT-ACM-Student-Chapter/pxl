@@ -15,6 +15,7 @@ import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
 import { Growth } from "./sections/Growth";
+import { Handover } from "./sections/Handover";
 import { Ide } from "./sections/Ide";
 import { Links } from "./sections/Links";
 import { Log } from "./sections/Log";
@@ -152,7 +153,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
               />
             )
           ) : section === "training" ? (
-            <Training />
+            <Training canOpenHandover={policy.can("admin.data")} />
           ) : section === "wrapped" ? (
             <Wrapped year={Number(str(sp.year)) || undefined} />
           ) : section === "feedback" ? (
@@ -182,7 +183,14 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
               <Notifications />
             )
           ) : section === "system" ? (
-            tab === "data" ? (
+            tab === "handover" ? (
+              <Handover
+                actorId={me.id}
+                isSuper={policy.isSuper}
+                canManageRoles={policy.can("admin.members.roles")}
+                canManageTraining={policy.can("training.manage_all")}
+              />
+            ) : tab === "data" ? (
               <Data admin={policy.isSuper} />
             ) : tab === "ide" ? (
               <Ide />
