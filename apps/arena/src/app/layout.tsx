@@ -14,7 +14,7 @@ import { AccountMenu } from "@/components/nav/AccountMenu";
 import { ArenaNavShell } from "@/components/nav/ArenaNavShell";
 import { CommandPalette, SearchButton } from "@/components/nav/CommandPalette";
 import { LoadingBar } from "@/components/nav/LoadingBar";
-import { isNavLayoutVariant, isNavMruVariant, sanitizeNavPrefs } from "@/lib/nav-quick-access";
+import { sanitizeNavPrefs } from "@/lib/nav-quick-access";
 import { MobileTabs } from "@/components/nav/MobileTabs";
 import { MoreSheet } from "@/components/nav/MoreSheet";
 import { NotificationBell } from "@/components/nav/NotificationBell";
@@ -641,16 +641,6 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
                 ? { label: "Pick your batch", tone: "bg-amber", icon: "📌", text: "Pick your batch to join your batch's scoreboard.", href: "/me#batch", cta: "PICK MY BATCH ▶" }
                 : null;
 
-  const rawNavLayout = experiments.variants.arena_nav_layout;
-  const navLayoutVariant = isNavLayoutVariant(rawNavLayout) ? rawNavLayout : "control";
-  const rawNavMru = experiments.variants.arena_nav_top_mru;
-  const navMruVariant = isNavMruVariant(rawNavMru) ? rawNavMru : "off";
-  const showNavFeedback = Boolean(
-    experiments.decisions.arena_nav_layout?.enrolled &&
-      !experiments.decisions.arena_nav_layout?.isOverride &&
-      navLayoutVariant !== "control",
-  );
-
   const pinnedShopId = user?.shopPrefs?.pinnedItemId ?? null;
 
   const rightControls = (
@@ -931,13 +921,9 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             viewerScope={user?.id ?? "anon"}
             isSignedIn={Boolean(user)}
             initialPrefs={user?.navPrefs ? sanitizeNavPrefs(user.navPrefs) : null}
-            layoutVariant={navLayoutVariant}
-            mruVariant={navMruVariant}
-            showFeedbackPrompt={showNavFeedback}
             dev={dev}
             isContestLockedForUser={isContestLockedForUser}
             contestLockdown={contestLockdown}
-            hasLiveContest={live.length > 0}
             groups={groups}
             staff={staff}
             rightControls={rightControls}

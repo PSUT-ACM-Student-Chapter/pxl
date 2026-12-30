@@ -9,8 +9,6 @@ import {
   trackNavAbandoned,
   trackNavClicked,
   trackNavOpened,
-  type NavLayoutVariant,
-  type NavMruVariant,
 } from "./nav-analytics";
 export { usePopover };
 
@@ -99,8 +97,6 @@ export function Dropdown({
   match = [],
   align = "left",
   staffMode,
-  layoutVariant = "control",
-  mruVariant = "off",
 }: {
   label: string;
   /** Decorative leading glyph rendered inside an aria-hidden span. */
@@ -116,8 +112,6 @@ export function Dropdown({
   align?: "left" | "right";
   /** "exclude" keeps student menus unlit on staff routes; "only" lights the staff menu on any staff route. */
   staffMode?: "exclude" | "only";
-  layoutVariant?: NavLayoutVariant;
-  mruVariant?: NavMruVariant;
 }) {
   const { pathname, open, box, panel, id, toggle, close } = usePopover();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -133,12 +127,11 @@ export function Dropdown({
     if (open && !prevOpenRef.current) {
       openedAtRef.current = performance.now();
       pickedRef.current = false;
-      trackNavOpened({ layoutVariant, mruVariant, surface: "topbar", group: label });
+      trackNavOpened({ layout: "top", surface: "topbar", group: label });
     } else if (!open && prevOpenRef.current) {
       if (!pickedRef.current && openedAtRef.current !== null) {
         trackNavAbandoned({
-          layoutVariant,
-          mruVariant,
+          layout: "top",
           surface: "topbar",
           group: label,
           timeOpenMs: performance.now() - openedAtRef.current,
@@ -148,7 +141,7 @@ export function Dropdown({
       pickedRef.current = false;
     }
     prevOpenRef.current = open;
-  }, [open, label, layoutVariant, mruVariant]);
+  }, [open, label]);
 
   const onStaffRoute = isStaffRoute(pathname);
   const baseMatch =
@@ -161,8 +154,7 @@ export function Dropdown({
       pickedRef.current = true;
       const elapsed = openedAtRef.current !== null ? performance.now() - openedAtRef.current : undefined;
       trackNavClicked({
-        layoutVariant,
-        mruVariant,
+        layout: "top",
         surface: "topbar",
         group: label,
         targetPath: href,
@@ -171,7 +163,7 @@ export function Dropdown({
       setDrawerOpen(false);
       close();
     },
-    [close, label, layoutVariant, mruVariant],
+    [close, label],
   );
 
   return (

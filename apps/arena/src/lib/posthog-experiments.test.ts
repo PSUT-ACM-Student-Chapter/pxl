@@ -13,8 +13,9 @@ import {
   type PostHogExperimentSyncConfig,
 } from "./posthog-experiments-payload";
 
-const NAV_DEF = getExperimentDefinition("arena_nav_layout")!;
-const MRU_DEF = getExperimentDefinition("arena_nav_top_mru")!;
+const RETIRED_NAV_DEF = getExperimentDefinition("arena_nav_layout")!;
+const NAV_DEF = { ...RETIRED_NAV_DEF, retired: undefined };
+const MRU_DEF = { ...getExperimentDefinition("arena_nav_top_mru")!, retired: undefined };
 
 const TEST_SYNC_CFG: Extract<PostHogExperimentSyncConfig, { configured: true }> = {
   configured: true,
@@ -349,4 +350,26 @@ test("syncExperimentToPostHogWithConfig handles create with 400 metric fallback,
       assert.ok(!res.error.includes(TEST_SYNC_CFG.apiKey), "Error must never echo API key");
     }
   }
+
+  // 4. Archived or retired experiments are rejected before making any network request.
+  let called = false;
+  const failFetch: typeof fetch = async () => {
+    called = true;
+    throw new Error("Should not call PostHog API for archived/retired experiments");
+  };
+  const retiredSync = await syncExperimentToPostHogWithConfig(
+    TEST_SYNC_CFG,
+    RETIRED_NAV_DEF,
+    defaultExperimentConfig(RETIRED_NAV_DEF),
+    { fetchImpl: failFetch },
+  );
+  assert.equal(retiredSync.ok, false);
+  const archivedSync = await syncExperimentToPostHogWithConfig(
+    TEST_SYNC_CFG,
+    NAV_DEF,
+    { ...cfg, status: "archived" },
+    { fetchImpl: failFetch },
+  );
+  assert.equal(archivedSync.ok, false);
+  assert.equal(called, false);
 });

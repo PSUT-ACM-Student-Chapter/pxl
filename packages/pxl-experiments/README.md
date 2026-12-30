@@ -12,11 +12,18 @@ Zero-dependency internal workspace package (`"sideEffects": false`) shared acros
 | `@pxl/experiments/server` | Node.js only (`node:crypto`) | Staff preview override cookie parser/serializer, zero-PII ETag & HMAC-SHA256 snapshot signing/verification (`pxl-experiments-snapshot:v1:`) |
 | `@pxl/experiments/react` | React Client (`"use client"`) | `<ExperimentProvider>`, `useExperiment(key)`, `useExperimentVariant(key, fallback)`, `useExperiments()` |
 
-## Evaluation Precedence (3 Tiers)
+## Evaluation Precedence
 
+0. **Retired / Archived** (`def.retired` in catalog or `status: "archived"`) — resolves immediately to the retired/archived winner (or `defaultVariant`), never enrolls, never emits exposures, skips PostHog sync, and ignores preview overrides.
 1. **Staff / QA Preview Override** (`pxl_exp_ovr` cookie for authorized staff) — resolves immediately and sets `isOverride: true` so analytics/exposures are never polluted.
 2. **Lifecycle & Kill Switch** (`draft` → default, `paused` → instant kill switch to default, `concluded` → locked `winnerVariant`).
 3. **Audience, Prerequisite & Rollout Split** — checks audience rules (`signedInOnly`, `verifiedOnly`, `staffOnly`, `roles`, `batches`, `memberKinds`) and prerequisite experiment variants, then evaluates either via **PostHog local flags** (`controlSource: "posthog"`, with Arena fallback) or **Arena two-stage deterministic bucketing** (independent rollout hash + variant hash so ramping rollout % never flips enrolled users between variants).
+
+## Cleanup & Retirement
+
+- **Archive from UI:** Set `status: "archived"` (or click **Archive** in Arena `/admin`) to remove a finished experiment from active views, clear preview overrides, and stop PostHog sync while keeping its config/history restorable.
+- **Retire in code:** Add `retired: { at, winner, outcome }` to its `EXPERIMENT_CATALOG` entry when deleting A/B UI branches so Analytics retains historical labels & outcomes while runtime evaluation skips it completely.
+- **Prune stale storage:** Use `findOrphanedExperimentKeys` / `pruneOrphanedExperimentConfigs` (or the **Clean up** buttons in Arena `/admin`) to purge persisted KV configs for archived, retired, or removed catalog entries.
 
 ## Cross-App Distribution
 

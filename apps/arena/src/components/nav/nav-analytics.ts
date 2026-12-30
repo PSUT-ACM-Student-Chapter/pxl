@@ -5,37 +5,27 @@ import {
   NAV_GROUP_KEYS,
   sanitizeNavTarget,
   type NavGroupKey,
-  type NavLayoutVariant,
-  type NavMruVariant,
+  type NavLayoutPref,
 } from "@/lib/nav-quick-access";
 
-export type { NavLayoutVariant, NavMruVariant };
+export type { NavLayoutPref };
 
-export type NavSurface =
-  | "topbar"
-  | "rail"
-  | "sidebar"
-  | "drawer"
-  | "hybrid_strip"
-  | "top_mru";
+export type NavSurface = "topbar" | "sidebar" | "drawer";
 
 export function trackNavOpened(props: {
-  layoutVariant: NavLayoutVariant;
-  mruVariant: NavMruVariant;
+  layout: NavLayoutPref;
   surface: NavSurface;
   group?: string;
 }) {
   captureArenaEvent("nav_opened", {
-    layout_variant: props.layoutVariant,
-    mru_variant: props.mruVariant,
+    layout_variant: props.layout,
     surface: props.surface,
     ...(props.group ? { group: props.group } : {}),
   });
 }
 
 export function trackNavClicked(props: {
-  layoutVariant: NavLayoutVariant;
-  mruVariant: NavMruVariant;
+  layout: NavLayoutPref;
   surface: NavSurface;
   targetPath: string;
   group?: string;
@@ -45,8 +35,7 @@ export function trackNavClicked(props: {
 }) {
   const cleanTarget = sanitizeNavTarget(props.targetPath);
   captureArenaEvent("nav_clicked", {
-    layout_variant: props.layoutVariant,
-    mru_variant: props.mruVariant,
+    layout_variant: props.layout,
     surface: props.surface,
     target_path: cleanTarget,
     ...(props.group ? { group: props.group } : {}),
@@ -59,15 +48,13 @@ export function trackNavClicked(props: {
 }
 
 export function trackNavAbandoned(props: {
-  layoutVariant: NavLayoutVariant;
-  mruVariant: NavMruVariant;
+  layout: NavLayoutPref;
   surface: NavSurface;
   group?: string;
   timeOpenMs?: number;
 }) {
   captureArenaEvent("nav_abandoned", {
-    layout_variant: props.layoutVariant,
-    mru_variant: props.mruVariant,
+    layout_variant: props.layout,
     surface: props.surface,
     ...(props.group ? { group: props.group } : {}),
     ...(props.timeOpenMs != null && props.timeOpenMs >= 0
@@ -76,21 +63,8 @@ export function trackNavAbandoned(props: {
   });
 }
 
-export function trackNavFeedback(props: {
-  layoutVariant: NavLayoutVariant;
-  mruVariant: NavMruVariant;
-  vote: "like" | "prefer_classic";
-}) {
-  captureArenaEvent("nav_experiment_feedback", {
-    layout_variant: props.layoutVariant,
-    mru_variant: props.mruVariant,
-    vote: props.vote,
-  });
-}
-
 export function trackNavGroupToggled(props: {
-  layoutVariant: NavLayoutVariant;
-  mruVariant: NavMruVariant;
+  layout: NavLayoutPref;
   surface: NavSurface;
   group: NavGroupKey;
   open: boolean;
@@ -98,8 +72,7 @@ export function trackNavGroupToggled(props: {
   trigger: "toggle" | "activity";
 }) {
   captureArenaEvent("nav_group_toggled", {
-    layout_variant: props.layoutVariant,
-    mru_variant: props.mruVariant,
+    layout_variant: props.layout,
     surface: props.surface,
     group: props.group,
     open: props.open,
@@ -110,8 +83,7 @@ export function trackNavGroupToggled(props: {
 }
 
 export function trackNavStateSnapshot(props: {
-  layoutVariant: NavLayoutVariant;
-  mruVariant: NavMruVariant;
+  layout: NavLayoutPref;
   openGroups: readonly NavGroupKey[];
   sidebarCollapsed: boolean;
   pinnedCount: number;
@@ -123,8 +95,7 @@ export function trackNavStateSnapshot(props: {
     groupFlags[`open_${key}`] = openSet.has(key);
   }
   captureArenaEvent("nav_state_snapshot", {
-    layout_variant: props.layoutVariant,
-    mru_variant: props.mruVariant,
+    layout_variant: props.layout,
     open_groups: [...props.openGroups],
     open_group_count: props.openGroups.length,
     ...groupFlags,

@@ -1,4 +1,5 @@
 import {
+  EXPERIMENT_CATALOG,
   isExperimentControlSource,
   isExperimentStatus,
   isVariantOfExperiment,
@@ -52,6 +53,8 @@ export type ExperimentDecisionReason =
   | "draft"
   | "paused"
   | "concluded"
+  | "archived"
+  | "retired"
   | "missing_subject"
   | "audience_mismatch"
   | "prerequisite_not_met"
@@ -365,14 +368,76 @@ export function adjustVariantWeight(
   return out;
 }
 
+/** True when an experiment is archived in config or retired in code (inactive, hidden from active UI). */
+export function isExperimentArchived(
+  def: Pick<ExperimentDefinition, "retired">,
+  config?: Pick<ExperimentConfig, "status"> | null,
+): boolean {
+  return Boolean(def.retired) || config?.status === "archived";
+}
+
+/** True when an experiment should be synced to PostHog (excludes archived and retired experiments). */
+export function isExperimentSyncable(
+  def: Pick<ExperimentDefinition, "retired">,
+  config?: Pick<ExperimentConfig, "status"> | null,
+): boolean {
+  return !isExperimentArchived(def, config);
+}
+
+/**
+ * Find persisted experiment keys in a raw storage map that are no longer defined in `catalog`.
+ * Useful for surfacing 1-click stale-config cleanup in Admin after deleting old experiments from code.
+ */
+export function findOrphanedExperimentKeys(
+  rawStored: Readonly<Record<string, unknown>> | null | undefined,
+  catalog: readonly ExperimentDefinition[] = EXPERIMENT_CATALOG,
+): string[] {
+  if (!isPlainObject(rawStored)) return [];
+  const known = new Set(catalog.map((d) => d.key));
+  const out: string[] = [];
+  for (const key of Object.keys(rawStored)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) continue;
+    if (!known.has(key)) out.push(key);
+  }
+  out.sort();
+  return out;
+}
+
+/** Strip keys absent from `catalog` out of a raw persisted experiments map without mutating the input. */
+export function pruneOrphanedExperimentConfigs(
+  rawStored: Readonly<Record<string, unknown>> | null | undefined,
+  catalog: readonly ExperimentDefinition[] = EXPERIMENT_CATALOG,
+): { kept: Record<string, unknown>; removedKeys: string[] } {
+  const kept: Record<string, unknown> = {};
+  const removedKeys: string[] = [];
+  if (!isPlainObject(rawStored)) return { kept, removedKeys };
+  const known = new Set(catalog.map((d) => d.key));
+  for (const [key, value] of Object.entries(rawStored)) {
+    if (FORBIDDEN_KEYS.has(key.toLowerCase())) continue;
+    if (known.has(key)) {
+      kept[key] = value;
+    } else {
+      removedKeys.push(key);
+    }
+  }
+  removedKeys.sort();
+  return { kept, removedKeys };
+}
+
+function resolveRetiredWinner(def: ExperimentDefinition): string {
+  const candidate = def.retired?.winner;
+  return candidate && isVariantOfExperiment(def, candidate) ? candidate : def.defaultVariant;
+}
+
 export function defaultExperimentConfig(def: ExperimentDefinition): ExperimentConfig {
+  const retired = Boolean(def.retired);
   return {
     key: def.key,
-    status: "draft",
+    status: retired ? "archived" : "draft",
     controlSource: "arena",
     rolloutPercent: clampInt(def.defaultRolloutPercent, 0, 100, 100),
     weights: normalizeWeights(def, def.defaultWeights),
-    winnerVariant: null,
+    winnerVariant: retired ? resolveRetiredWinner(def) : null,
     salt: "v1",
     audience: normalizeAudienceRule(def.defaultAudience ?? {}),
     prerequisite: def.defaultPrerequisite ? normalizePrerequisite(def.defaultPrerequisite, def.key) : null,
@@ -389,7 +454,12 @@ export function normalizeExperimentConfig(
   const base = defaultExperimentConfig(def);
   if (!isPlainObject(raw)) return base;
 
-  const status = typeof raw.status === "string" && isExperimentStatus(raw.status) ? raw.status : base.status;
+  // Retired experiments stay permanently archived regardless of stale persisted KV config.
+  const status: ExperimentStatus = def.retired
+    ? "archived"
+    : typeof raw.status === "string" && isExperimentStatus(raw.status)
+      ? raw.status
+      : base.status;
   const controlSource =
     typeof raw.controlSource === "string" && isExperimentControlSource(raw.controlSource)
       ? raw.controlSource
@@ -398,7 +468,11 @@ export function normalizeExperimentConfig(
   const weights = normalizeWeights(def, raw.weights);
 
   const rawWinner = typeof raw.winnerVariant === "string" ? raw.winnerVariant.trim() : "";
-  const winnerVariant = rawWinner && isVariantOfExperiment(def, rawWinner) ? rawWinner : null;
+  const winnerVariant = def.retired
+    ? resolveRetiredWinner(def)
+    : rawWinner && isVariantOfExperiment(def, rawWinner)
+      ? rawWinner
+      : null;
 
   const rawSalt = typeof raw.salt === "string" ? raw.salt.trim().slice(0, 32) : "";
   const salt = rawSalt && SAFE_KEY_RE.test(rawSalt) && !FORBIDDEN_KEYS.has(rawSalt.toLowerCase()) ? rawSalt : base.salt;
@@ -441,13 +515,17 @@ export function effectiveTrafficSplit(
   config: ExperimentConfig,
 ): Record<string, number> {
   const out: Record<string, number> = {};
-  if (config.status === "paused" || config.status === "draft") {
-    for (const v of def.variants) out[v.key] = v.key === def.defaultVariant ? 100 : 0;
+  if (def.retired || config.status === "archived" || config.status === "concluded") {
+    const winner = def.retired
+      ? resolveRetiredWinner(def)
+      : config.winnerVariant && isVariantOfExperiment(def, config.winnerVariant)
+        ? config.winnerVariant
+        : def.defaultVariant;
+    for (const v of def.variants) out[v.key] = v.key === winner ? 100 : 0;
     return out;
   }
-  if (config.status === "concluded") {
-    const winner = config.winnerVariant ?? def.defaultVariant;
-    for (const v of def.variants) out[v.key] = v.key === winner ? 100 : 0;
+  if (config.status === "paused" || config.status === "draft") {
+    for (const v of def.variants) out[v.key] = v.key === def.defaultVariant ? 100 : 0;
     return out;
   }
   const rollout = clampInt(config.rolloutPercent, 0, 100, 0) / 100;
@@ -555,6 +633,18 @@ export function evaluateExperiment(
     rolloutBucket,
     variantBucket,
   });
+
+  // Tier 0: Retired or archived experiments never enroll, never emit exposures, and ignore preview overrides.
+  if (def.retired) {
+    return baseDecision(resolveRetiredWinner(def), "default", "retired", false);
+  }
+  if (config.status === "archived") {
+    const archivedWinner =
+      config.winnerVariant && isVariantOfExperiment(def, config.winnerVariant)
+        ? config.winnerVariant
+        : def.defaultVariant;
+    return baseDecision(archivedWinner, "default", "archived", false);
+  }
 
   // Tier 1: Manual QA / Staff preview override (highest precedence; excluded from exposures).
   const overrideRaw = opts.overrides && Object.hasOwn(opts.overrides, def.key) ? opts.overrides[def.key] : undefined;

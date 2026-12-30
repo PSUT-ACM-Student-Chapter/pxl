@@ -31,10 +31,11 @@ export type SyncableExperimentDefinition = {
   readonly variants: readonly { readonly key: string; readonly label: string }[];
   readonly posthogFlagKey?: string;
   readonly posthogMetrics?: SyncableExperimentMetrics;
+  readonly retired?: { readonly at: string; readonly winner?: string; readonly outcome: string };
 };
 
 export type SyncableExperimentConfig = {
-  readonly status: "draft" | "running" | "paused" | "concluded";
+  readonly status: "draft" | "running" | "paused" | "concluded" | "archived";
   readonly rolloutPercent: number;
   readonly weights: Readonly<Record<string, number>>;
   readonly winnerVariant?: string | null;
@@ -139,9 +140,12 @@ export function buildPostHogVariants(
   cfg: SyncableExperimentConfig,
 ): PostHogVariantSpec[] {
   let weights: Record<string, number>;
-  if (cfg.status === "concluded") {
-    const winner =
-      cfg.winnerVariant && isVariantKey(def, cfg.winnerVariant)
+  if (def.retired || cfg.status === "concluded" || cfg.status === "archived") {
+    const retiredWinner =
+      def.retired?.winner && isVariantKey(def, def.retired.winner) ? def.retired.winner : null;
+    const winner = def.retired
+      ? retiredWinner ?? def.defaultVariant
+      : cfg.winnerVariant && isVariantKey(def, cfg.winnerVariant)
         ? cfg.winnerVariant
         : def.defaultVariant;
     weights = Object.fromEntries(def.variants.map((v) => [v.key, v.key === winner ? 100 : 0]));
@@ -217,7 +221,17 @@ export function buildPostHogExperimentPayload(
   let endDate: string | null = existing?.end_date ?? null;
   let rolloutPercentage = Math.max(0, Math.min(100, Math.round(cfg.rolloutPercent)));
 
-  if (cfg.status === "draft") {
+  if (def.retired || cfg.status === "concluded" || cfg.status === "archived") {
+    startDate = existing?.start_date ?? nowIso;
+    const startMs = Date.parse(startDate);
+    const candidateEnd = existing?.end_date ?? nowIso;
+    const endMs = Date.parse(candidateEnd);
+    endDate =
+      Number.isFinite(startMs) && (!Number.isFinite(endMs) || endMs <= startMs)
+        ? new Date(startMs + 1_000).toISOString()
+        : candidateEnd;
+    rolloutPercentage = 100;
+  } else if (cfg.status === "draft") {
     startDate = existing?.start_date ?? null;
     endDate = existing?.end_date ?? null;
     // If this experiment was previously launched in PostHog, zero out rollout so draft never serves live traffic.
@@ -231,16 +245,6 @@ export function buildPostHogExperimentPayload(
     startDate = existing?.start_date ?? null;
     endDate = existing?.end_date ?? null;
     rolloutPercentage = 0;
-  } else if (cfg.status === "concluded") {
-    startDate = existing?.start_date ?? nowIso;
-    const startMs = Date.parse(startDate);
-    const candidateEnd = existing?.end_date ?? nowIso;
-    const endMs = Date.parse(candidateEnd);
-    endDate =
-      Number.isFinite(startMs) && (!Number.isFinite(endMs) || endMs <= startMs)
-        ? new Date(startMs + 1_000).toISOString()
-        : candidateEnd;
-    rolloutPercentage = 100;
   }
 
   const preservedParams =
@@ -365,6 +369,12 @@ export async function syncExperimentToPostHogWithConfig(
   expConfig: SyncableExperimentConfig,
   opts: PostHogClientOpts & { existingExperiments?: readonly ExistingPostHogExperiment[] } = {},
 ): Promise<PostHogExperimentSyncResult> {
+  if (def.retired || expConfig.status === "archived") {
+    return {
+      ok: false,
+      error: "Archived or retired experiments are not synced to PostHog.",
+    };
+  }
   if (!syncCfg.configured) {
     return {
       ok: false,

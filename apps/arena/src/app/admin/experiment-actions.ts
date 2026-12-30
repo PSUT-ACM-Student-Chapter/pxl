@@ -4,10 +4,13 @@ import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import {
   EXPERIMENT_CATALOG,
+  activeExperiments,
   getExperimentDefinition,
   isExperimentApp,
+  isExperimentArchived,
   isExperimentControlSource,
   isExperimentStatus,
+  isExperimentSyncable,
   isVariantOfExperiment,
   normalizeAudienceRule,
   normalizeWeights,
@@ -18,9 +21,13 @@ import { EXP_OVERRIDE_COOKIE, parseOverrideMap, serializeOverrideMap } from "@px
 import { logAdmin } from "@/lib/admin";
 import { isTestUser } from "@/lib/auth";
 import {
+  archiveExperimentConfig,
+  deleteStoredExperimentConfig,
   getExperimentsStore,
   nextExperimentSalt,
+  pruneOrphanedStoredExperiments,
   resetExperimentConfig,
+  restoreExperimentConfig,
   saveExperimentConfig,
 } from "@/lib/experiments";
 import { requireCapability } from "@/lib/policy";
@@ -38,6 +45,28 @@ function int(form: FormData, key: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+async function clearPreviewOverrideForKey(key: string) {
+  const cookieStore = await cookies();
+  const raw = cookieStore.get(EXP_OVERRIDE_COOKIE)?.value;
+  if (!raw) return;
+  const existing = parseOverrideMap(raw, activeExperiments());
+  if (!Object.hasOwn(existing, key)) return;
+  delete existing[key];
+  const serialized = serializeOverrideMap(existing, activeExperiments());
+  if (!serialized) {
+    cookieStore.delete(EXP_OVERRIDE_COOKIE);
+  } else {
+    const dev = process.env.NODE_ENV === "development";
+    cookieStore.set(EXP_OVERRIDE_COOKIE, serialized, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: !dev,
+      path: "/",
+      maxAge: 24 * 60 * 60,
+    });
+  }
+}
+
 export type ExperimentActionResult = { ok: true; message: string } | { ok: false; error: string };
 
 /** Save full rollout, weights, status, targeting, and PostHog settings for an experiment. */
@@ -48,6 +77,7 @@ export async function saveExperimentAction(form: FormData): Promise<ExperimentAc
   const key = str(form, "key");
   const def = getExperimentDefinition(key);
   if (!def) return { ok: false, error: "Unknown experiment." };
+  if (def.retired) return { ok: false, error: "This experiment has been retired in code and is read-only." };
 
   const statusRaw = str(form, "status");
   if (!isExperimentStatus(statusRaw)) return { ok: false, error: "Invalid status." };
@@ -65,7 +95,7 @@ export async function saveExperimentAction(form: FormData): Promise<ExperimentAc
 
   const winnerRaw = str(form, "winnerVariant");
   const winnerVariant =
-    statusRaw === "concluded"
+    statusRaw === "concluded" || statusRaw === "archived"
       ? winnerRaw && isVariantOfExperiment(def, winnerRaw)
         ? winnerRaw
         : def.defaultVariant
@@ -112,6 +142,9 @@ export async function saveExperimentAction(form: FormData): Promise<ExperimentAc
   }));
 
   if (!saved) return { ok: false, error: "Could not save experiment." };
+  if (statusRaw === "archived") {
+    await clearPreviewOverrideForKey(key);
+  }
 
   const splitSummary = def.variants
     .filter((v) => (saved.config.weights[v.key] ?? 0) > 0)
@@ -124,10 +157,10 @@ export async function saveExperimentAction(form: FormData): Promise<ExperimentAc
     `${saved.config.status} · ${saved.config.controlSource} · rollout ${saved.config.rolloutPercent}% (${splitSummary})`,
   );
   revalidatePath("/", "layout");
-  return { ok: true, message: `Saved ${def.label}.` };
+  return { ok: true, message: statusRaw === "archived" ? `Archived ${def.label}.` : `Saved ${def.label}.` };
 }
 
-/** 1-click lifecycle switch (Start / Pause kill-switch / Conclude). */
+/** 1-click lifecycle switch (Start / Pause kill-switch / Conclude / Archive). */
 export async function quickSetExperimentStatusAction(form: FormData): Promise<ExperimentActionResult> {
   const { user: admin } = await requireCapability("policy.manage");
   if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot modify experiments." };
@@ -137,11 +170,12 @@ export async function quickSetExperimentStatusAction(form: FormData): Promise<Ex
   const winnerRaw = str(form, "winnerVariant");
   const def = getExperimentDefinition(key);
   if (!def || !isExperimentStatus(statusRaw)) return { ok: false, error: "Invalid experiment status." };
+  if (def.retired) return { ok: false, error: "This experiment has been retired in code." };
 
   const saved = await saveExperimentConfig(key, (current) => ({
     ...current,
     status: statusRaw,
-    ...(statusRaw === "concluded"
+    ...(statusRaw === "concluded" || statusRaw === "archived"
       ? {
           winnerVariant:
             winnerRaw && isVariantOfExperiment(def, winnerRaw)
@@ -152,12 +186,17 @@ export async function quickSetExperimentStatusAction(form: FormData): Promise<Ex
   }));
 
   if (!saved) return { ok: false, error: "Could not update experiment status." };
+  if (statusRaw === "archived") {
+    await clearPreviewOverrideForKey(key);
+  }
 
   await logAdmin(
     admin,
     "experiment.status",
     key,
-    statusRaw === "concluded" ? `concluded → ${saved.config.winnerVariant}` : statusRaw,
+    statusRaw === "concluded" || statusRaw === "archived"
+      ? `${statusRaw} → ${saved.config.winnerVariant}`
+      : statusRaw,
   );
   revalidatePath("/", "layout");
   return {
@@ -169,8 +208,87 @@ export async function quickSetExperimentStatusAction(form: FormData): Promise<Ex
           ? `Paused ${def.label}.`
           : statusRaw === "concluded"
             ? `Concluded ${def.label} (${saved.config.winnerVariant}).`
-            : `Updated ${def.label}.`,
+            : statusRaw === "archived"
+              ? `Archived ${def.label}.`
+              : `Updated ${def.label}.`,
   };
+}
+
+/** Archive an experiment out of the active UI (clears preview overrides and stops PostHog sync). */
+export async function archiveExperimentAction(form: FormData): Promise<ExperimentActionResult> {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot archive experiments." };
+
+  const key = str(form, "key");
+  const winnerRaw = str(form, "winnerVariant");
+  const def = getExperimentDefinition(key);
+  if (!def) return { ok: false, error: "Unknown experiment." };
+  if (def.retired) return { ok: false, error: "This experiment is already retired in code." };
+
+  const saved = await archiveExperimentConfig(key, winnerRaw || null);
+  if (!saved) return { ok: false, error: "Could not archive experiment." };
+  await clearPreviewOverrideForKey(key);
+
+  await logAdmin(admin, "experiment.archive", key, `archived → ${saved.config.winnerVariant ?? def.defaultVariant}`);
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Archived ${def.label}.` };
+}
+
+/** Restore a non-retired archived experiment back to `paused`. */
+export async function restoreExperimentAction(form: FormData): Promise<ExperimentActionResult> {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot restore experiments." };
+
+  const key = str(form, "key");
+  const def = getExperimentDefinition(key);
+  if (!def) return { ok: false, error: "Unknown experiment." };
+  if (def.retired) return { ok: false, error: "Retired experiments cannot be restored because their code was removed." };
+
+  const saved = await restoreExperimentConfig(key);
+  if (!saved) return { ok: false, error: "Could not restore experiment." };
+
+  await logAdmin(admin, "experiment.restore", key, "restored → paused");
+  revalidatePath("/", "layout");
+  return { ok: true, message: `Restored ${def.label} as Paused.` };
+}
+
+/**
+ * Clean up persisted KV config for a retired or orphaned experiment (`mode="single"`)
+ * or prune all stale orphaned keys removed from `EXPERIMENT_CATALOG` (`mode="orphans"`).
+ */
+export async function cleanupExperimentConfigAction(form: FormData): Promise<ExperimentActionResult> {
+  const { user: admin } = await requireCapability("policy.manage");
+  if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot clean up experiments." };
+
+  const mode = str(form, "mode") || "single";
+  if (mode === "orphans") {
+    const res = await pruneOrphanedStoredExperiments();
+    if (res.removedKeys.length === 0) {
+      return { ok: true, message: "No stale experiment configs to clean up." };
+    }
+    await logAdmin(admin, "experiment.cleanup", "orphans", `pruned ${res.removedKeys.join(", ")}`);
+    revalidatePath("/admin");
+    return {
+      ok: true,
+      message: `Cleaned up ${res.removedKeys.length} stale ${res.removedKeys.length === 1 ? "config" : "configs"}.`,
+    };
+  }
+
+  const key = str(form, "key");
+  if (!key) return { ok: false, error: "Missing experiment key." };
+  const def = getExperimentDefinition(key);
+
+  const res = await deleteStoredExperimentConfig(key);
+  if (res.rejectedReason) {
+    return { ok: false, error: res.rejectedReason };
+  }
+  if (!res.removed) {
+    return { ok: true, message: `No saved config stored for ${def?.label ?? key}.` };
+  }
+
+  await logAdmin(admin, "experiment.cleanup", key, "removed stored config");
+  revalidatePath("/admin");
+  return { ok: true, message: `Cleaned up saved config for ${def?.label ?? key}.` };
 }
 
 /** Bump bucketing salt to re-randomize users for a fresh test round. */
@@ -181,6 +299,7 @@ export async function bumpExperimentSaltAction(form: FormData): Promise<Experime
   const key = str(form, "key");
   const def = getExperimentDefinition(key);
   if (!def) return { ok: false, error: "Unknown experiment." };
+  if (def.retired) return { ok: false, error: "Retired experiments cannot be modified." };
 
   const saved = await saveExperimentConfig(key, (current) => ({
     ...current,
@@ -202,6 +321,7 @@ export async function resetExperimentAction(form: FormData): Promise<ExperimentA
   const key = str(form, "key");
   const def = getExperimentDefinition(key);
   if (!def) return { ok: false, error: "Unknown experiment." };
+  if (def.retired) return { ok: false, error: "Retired experiments cannot be reset." };
 
   const saved = await resetExperimentConfig(key);
   if (!saved) return { ok: false, error: "Could not reset experiment." };
@@ -232,8 +352,15 @@ async function applyExperimentPreview(form: FormData): Promise<ExperimentActionR
   const variant = str(form, "variant");
   const def = getExperimentDefinition(key);
   if (!def) return { ok: false, error: "Unknown experiment." };
+  if (def.retired) return { ok: false, error: "Retired experiments cannot be previewed." };
 
-  const existing = parseOverrideMap(cookieStore.get(EXP_OVERRIDE_COOKIE)?.value, EXPERIMENT_CATALOG);
+  const { configs } = await getExperimentsStore();
+  if (variant && mode !== "clear" && isExperimentArchived(def, configs[def.key])) {
+    return { ok: false, error: "Archived experiments cannot be previewed." };
+  }
+
+  const activeCatalog = activeExperiments();
+  const existing = parseOverrideMap(cookieStore.get(EXP_OVERRIDE_COOKIE)?.value, activeCatalog);
   if (!variant || mode === "clear") {
     delete existing[key];
   } else if (isVariantOfExperiment(def, variant)) {
@@ -242,7 +369,7 @@ async function applyExperimentPreview(form: FormData): Promise<ExperimentActionR
     return { ok: false, error: "Invalid variant." };
   }
 
-  const serialized = serializeOverrideMap(existing, EXPERIMENT_CATALOG);
+  const serialized = serializeOverrideMap(existing, activeCatalog);
   if (!serialized) {
     cookieStore.delete(EXP_OVERRIDE_COOKIE);
   } else {
@@ -300,7 +427,7 @@ async function persistSyncedPostHogResult(
 }
 
 /**
- * Create or update one experiment (or all experiments for an app) directly in PostHog
+ * Create or update one active experiment (or all active experiments for an app) directly in PostHog
  * via the Experiments REST API and store its direct Results link back on the experiment config.
  */
 export async function syncExperimentToPostHogAction(
@@ -317,11 +444,12 @@ export async function syncExperimentToPostHogAction(
   const { configs } = await getExperimentsStore();
 
   if (mode === "all") {
-    const targets = isExperimentApp(appRaw)
+    const scoped = isExperimentApp(appRaw)
       ? EXPERIMENT_CATALOG.filter((d) => d.app === appRaw)
       : EXPERIMENT_CATALOG;
+    const targets = scoped.filter((def) => isExperimentSyncable(def, configs[def.key]));
     if (targets.length === 0) {
-      return { error: "No experiments to sync." };
+      return { error: "No active experiments to sync." };
     }
 
     const listed = await listPostHogExperiments();
@@ -372,6 +500,9 @@ export async function syncExperimentToPostHogAction(
   const cfg = def ? configs[def.key] : undefined;
   if (!def || !cfg) {
     return { error: "Unknown experiment." };
+  }
+  if (!isExperimentSyncable(def, cfg)) {
+    return { error: "Archived or retired experiments are not synced to PostHog." };
   }
 
   const result = await syncExperimentToPostHog(def, cfg);

@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useId, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Button } from "@/components/ui";
+import { Badge, Button } from "@/components/ui";
 import {
   EXPERIMENT_CONTROL_SOURCES,
   EXPERIMENT_STATUSES,
   effectiveTrafficSplit,
+  isExperimentArchived,
   type ExperimentApp,
   type ExperimentConfig,
   type ExperimentDefinition,
@@ -15,9 +16,12 @@ import {
   type ExperimentStatus,
 } from "@pxl/experiments";
 import {
+  archiveExperimentAction,
   bumpExperimentSaltAction,
+  cleanupExperimentConfigAction,
   quickSetExperimentStatusAction,
   resetExperimentAction,
+  restoreExperimentAction,
   saveExperimentAction,
   setExperimentPreviewResultAction,
   type ExperimentActionResult,
@@ -41,6 +45,7 @@ const STATUS_LABELS: Record<ExperimentStatus, string> = {
   running: "Running (live traffic)",
   paused: "Paused (kill switch)",
   concluded: "Concluded (winner locked)",
+  archived: "Archived (inactive)",
 };
 
 function statusDotTone(status: ExperimentStatus): PolicyDotTone {
@@ -58,8 +63,9 @@ function pctOf(part: number, total: number): string {
 
 export type NavMenuSummaryData = {
   totalMembersWithPrefs: number;
-  collapsedCount: number;
+  sidebarUsers: number;
   totalMembersWithOpenGroups: number;
+  collapsedCount: number;
   groups: Array<{ key: string; openCount: number; openPct: number }>;
   topFavorites: Array<{ href: string; label: string; count: number }>;
 };
@@ -67,6 +73,8 @@ export type NavMenuSummaryData = {
 export function ExperimentsClient({
   definitions,
   configs,
+  persistedKeys,
+  orphanedKeys,
   populations,
   overrides,
   version,
@@ -83,6 +91,8 @@ export function ExperimentsClient({
 }: {
   definitions: readonly ExperimentDefinition[];
   configs: Record<string, ExperimentConfig>;
+  persistedKeys: readonly string[];
+  orphanedKeys: readonly string[];
   populations: Record<string, ExperimentPopulationSummary>;
   overrides: Record<string, string>;
   version: number;
@@ -98,11 +108,13 @@ export function ExperimentsClient({
   navMenuSummary: NavMenuSummaryData | null;
 }) {
   const router = useRouter();
+  const archivedPanelId = useId();
+  const navStatsPanelId = useId();
   const [appFilter, setAppFilter] = useState<ExperimentApp | "all">(initialApp);
   const [prevInitialApp, setPrevInitialApp] = useState<ExperimentApp | "all">(initialApp);
   const [query, setQuery] = useState("");
   const [editingKey, setEditingKey] = useState<string | null>(() =>
-    initialEditKey && definitions.some((d) => d.key === initialEditKey) ? initialEditKey : null,
+    initialEditKey && definitions.some((d) => d.key === initialEditKey && !d.retired) ? initialEditKey : null,
   );
   const [prevInitialEditKey, setPrevInitialEditKey] = useState(initialEditKey);
   if (initialApp !== prevInitialApp) {
@@ -112,15 +124,24 @@ export function ExperimentsClient({
   if (initialEditKey !== prevInitialEditKey) {
     setPrevInitialEditKey(initialEditKey);
     setEditingKey(
-      initialEditKey && definitions.some((d) => d.key === initialEditKey) ? initialEditKey : null,
+      initialEditKey && definitions.some((d) => d.key === initialEditKey && !d.retired) ? initialEditKey : null,
     );
   }
+  const hasAnyActive = useMemo(
+    () => definitions.some((d) => !isExperimentArchived(d, configs[d.key])),
+    [definitions, configs],
+  );
+  const [showArchived, setShowArchived] = useState(!hasAnyActive);
+  const [confirmCleanupKey, setConfirmCleanupKey] = useState<string | null>(null);
+  const [confirmOrphanCleanup, setConfirmOrphanCleanup] = useState(false);
   const [showNavStats, setShowNavStats] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [isPending, startTransition] = useTransition();
 
-  const visibleDefs = useMemo(() => {
+  const persistedSet = useMemo(() => new Set<string>(persistedKeys), [persistedKeys]);
+
+  const filteredDefs = useMemo(() => {
     const q = query.trim().toLowerCase();
     return definitions.filter((def) => {
       if (appFilter !== "all" && def.app !== appFilter) return false;
@@ -128,13 +149,27 @@ export function ExperimentsClient({
       return (
         def.label.toLowerCase().includes(q) ||
         def.key.toLowerCase().includes(q) ||
-        def.description.toLowerCase().includes(q)
+        def.description.toLowerCase().includes(q) ||
+        (def.retired?.outcome.toLowerCase().includes(q) ?? false)
       );
     });
   }, [definitions, appFilter, query]);
 
+  const visibleDefs = useMemo(
+    () => filteredDefs.filter((def) => !isExperimentArchived(def, configs[def.key])),
+    [filteredDefs, configs],
+  );
+
+  const archivedDefs = useMemo(
+    () => filteredDefs.filter((def) => isExperimentArchived(def, configs[def.key])),
+    [filteredDefs, configs],
+  );
+
+  const hasSearch = Boolean(query.trim());
+  const effectiveShowArchived = showArchived || hasSearch;
+
   const editingDef = useMemo(
-    () => (editingKey ? definitions.find((d) => d.key === editingKey) ?? null : null),
+    () => (editingKey ? definitions.find((d) => d.key === editingKey && !d.retired) ?? null : null),
     [editingKey, definitions],
   );
 
@@ -170,9 +205,90 @@ export function ExperimentsClient({
     });
   }
 
+  function handleRestore(def: ExperimentDefinition) {
+    const token = `restore:${def.key}`;
+    setBusyKey(token);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("key", def.key);
+      const res = await restoreExperimentAction(fd);
+      setBusyKey((cur) => (cur === token ? null : cur));
+      report(res);
+      router.refresh();
+    });
+  }
+
+  function handleCleanupConfig(key: string) {
+    const token = `cleanup:${key}`;
+    setBusyKey(token);
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("mode", "single");
+      fd.set("key", key);
+      const res = await cleanupExperimentConfigAction(fd);
+      setBusyKey((cur) => (cur === token ? null : cur));
+      setConfirmCleanupKey((cur) => (cur === key ? null : cur));
+      report(res);
+      router.refresh();
+    });
+  }
+
+  function handleCleanupOrphans() {
+    setBusyKey("cleanup:orphans");
+    startTransition(async () => {
+      const fd = new FormData();
+      fd.set("mode", "orphans");
+      const res = await cleanupExperimentConfigAction(fd);
+      setBusyKey((cur) => (cur === "cleanup:orphans" ? null : cur));
+      setConfirmOrphanCleanup(false);
+      report(res);
+      router.refresh();
+    });
+  }
+
   return (
     <div className="space-y-4">
       <PolicyNotice notice={notice} onDismiss={() => setNotice(null)} />
+
+      {/* Stale orphaned KV config cleanup banner (for experiments removed from catalog) */}
+      {orphanedKeys.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-2 border-amber bg-amber/15 px-3.5 py-2.5 text-xs">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-semibold text-title">
+              {orphanedKeys.length} stale experiment {orphanedKeys.length === 1 ? "config" : "configs"} left in storage
+            </p>
+            <p className="font-mono text-[11px] text-ink/75">{orphanedKeys.join(", ")}</p>
+          </div>
+          {confirmOrphanCleanup ? (
+            <span className="inline-flex items-center gap-2 rounded-[2px] border border-line-soft bg-panel px-2.5 py-1">
+              <button
+                type="button"
+                disabled={isPending && busyKey === "cleanup:orphans"}
+                onClick={handleCleanupOrphans}
+                className="inline-flex min-h-8 cursor-pointer items-center px-1 font-semibold text-signal hover:underline pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber dark:text-rose-400"
+              >
+                {isPending && busyKey === "cleanup:orphans" ? "Cleaning…" : "Confirm clean up"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmOrphanCleanup(false)}
+                className="inline-flex min-h-8 cursor-pointer items-center px-1 text-ink/70 hover:text-ink pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setConfirmOrphanCleanup(true)}
+            >
+              Clean up stale configs
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* One calm unified toolbar */}
       <PolicyToolbar>
@@ -191,13 +307,18 @@ export function ExperimentsClient({
           className="field w-auto !py-1.5 text-sm"
         >
           {(["all", "arena", "ide", "reviews", "site"] as const).map((app) => {
-            const count =
-              app === "all"
-                ? definitions.length
-                : definitions.filter((d) => d.app === app).length;
+            const scoped = definitions.filter((d) => app === "all" || d.app === app);
+            const activeCount = scoped.filter((d) => !isExperimentArchived(d, configs[d.key])).length;
+            const archivedCount = scoped.length - activeCount;
+            const countText =
+              activeCount === 0 && archivedCount > 0
+                ? `${archivedCount} archived`
+                : archivedCount > 0
+                  ? `${activeCount} active · ${archivedCount} archived`
+                  : `${activeCount}`;
             return (
               <option key={app} value={app}>
-                {APP_LABELS[app]} ({count})
+                {APP_LABELS[app]} ({countText})
               </option>
             );
           })}
@@ -227,25 +348,29 @@ export function ExperimentsClient({
         </div>
       </PolicyToolbar>
 
-      {/* Clean Unified Experiment Section */}
+      {/* Active Experiments Section */}
       {visibleDefs.length === 0 ? (
         <div className="rounded-[2px] border-2 border-line-soft bg-surface p-8 text-center text-sm text-ink/70">
-          No experiments registered for this filter.
-          {(query || appFilter !== "all") && (
-            <button
-              type="button"
-              onClick={() => {
-                setQuery("");
-                setAppFilter("all");
-              }}
-              className="ml-2 cursor-pointer font-medium text-acm-dark underline"
-            >
-              Reset filter
-            </button>
+          {query || appFilter !== "all" ? (
+            <>
+              No active experiments match this filter.
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setAppFilter("all");
+                }}
+                className="ml-2 cursor-pointer font-medium text-acm-dark underline"
+              >
+                Reset filter
+              </button>
+            </>
+          ) : (
+            "No active experiments right now. Archived and retired experiments are kept below for history and cleanup."
           )}
         </div>
       ) : (
-        <PolicySection title={`Experiments (${visibleDefs.length})`}>
+        <PolicySection title={`Active Experiments (${visibleDefs.length})`}>
           <ul className="divide-y divide-line-soft">
             {visibleDefs.map((def) => {
               const cfg = configs[def.key];
@@ -461,38 +586,171 @@ export function ExperimentsClient({
         </PolicySection>
       )}
 
+      {/* Collapsible Archived & Retired Experiments */}
+      {archivedDefs.length > 0 && (
+        <div className="space-y-2.5">
+          {!hasSearch && (
+            <button
+              type="button"
+              aria-expanded={showArchived}
+              aria-controls={showArchived ? archivedPanelId : undefined}
+              onClick={() => setShowArchived((v) => !v)}
+              className="inline-flex min-h-8 cursor-pointer items-center rounded-[2px] px-1 text-xs font-medium text-ink/75 hover:text-title pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            >
+              {showArchived ? "▾ Hide" : "▸ Show"} archived &amp; retired experiments ({archivedDefs.length})
+            </button>
+          )}
+
+          {effectiveShowArchived && (
+            <div id={archivedPanelId}>
+              <PolicySection title={`Archived & Retired (${archivedDefs.length})`}>
+                <ul className="divide-y divide-line-soft">
+                  {archivedDefs.map((def) => {
+                    const cfg = configs[def.key];
+                    if (!cfg) return null;
+                    const isRetired = Boolean(def.retired);
+                    const hasSavedConfig = persistedSet.has(def.key);
+                    const winnerKey = def.retired?.winner ?? cfg.winnerVariant ?? def.defaultVariant;
+                    const winnerLabel =
+                      def.variants.find((v) => v.key === winnerKey)?.label ?? winnerKey;
+                    const confirmingCleanup = confirmCleanupKey === def.key;
+
+                    return (
+                      <li key={def.key} className="space-y-2 px-4 py-3.5 text-xs">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <PolicyStatusDot tone="muted" />
+                              <span className="text-sm font-semibold text-title">{def.label}</span>
+                              <Badge tone={isRetired ? "warning" : "neutral"} className="uppercase">
+                                {isRetired ? `Retired · ${def.retired!.at}` : "Archived"}
+                              </Badge>
+                              {appFilter === "all" && (
+                                <span className="font-mono text-[11px] text-ink/55">{APP_LABELS[def.app]}</span>
+                              )}
+                              <code className="font-mono text-[11px] text-ink/55">{def.key}</code>
+                            </div>
+                            {def.retired ? (
+                              <p className="pl-4.5 text-xs text-ink/80">
+                                <strong className="text-title">Outcome ({winnerLabel}):</strong>{" "}
+                                {def.retired.outcome}
+                              </p>
+                            ) : (
+                              <p className="pl-4.5 text-xs text-ink/70">
+                                {def.description} · Winner: <strong className="text-title">{winnerLabel}</strong>
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {cfg.posthogDashboardUrl && (
+                              <a
+                                href={cfg.posthogDashboardUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-8 items-center px-1.5 py-1 font-medium text-acm-dark hover:underline pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                              >
+                                Results ↗
+                              </a>
+                            )}
+                            {!isRetired && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                disabled={isPending && busyKey === `restore:${def.key}`}
+                                onClick={() => handleRestore(def)}
+                              >
+                                {isPending && busyKey === `restore:${def.key}` ? "Restoring…" : "Restore"}
+                              </Button>
+                            )}
+                            {isRetired &&
+                              hasSavedConfig &&
+                              (confirmingCleanup ? (
+                                <span className="inline-flex items-center gap-2 rounded-[2px] border border-line-soft bg-panel px-2.5 py-1">
+                                  <button
+                                    type="button"
+                                    disabled={isPending && busyKey === `cleanup:${def.key}`}
+                                    onClick={() => handleCleanupConfig(def.key)}
+                                    className="inline-flex min-h-8 cursor-pointer items-center px-1 font-semibold text-signal hover:underline pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber dark:text-rose-400"
+                                  >
+                                    {isPending && busyKey === `cleanup:${def.key}` ? "Cleaning…" : "Confirm clean up"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCleanupKey(null)}
+                                    className="inline-flex min-h-8 cursor-pointer items-center px-1 text-ink/70 hover:text-ink pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                                  >
+                                    Cancel
+                                  </button>
+                                </span>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setConfirmCleanupKey(def.key)}
+                                >
+                                  Clean up config
+                                </Button>
+                              ))}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </PolicySection>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Quiet collapsible nav menu telemetry */}
       {navMenuSummary && (
         <div>
           <button
             type="button"
             aria-expanded={showNavStats}
+            aria-controls={showNavStats ? navStatsPanelId : undefined}
             onClick={() => setShowNavStats((v) => !v)}
-            className="cursor-pointer px-1 text-xs font-medium text-ink/70 hover:text-title"
+            className="inline-flex min-h-8 cursor-pointer items-center rounded-[2px] px-1 text-xs font-medium text-ink/70 hover:text-title pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
           >
-            {showNavStats ? "▾ Hide" : "▸ View"} menu tab usage stats ({navMenuSummary.totalMembersWithPrefs}{" "}
+            {showNavStats ? "▾ Hide" : "▸ View"} navigation layout &amp; menu stats (
+            {navMenuSummary.sidebarUsers} sidebar opt-in · {navMenuSummary.totalMembersWithPrefs}{" "}
             {navMenuSummary.totalMembersWithPrefs === 1 ? "member" : "members"})
           </button>
 
           {showNavStats && (
-            <div className="mt-2.5 rounded-[2px] border-2 border-line bg-surface p-4 text-xs">
+            <div id={navStatsPanelId} className="mt-2.5 rounded-[2px] border-2 border-line bg-surface p-4 text-xs">
               {navMenuSummary.totalMembersWithPrefs === 0 ? (
                 <p className="text-ink/70">
-                  No saved member menu states yet. As members open or close menu sections in any new
-                  navigation layout, their usual tabs will appear here.
+                  No saved member navigation preferences yet. As members customize navigation in{" "}
+                  <code className="font-mono">/me</code> or pin favorites, usage stats appear here.
                 </p>
               ) : (
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-ink/75">
-                    <span>
-                      Sidebar collapsed:{" "}
-                      <strong className="font-mono text-title">
-                        {Math.round(
-                          (navMenuSummary.collapsedCount / navMenuSummary.totalMembersWithPrefs) * 100,
-                        )}
-                        %
-                      </strong>
-                    </span>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <span>
+                        Left sidebar enabled:{" "}
+                        <strong className="font-mono text-title">
+                          {navMenuSummary.sidebarUsers}
+                        </strong>{" "}
+                        {navMenuSummary.sidebarUsers === 1 ? "member" : "members"}
+                      </span>
+                      <span>
+                        Sidebar collapsed:{" "}
+                        <strong className="font-mono text-title">
+                          {navMenuSummary.sidebarUsers > 0
+                            ? `${Math.round(
+                                (navMenuSummary.collapsedCount / navMenuSummary.sidebarUsers) * 100,
+                              )}%`
+                            : "0%"}
+                        </strong>
+                        {navMenuSummary.sidebarUsers > 0 && " of sidebar users"}
+                      </span>
+                    </div>
                     {posthogBaseUi && (
                       <a
                         href={`${posthogBaseUi}/dashboard`}
@@ -601,7 +859,7 @@ function ExperimentEditorDrawer({
         cfg.controlSource === "posthog",
     ),
   );
-  const [confirmAction, setConfirmAction] = useState<"salt" | "reset" | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"salt" | "reset" | "archive" | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -626,20 +884,24 @@ function ExperimentEditorDrawer({
     });
   }
 
-  function handleMaintenance(kind: "salt" | "reset") {
+  function handleMaintenance(kind: "salt" | "reset" | "archive") {
     setDrawerError(null);
     startTransition(async () => {
       const fd = new FormData();
       fd.set("key", def.key);
       const res =
-        kind === "salt" ? await bumpExperimentSaltAction(fd) : await resetExperimentAction(fd);
+        kind === "salt"
+          ? await bumpExperimentSaltAction(fd)
+          : kind === "archive"
+            ? await archiveExperimentAction(fd)
+            : await resetExperimentAction(fd);
       if (!res.ok) {
         setDrawerError(res.error);
         return;
       }
       setConfirmAction(null);
       onDone(res);
-      if (kind === "reset") onClose();
+      if (kind === "reset" || kind === "archive") onClose();
     });
   }
 
@@ -652,7 +914,7 @@ function ExperimentEditorDrawer({
       subtitle={`${APP_LABELS[def.app]} · ${def.key} · salt ${cfg.salt}`}
       footer={
         <>
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
             {confirmAction === "salt" ? (
               <span className="inline-flex items-center gap-2">
                 <button
@@ -689,6 +951,24 @@ function ExperimentEditorDrawer({
                   Cancel
                 </button>
               </span>
+            ) : confirmAction === "archive" ? (
+              <span className="inline-flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => handleMaintenance("archive")}
+                  className="cursor-pointer font-semibold text-signal hover:underline dark:text-rose-400"
+                >
+                  Confirm archive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="cursor-pointer text-ink/65"
+                >
+                  Cancel
+                </button>
+              </span>
             ) : (
               <>
                 <button
@@ -704,6 +984,13 @@ function ExperimentEditorDrawer({
                   className="cursor-pointer text-ink/70 hover:text-signal hover:underline dark:hover:text-rose-400"
                 >
                   Reset defaults
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction("archive")}
+                  className="cursor-pointer text-ink/70 hover:text-signal hover:underline dark:hover:text-rose-400"
+                >
+                  Archive
                 </button>
               </>
             )}
@@ -766,8 +1053,8 @@ function ExperimentEditorDrawer({
           </div>
         )}
 
-        {/* Lifecycle status + Winner when concluded */}
-        <div className={`grid gap-3 ${status === "concluded" ? "sm:grid-cols-2" : ""}`}>
+        {/* Lifecycle status + Winner when concluded/archived */}
+        <div className={`grid gap-3 ${status === "concluded" || status === "archived" ? "sm:grid-cols-2" : ""}`}>
           <div>
             <label htmlFor="exp-status" className="block text-xs font-semibold text-title">
               Status
@@ -787,10 +1074,10 @@ function ExperimentEditorDrawer({
             </select>
           </div>
 
-          {status === "concluded" && (
+          {(status === "concluded" || status === "archived") && (
             <div>
               <label htmlFor="exp-winner" className="block text-xs font-semibold text-title">
-                Locked winner
+                {status === "archived" ? "Archived outcome variant" : "Locked winner"}
               </label>
               <select
                 id="exp-winner"

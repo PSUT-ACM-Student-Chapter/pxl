@@ -67,6 +67,14 @@ export const PXL_EVENT_CATALOG = [
     commonProperties: ["sentiment", "variant"],
   },
   {
+    event: "nav_layout_changed",
+    app: "arena",
+    label: "Navigation Layout Changed",
+    category: "navigation",
+    description: "Member switched desktop navigation layout between Top bar and Left sidebar in /me Appearance.",
+    commonProperties: ["from_layout", "to_layout"],
+  },
+  {
     event: "theme_toggled",
     app: "arena",
     label: "Theme Toggled",

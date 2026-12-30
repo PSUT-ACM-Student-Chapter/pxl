@@ -6,13 +6,14 @@ export function isExperimentApp(value: string): value is ExperimentApp {
   return (EXPERIMENT_APPS as readonly string[]).includes(value);
 }
 
-export type ExperimentStatus = "draft" | "running" | "paused" | "concluded";
+export type ExperimentStatus = "draft" | "running" | "paused" | "concluded" | "archived";
 
 export const EXPERIMENT_STATUSES: readonly ExperimentStatus[] = [
   "draft",
   "running",
   "paused",
   "concluded",
+  "archived",
 ] as const;
 
 export function isExperimentStatus(value: string): value is ExperimentStatus {
@@ -58,6 +59,16 @@ export type ExperimentPostHogMetrics = {
   readonly secondary?: readonly ExperimentPostHogMetric[];
 };
 
+/** Metadata recorded when an experiment's code branches have been cleaned up and removed. */
+export type ExperimentRetirement = {
+  /** ISO date (`YYYY-MM-DD`) when the experiment was retired from live code. */
+  readonly at: string;
+  /** Shipped/kept variant key (defaults to `defaultVariant` when omitted). */
+  readonly winner?: string;
+  /** Plain-English summary shown in Admin & Analytics history. */
+  readonly outcome: string;
+};
+
 export type ExperimentDefinition = {
   readonly key: string;
   readonly app: ExperimentApp;
@@ -72,6 +83,8 @@ export type ExperimentDefinition = {
   readonly posthogFlagKey?: string;
   /** Declarative PostHog primary/secondary goal metrics auto-attached on 1-click Experiment sync. */
   readonly posthogMetrics?: ExperimentPostHogMetrics;
+  /** Present once the experiment's UI/code branches have been removed; keeps history readable in Analytics. */
+  readonly retired?: ExperimentRetirement;
 };
 
 const NAV_EXPERIMENT_METRICS: ExperimentPostHogMetrics = {
@@ -84,8 +97,10 @@ const NAV_EXPERIMENT_METRICS: ExperimentPostHogMetrics = {
 
 /**
  * Unified cross-app catalog of UI/UX and product experiments.
- * Every experiment defaults to `draft` until explicitly started in Arena `/admin`
+ * Every active experiment defaults to `draft` until explicitly started in Arena `/admin`
  * (or delegated to PostHog), ensuring zero unintended changes on deploy.
+ * Retired experiments stay listed with `retired` metadata so historical Analytics charts
+ * remain labeled while evaluation, preview overrides, and PostHog sync skip them automatically.
  */
 export const EXPERIMENT_CATALOG: readonly ExperimentDefinition[] = [
   {
@@ -132,6 +147,11 @@ export const EXPERIMENT_CATALOG: readonly ExperimentDefinition[] = [
     defaultRolloutPercent: 100,
     posthogFlagKey: "arena_nav_layout",
     posthogMetrics: NAV_EXPERIMENT_METRICS,
+    retired: {
+      at: "2026-12-30",
+      winner: "control",
+      outcome: "Kept Top Dropdowns as default; moved Collapsible Sidebar into /me Appearance settings.",
+    },
   },
   {
     key: "arena_nav_top_mru",
@@ -163,6 +183,11 @@ export const EXPERIMENT_CATALOG: readonly ExperimentDefinition[] = [
     },
     posthogFlagKey: "arena_nav_top_mru",
     posthogMetrics: NAV_EXPERIMENT_METRICS,
+    retired: {
+      at: "2026-12-30",
+      winner: "off",
+      outcome: "Removed top-bar Recent chips; Favorites & Recent live in the sidebar, Home, and Cmd+K.",
+    },
   },
 ] as const;
 
@@ -182,8 +207,31 @@ export function isExperimentKey(key: string): boolean {
   return CATALOG_MAP.has(key);
 }
 
+export function isExperimentRetired(def: Pick<ExperimentDefinition, "retired">): boolean {
+  return Boolean(def.retired);
+}
+
+export function activeExperiments(
+  catalog: readonly ExperimentDefinition[] = EXPERIMENT_CATALOG,
+): readonly ExperimentDefinition[] {
+  return catalog.filter((e) => !e.retired);
+}
+
+export function retiredExperiments(
+  catalog: readonly ExperimentDefinition[] = EXPERIMENT_CATALOG,
+): readonly ExperimentDefinition[] {
+  return catalog.filter((e) => Boolean(e.retired));
+}
+
 export function experimentsForApp(app: ExperimentApp): readonly ExperimentDefinition[] {
   return EXPERIMENT_CATALOG.filter((e) => e.app === app);
+}
+
+export function activeExperimentsForApp(
+  app: ExperimentApp,
+  catalog: readonly ExperimentDefinition[] = EXPERIMENT_CATALOG,
+): readonly ExperimentDefinition[] {
+  return catalog.filter((e) => e.app === app && !e.retired);
 }
 
 export function isVariantOfExperiment(def: ExperimentDefinition, variant: string): boolean {

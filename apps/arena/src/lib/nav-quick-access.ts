@@ -4,15 +4,10 @@ import type { NavGroup } from "./nav";
 
 export const NAV_PREFS_STORAGE_KEY = "pxl:nav:prefs:v1";
 
-export type NavLayoutVariant = "control" | "rail" | "sidebar" | "drawer" | "hybrid";
-export type NavMruVariant = "off" | "mru_3";
+export type NavLayoutPref = "top" | "sidebar";
 
-export function isNavLayoutVariant(v: string | undefined): v is NavLayoutVariant {
-  return v === "control" || v === "rail" || v === "sidebar" || v === "drawer" || v === "hybrid";
-}
-
-export function isNavMruVariant(v: string | undefined): v is NavMruVariant {
-  return v === "off" || v === "mru_3";
+export function isNavLayoutPref(v: unknown): v is NavLayoutPref {
+  return v === "top" || v === "sidebar";
 }
 
 /**
@@ -64,22 +59,23 @@ export function isNavGroupKey(v: unknown): v is NavGroupKey {
 }
 
 export type StoredNavPrefs = {
+  /** Desktop/tablet navigation layout preference (`top` dropdown bar by default, or opt-in `sidebar`). */
+  layout: NavLayoutPref;
   recent: string[];
   pins: string[];
   openGroups: NavGroupKey[];
   /** True once user toggles or route activity has established an explicit open-groups state. */
   hasCustomOpenGroups: boolean;
   collapsed: boolean;
-  feedbackDone: boolean;
 };
 
 export const EMPTY_NAV_PREFS: StoredNavPrefs = {
+  layout: "top",
   recent: [],
   pins: [],
   openGroups: [],
   hasCustomOpenGroups: false,
   collapsed: false,
-  feedbackDone: false,
 };
 
 const SHORT_LABELS: Readonly<Record<string, string>> = {
@@ -111,8 +107,6 @@ const SHORT_LABELS: Readonly<Record<string, string>> = {
 };
 
 export const PUBLIC_STATIC_NAV_HREFS: readonly string[] = Object.keys(SHORT_LABELS);
-
-const COLD_START_HREFS = ["/daily", "/contests", "/training", "/gitgud", "/leaderboard", "/duels"] as const;
 
 const COACH_SUB_RE = /^\/coach\/[^/]+(?:\/|$)/;
 const ICPC_ADMIN_RE = /^\/icpc\/[^/]+\/admin(?:\/|$)/;
@@ -150,7 +144,7 @@ export function isAllowedNavPrefHref(raw: string): boolean {
 
 /**
  * True on Arena routes that already render a page-level left sidebar (`WithSideMenu` or `StudioSidebar`).
- * Used by the `sidebar` layout variant to auto-collapse so pages never get squeezed by two sidebars.
+ * Used by the opt-in `sidebar` layout to auto-collapse so pages never get squeezed by two sidebars.
  */
 export function isDoubleSidebarRoute(pathname: string): boolean {
   const path = pathname.split("?")[0];
@@ -162,7 +156,7 @@ export function isDoubleSidebarRoute(pathname: string): boolean {
   return false;
 }
 
-/** Derive a concise header-safe label for top-bar quick chips. */
+/** Derive a concise label for quick chips and sidebar Recent shortcuts. */
 export function shortNavLabel(item: Pick<NavItem, "href" | "label" | "dot">): string {
   const baseHref = item.href.split("?")[0];
   if (baseHref === "/contests" && item.dot) return "Live";
@@ -252,51 +246,6 @@ export function togglePinnedHref(
   }
   if (!allowedMap.has(href)) return valid;
   return [...valid, href].slice(0, maxPins);
-}
-
-/**
- * Compute up to `maxItems` (default 3) unified top-bar quick shortcuts:
- * Favorites (`★`, pinned) come first, then Recent (`↺`) automatically fills remaining slots,
- * with cold-start defaults only when fewer than `maxItems` exist.
- */
-export function computeUnifiedQuickItems({
-  pinnedHrefs,
-  recentHrefs,
-  allowedMap,
-  hasLiveContest = false,
-  maxItems = 3,
-}: {
-  pinnedHrefs: readonly string[];
-  recentHrefs: readonly string[];
-  allowedMap: ReadonlyMap<string, NavQuickItem>;
-  hasLiveContest?: boolean;
-  maxItems?: number;
-}): Array<NavQuickItem & { isPinned: boolean; isRecent: boolean }> {
-  const result: Array<NavQuickItem & { isPinned: boolean; isRecent: boolean }> = [];
-  const seen = new Set<string>();
-  const recentSet = new Set(recentHrefs);
-
-  const tryPush = (href: string, isPinned: boolean, isRecent: boolean) => {
-    if (result.length >= maxItems || seen.has(href)) return;
-    const item = allowedMap.get(href);
-    if (!item) return;
-    seen.add(href);
-    result.push({ ...item, isPinned, isRecent });
-  };
-
-  for (const href of pinnedHrefs.slice(0, MAX_PINNED_FAVORITES)) {
-    tryPush(href, true, recentSet.has(href));
-  }
-  for (const href of recentHrefs) {
-    tryPush(href, false, true);
-  }
-  const defaults = hasLiveContest
-    ? ["/contests", ...COLD_START_HREFS.filter((h) => h !== "/contests")]
-    : [...COLD_START_HREFS];
-  for (const href of defaults) {
-    tryPush(href, false, false);
-  }
-  return result;
 }
 
 /** Keep open group keys deduplicated, allowlisted, and in canonical menu order. */
@@ -401,12 +350,12 @@ export function sanitizeNavPrefs(raw: unknown): StoredNavPrefs {
     (obj.hasCustomOpenGroups !== false && Array.isArray(obj.openGroups) && openGroups.length > 0);
 
   return {
+    layout: obj.layout === "sidebar" ? "sidebar" : "top",
     recent: dedupeHrefs(obj.recent, MAX_RECENT_NAV_ITEMS),
     pins: dedupeHrefs(obj.pins, MAX_PINNED_FAVORITES),
     openGroups,
     hasCustomOpenGroups,
     collapsed: obj.collapsed === true,
-    feedbackDone: obj.feedbackDone === true,
   };
 }
 
@@ -465,8 +414,8 @@ export function createNavPrefsRateLimiter({
 /** Compare two sanitized StoredNavPrefs objects for deep equality (used to avoid redundant DB sync writes). */
 export function navPrefsEqual(a: StoredNavPrefs, b: StoredNavPrefs): boolean {
   if (
+    a.layout !== b.layout ||
     a.collapsed !== b.collapsed ||
-    a.feedbackDone !== b.feedbackDone ||
     a.hasCustomOpenGroups !== b.hasCustomOpenGroups ||
     a.recent.length !== b.recent.length ||
     a.pins.length !== b.pins.length ||
