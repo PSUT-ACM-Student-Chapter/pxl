@@ -867,7 +867,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           ...(timing ?? {}),
           code_lines_bucket: codeLinesBucket(liveCode),
           offline: typeof navigator !== "undefined" && navigator.onLine === false,
-          fallback_used: runnerKind === "backup_url",
+          fallback_used: runnerKind === "fallback_runner",
         });
       }
     };

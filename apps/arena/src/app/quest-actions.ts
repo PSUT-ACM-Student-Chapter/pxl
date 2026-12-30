@@ -145,9 +145,19 @@ export async function rollByLetter(form: FormData): Promise<ActionResult> {
 export async function reroll(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
+  const current = await activeQuest(me.id).catch(() => null);
   const res = await rerollQuest(me.id);
   if (res.ok) {
-    trackServer(me.id, "gitgud_rerolled", { source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    const delta = computeRatingDelta(current?.problemRating, current?.ratingAtRoll ?? me.cfRating);
+    trackServer(
+      me.id,
+      "gitgud_rerolled",
+      {
+        source: "web",
+        ...(delta != null ? { rating_delta: delta } : {}),
+      },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
   }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;

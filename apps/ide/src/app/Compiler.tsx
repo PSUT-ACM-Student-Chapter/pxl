@@ -1834,10 +1834,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       const saved = loadWorkspace(keys);
       const savedTemplates = parseStoredTemplates(localStorage.getItem(keys.templates));
-      let list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
+      const list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
       const savedFolders = saved?.folders ?? [];
-      let tabs = saved?.openTabs ?? [list[0].id];
-      let active = saved?.active ?? tabs[0] ?? null;
+      const tabs = saved?.openTabs ?? [list[0].id];
+      const active = saved?.active ?? tabs[0] ?? null;
 
       try {
         deletedTombstonesRef.current = parseStoredTombstones(localStorage.getItem(keys.deletedTombstones));
@@ -3398,7 +3398,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         code_lines_bucket: codeLinesBucket(file.code),
         ide_mode: getIdeMode(),
         offline: browserOffline,
-        fallback_used: runnerKind === "backup_url",
+        fallback_used: runnerKind === "fallback_runner",
         ...(pKey ? { problem_key: pKey } : {}),
         ...(ctx ? { problem_source: ctx.source } : {}),
       });
@@ -3504,7 +3504,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       runningRef.current = false;
       setRunning(false);
     }
-  }, [running, file, netOffline, showExpected, compareOpts, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress]);
+  }, [running, file, netOffline, showExpected, compareOpts, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress, getIdeMode]);
 
   const runFromShortcut = useCallback(() => {
     void run({ trigger: "shortcut" });
@@ -3562,7 +3562,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           code_lines_bucket: codeLinesBucket(file.code),
           ide_mode: getIdeMode(),
           offline: browserOffline,
-          fallback_used: runnerKind === "backup_url",
+          fallback_used: runnerKind === "fallback_runner",
           ...(pKey ? { problem_key: pKey } : {}),
           ...(ctx ? { problem_source: ctx.source } : {}),
         });
@@ -3696,7 +3696,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setRunning(false);
       }
     },
-    [file, netOffline, compareOpts, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress],
+    [file, netOffline, compareOpts, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress, getIdeMode],
   );
 
   const share = async () => {

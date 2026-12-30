@@ -1,6 +1,7 @@
 "use client";
 
 import { startTransition, useActionState, useState } from "react";
+import Link from "next/link";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
 import { OpenInIdeLink, TrackedProblemLink } from "@/components/OpenInIdeLink";
