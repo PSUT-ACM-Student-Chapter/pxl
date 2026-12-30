@@ -10,6 +10,7 @@
     "./ide": "./src/ide.ts",
     "./contest": "./src/contest.ts",
     "./workspace": "./src/workspace.ts",
-    "./icpc": "./src/icpc.ts"
+    "./icpc": "./src/icpc.ts",
+    "./problem": "./src/problem.ts"
   }
 }

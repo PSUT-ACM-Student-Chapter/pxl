@@ -185,6 +185,7 @@ export async function confirmHandleCheck(userId: string, opts?: VerifyTrackOpts)
     "handle_verification_succeeded",
     {
       elapsed_sec: elapsedSec,
+      duration_sec: elapsedSec,
       is_relink: Boolean(opts?.isRelink),
       claimed_tle_gp: Boolean(claimedTle),
     },

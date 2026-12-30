@@ -6,6 +6,7 @@ import { agoShort, dateTimeFmt, dateTimeSecFmt, dayMonthFmt, fullDateFmt } from 
 import { Handle } from "@/components/Handle";
 import { Meter } from "@/components/Meter";
 import { monthLabel } from "@/components/MonthNav";
+import { OpenInIdeLink, TrackedProblemLink } from "@/components/OpenInIdeLink";
 import { ProfileRefresher } from "@/components/ProfileRefresher";
 import { RatingChart } from "@/components/RatingChart";
 import { RatingHeatmap } from "@/components/RatingHeatmap";
@@ -208,10 +209,17 @@ function SetList({
             <span className={`${badge} ${state.className}`}>{state.label}</span>
             {a.source === "self" && <Badge tone="info">Self</Badge>}
             <div className="min-w-0 flex-1">
-              <a href={assignmentUrl(a)} target="_blank" rel="noreferrer" className="font-medium hover:underline">
+              <TrackedProblemLink
+                href={assignmentUrl(a)}
+                source="coach"
+                problemKey={link ? `coach-${a.id}` : a.problemKey.replace("-", "")}
+                rating={a.rating}
+                isPrivate={Boolean(link || a.groupCode)}
+                className="font-medium hover:underline"
+              >
                 {!link && `${a.problemKey.replace("-", "")} · `}
                 <UserText as="span" text={a.name} />
-              </a>
+              </TrackedProblemLink>
               {a.groupCode && (
                 <>
                   {" "}
@@ -259,6 +267,16 @@ function SetList({
               )}
               <FeedbackList list={said} edit={false} bare />
             </div>
+            <OpenInIdeLink
+              problem={{
+                source: "coach",
+                key: link ? `coach-${a.id}` : a.problemKey.replace("-", ""),
+                label: a.name,
+                url: assignmentUrl(a),
+                isPrivate: Boolean(link || a.groupCode),
+              }}
+              sourcePage="coach"
+            />
             {self && link && (
               <form action={markLinkAction}>
                 <input type="hidden" name="assignment" value={a.id} />

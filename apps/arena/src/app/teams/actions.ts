@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
 import { guardFeatureWrite } from "@/lib/policy";
+import { trackServer } from "@/lib/posthog-server";
 import {
   archiveTeamIdeRoom,
   bulkSetTeamsArchived,
@@ -46,6 +47,7 @@ export async function createTeamAction(_prev: ActionState, formData: FormData): 
   });
   if ("error" in res) return { error: res.error };
 
+  trackServer(user.id, "team_action", { action: "created" }, { isTestAccount: Boolean(user.testExpiresAt) });
   revalidateTeamPaths(res.slug);
   redirect(`/teams/${res.slug}`);
 }
@@ -58,6 +60,7 @@ export async function joinByCodeAction(_prev: ActionState, formData: FormData): 
   const res = await joinTeamByCode(user, String(formData.get("code") ?? ""));
   if ("error" in res) return { error: res.error };
 
+  trackServer(user.id, "team_action", { action: "joined" }, { isTestAccount: Boolean(user.testExpiresAt) });
   revalidateTeamPaths(res.slug);
   redirect(`/teams/${res.slug}`);
 }
@@ -70,6 +73,9 @@ export async function respondInviteAction(_prev: ActionState, formData: FormData
   const accept = String(formData.get("decision") ?? "") === "accept";
   const res = await respondToTeamInvite(user, inviteId, accept);
   if ("error" in res) return { error: res.error };
+  if (accept) {
+    trackServer(user.id, "team_action", { action: "joined" }, { isTestAccount: Boolean(user.testExpiresAt) });
+  }
   revalidateTeamPaths(res.slug);
   return { ok: res.ok };
 }
@@ -103,6 +109,7 @@ export async function inviteMemberAction(_prev: ActionState, formData: FormData)
   const res = await inviteMemberToTeam(user, teamId, identifier);
   if ("error" in res) return { error: res.error };
 
+  trackServer(user.id, "team_action", { action: "invited" }, { isTestAccount: Boolean(user.testExpiresAt) });
   revalidateTeamPaths(res.slug);
   return { ok: res.ok };
 }

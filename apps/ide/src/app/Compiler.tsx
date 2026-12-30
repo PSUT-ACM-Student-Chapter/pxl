@@ -59,6 +59,23 @@ import { icpcContestRootFolder, icpcProblemFolderPath } from "@/lib/icpc-drafts"
 import { matchIdeGlobalShortcut, useVimMode } from "@/lib/vim-mode";
 import { captureIdeEvent, identifyIdeUser, registerIdeSuperProperties } from "@/components/PostHogAnalytics";
 import {
+  analyticsProblemKey,
+  IDE_PROBLEM_SOURCE_LABELS,
+  ideProblemFilename,
+  parseIdeProblemHashParams,
+  type IdeProblemContext,
+} from "@pxl/ide-protocol/problem";
+import {
+  codeLinesBucket,
+  createIdeSessionTracker,
+  fileCountBucket,
+  findMatchingProblemFile,
+  isSubstantialCodeCopy,
+  type IdeEntrySource,
+  type IdeMode,
+  type IdeSessionTracker,
+} from "@/lib/ide-telemetry";
+import {
   classifyCompareMode,
   classifyIdeOutputMatched,
   classifyIdeRunOutcome,
@@ -362,6 +379,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const res = await warmOfflineCppCompiler(reportCppWarmProgress);
       if (res.ok) {
         setOfflineCppCached(true);
+        captureIdeEvent("ide_feature_used", { feature: "offline_cpp_cached" });
         setNote({
           text: res.hasPch
             ? "Offline C++ ready — Clang 22 and <bits/stdc++.h> cached in this browser."
@@ -468,7 +486,30 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const updateCompareOpts = useCallback((next: CompareOptions) => {
     setCompareOpts(next);
     saveCompareOptions(next);
+    captureIdeEvent("ide_feature_used", { feature: "compare_options_changed" });
   }, []);
+
+  useEffect(() => {
+    if (showHistory) {
+      captureIdeEvent("ide_feature_used", { feature: "file_history_opened" });
+    }
+  }, [showHistory]);
+
+  // Arena problem-context handoff & IDE session telemetry state
+  const [problemContext, setProblemContext] = useState<IdeProblemContext | null>(null);
+  const problemContextRef = useRef<IdeProblemContext | null>(null);
+  const problemContextByFileRef = useRef<Map<string, IdeProblemContext>>(new Map());
+  const activeIdRef = useRef<string | null>(activeId);
+  const sessionTrackerRef = useRef<IdeSessionTracker | null>(null);
+  const sessionStartedSentRef = useRef(false);
+  const sessionSummarySentRef = useRef(false);
+  const entrySourceRef = useRef<IdeEntrySource>("blank");
+  const lastEditWasPasteRef = useRef(false);
+  const prevAuthUserIdRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  }, [activeId]);
 
   // Contest Mode & Arena identity state
   const [arenaTarget, setArenaTarget] = useState<ArenaTarget>("default");
@@ -493,12 +534,29 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [globalContestOpen, setGlobalContestOpen] = useState(false);
   const [returnOrigin, setReturnOrigin] = useState<string | null>(null);
 
+  // Clear solo practice problem context whenever Contest Mode or ICPC Cockpit activates.
+  useEffect(() => {
+    if (!icpcSession && !activeContest) return;
+    problemContextRef.current = null;
+    const t = setTimeout(() => setProblemContext(null), 0);
+    return () => clearTimeout(t);
+  }, [icpcSession, activeContest]);
+
   useEffect(() => {
     if (!ready) return;
+    const prevUid = prevAuthUserIdRef.current;
     if (arenaUser?.id) {
       identifyIdeUser(arenaUser.id);
+      if (prevUid !== undefined && prevUid !== arenaUser.id) {
+        captureIdeEvent("ide_auth_changed", { action: prevUid ? "account_switched" : "signed_in" });
+      }
+      prevAuthUserIdRef.current = arenaUser.id;
     } else if (authResolved && !arenaToken) {
       identifyIdeUser(null);
+      if (prevUid) {
+        captureIdeEvent("ide_auth_changed", { action: "signed_out" });
+      }
+      prevAuthUserIdRef.current = null;
     }
   }, [ready, authResolved, arenaToken, arenaUser?.id]);
 
@@ -624,6 +682,52 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates, trash };
   }, [files, folders, templates, trash]);
+
+  const getIdeMode = useCallback((): IdeMode => {
+    if (icpcTokenRef.current) return "icpc_cockpit";
+    if (activeContestRef.current) return "contest_mode";
+    return "solo";
+  }, []);
+
+  /**
+   * Focus an existing file matching `problemHash` or create a new one without overwriting
+   * existing code or clobbering concurrent cloud/user edits.
+   */
+  const applyProblemContextToWorkspace = useCallback(
+    (problemHash: IdeProblemContext, templatesOverride?: IdeTemplate[]) => {
+      const targetBase = ideProblemFilename(problemHash);
+      const currentFiles = latestWorkspaceRef.current.files;
+      const existing = findMatchingProblemFile(currentFiles, targetBase);
+      if (existing) {
+        problemContextByFileRef.current.set(existing.id, problemHash);
+        setOpenTabs((prevTabs) => (prevTabs.includes(existing.id) ? prevTabs : [...prevTabs, existing.id]));
+        setActiveId(existing.id);
+        activeIdRef.current = existing.id;
+        sessionTrackerRef.current?.recordFileOpened(existing.id);
+      } else if (currentFiles.length >= MAX_FILES) {
+        if (activeIdRef.current) problemContextByFileRef.current.set(activeIdRef.current, problemHash);
+        setNote({ text: `Workspace is full (${MAX_FILES} files) — delete a file to auto-create "${targetBase}".` });
+      } else {
+        const preferredLang = currentFiles.find((item) => item.id === activeIdRef.current)?.language ?? "cpp";
+        const activeTemplates = templatesOverride ?? latestWorkspaceRef.current.templates;
+        const created = blank(preferredLang, targetBase, defaultStarterFor(activeTemplates, preferredLang));
+        problemContextByFileRef.current.set(created.id, problemHash);
+        setFiles((prev) => {
+          if (findMatchingProblemFile(prev, targetBase) || prev.length >= MAX_FILES) return prev;
+          const next = [...prev, created];
+          latestWorkspaceRef.current = { ...latestWorkspaceRef.current, files: next };
+          return next;
+        });
+        setOpenTabs((prevTabs) => [...prevTabs.filter((id) => id !== created.id), created.id]);
+        setActiveId(created.id);
+        activeIdRef.current = created.id;
+        sessionTrackerRef.current?.recordFileOpened(created.id);
+      }
+      problemContextRef.current = problemHash;
+      setProblemContext(problemHash);
+    },
+    [],
+  );
 
   const saveDeletedTombstones = useCallback((next: DeletedTombstone[]) => {
     const normalized = normalizeDeletedTombstones(next);
@@ -1725,10 +1829,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
       const saved = loadWorkspace(keys);
       const savedTemplates = parseStoredTemplates(localStorage.getItem(keys.templates));
-      let list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
+      const list = saved?.files ?? [blank("cpp", "main", defaultStarterFor(savedTemplates, "cpp"))];
       const savedFolders = saved?.folders ?? [];
-      let tabs = saved?.openTabs ?? [list[0].id];
-      let active = saved?.active ?? tabs[0] ?? null;
+      const tabs = saved?.openTabs ?? [list[0].id];
+      const active = saved?.active ?? tabs[0] ?? null;
 
       try {
         deletedTombstonesRef.current = parseStoredTombstones(localStorage.getItem(keys.deletedTombstones));
@@ -1742,9 +1846,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         token = localStorage.getItem(keys.arenaToken);
       } catch {}
       let authMeta = readArenaAuthMeta(keys);
+      sessionTrackerRef.current = createIdeSessionTracker();
+      if (active) sessionTrackerRef.current.recordFileOpened(active);
+
       const cleanSearch = stripArenaSearchParam(initialSearch);
       const authHash = parseArenaAuthHash(initialHash);
-      const hashOnlyArenaParam = !authHash && parseArenaTargetParam("", initialHash) !== null;
+      const problemHash = parseIdeProblemHashParams(initialHash);
+      const hashOnlyArenaParam = !authHash && !problemHash && parseArenaTargetParam("", initialHash) !== null;
       const icpcHash = parseIcpcHash(initialHash);
       let icpcCreds = loadSavedIcpcSession();
       if (icpcHash) {
@@ -1761,7 +1869,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         writeArenaAuthMeta(keys, authMeta);
         setAutoSignInPaused(keys, false);
       }
-      if (authHash || icpcHash || hashOnlyArenaParam) {
+      if (authHash || icpcHash || hashOnlyArenaParam || problemHash) {
         history.replaceState(null, "", window.location.pathname + cleanSearch);
       } else if (cleanSearch !== initialSearch) {
         history.replaceState(null, "", window.location.pathname + cleanSearch + initialHash);
@@ -1854,17 +1962,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
       }
 
-      // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
+      // Check Contest Mode BEFORE importing any #share hash or Arena practice problem context.
       const poll = await pollContestMode(token || icpcCreds?.token, joinCode);
       markAuthResolved();
+      const inContestLock = Boolean(poll?.activeSession || poll?.globalContestOpen || icpcCreds);
+      let openedShare = false;
       if (authHash) {
         notifyArenaSignIn(poll);
-      } else if (initialHash && !icpcHash) {
+      }
+      if (problemHash && !inContestLock) {
+        applyProblemContextToWorkspace(problemHash, savedTemplates);
+      } else if (!authHash && initialHash && !icpcHash && !problemHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
           history.replaceState(null, "", window.location.pathname + cleanSearch);
           const shareLinksGate = idePolicyRef.current.features["ide.share_links"];
-          if (poll?.activeSession || poll?.globalContestOpen || icpcCreds) {
+          if (inContestLock) {
             enqueueContestEvent("share_import", { reason: "hash-on-load", fileName: shared.name });
             void flushContestEvents();
             setNote({ text: "Importing shared links is blocked during Contest Mode." });
@@ -1874,15 +1987,61 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             });
           } else {
             const f: IdeFile = { id: newId(), name: shared.name, language: shared.language, code: shared.code, input: shared.input, expected: "" };
-            list = [...list, f].slice(-MAX_FILES);
-            tabs = [...tabs.filter((id) => id !== f.id), f.id];
-            active = f.id;
-            setFiles(list);
-            setOpenTabs(tabs);
-            setActiveId(active);
+            setFiles((prev) => {
+              const next = [...prev, f].slice(-MAX_FILES);
+              latestWorkspaceRef.current = { ...latestWorkspaceRef.current, files: next };
+              return next;
+            });
+            setOpenTabs((prevTabs) => [...prevTabs.filter((id) => id !== f.id), f.id]);
+            setActiveId(f.id);
+            activeIdRef.current = f.id;
+            openedShare = true;
+            sessionTrackerRef.current?.recordFileOpened(f.id);
+            captureIdeEvent("ide_share_opened", {
+              language: shared.language,
+              has_input: Boolean(shared.input?.trim()),
+            });
             setNote({ text: `Opened the shared file "${shared.name}". It's saved in this browser now.` });
           }
         }
+      }
+
+      if (!sessionStartedSentRef.current) {
+        sessionStartedSentRef.current = true;
+        const ideMode: IdeMode = icpcCreds
+          ? "icpc_cockpit"
+          : poll?.activeSession || joinCode
+            ? "contest_mode"
+            : "solo";
+        const liveFiles = latestWorkspaceRef.current.files.length > 0 ? latestWorkspaceRef.current.files : list;
+        const liveActiveId = activeIdRef.current ?? active;
+        const hasReturningCode =
+          liveFiles.length > 1 ||
+          Boolean(liveFiles[0]?.code && liveFiles[0].code !== defaultStarterFor(savedTemplates, liveFiles[0].language));
+        const entrySource: IdeEntrySource = icpcCreds
+          ? "icpc_cockpit"
+          : poll?.activeSession || joinCode
+            ? "contest_mode"
+            : problemHash && !inContestLock
+              ? "from_arena"
+              : openedShare
+                ? "share_hash"
+                : hasReturningCode
+                  ? "returning_local"
+                  : "blank";
+        entrySourceRef.current = entrySource;
+        const activeFileObj = liveFiles.find((f) => f.id === liveActiveId) ?? liveFiles[0];
+        const cachedCpp = await isOfflineCppCached().catch(() => false);
+        captureIdeEvent("ide_session_started", {
+          entry_source: entrySource,
+          ide_mode: ideMode,
+          signed_in: Boolean(token),
+          has_cloud_sync: Boolean(token && idePolicyRef.current.features["ide.workspaces"].canWrite),
+          cached_offline_cpp: cachedCpp,
+          file_count_bucket: fileCountBucket(liveFiles.length),
+          default_language: activeFileObj?.language ?? "cpp",
+          ...(problemHash && !inContestLock ? { problem_source: problemHash.source } : {}),
+        });
       }
     }, 0);
     return () => {
@@ -1891,6 +2050,40 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Track active visibility and emit `ide_session_summary` strictly on pagehide or true unmount.
+  useEffect(() => {
+    const emitIdeSessionSummary = () => {
+      if (sessionSummarySentRef.current) return;
+      const tracker = sessionTrackerRef.current;
+      if (!tracker) return;
+      const summary = tracker.getSummary();
+      if (summary.total_duration_sec < 10 && summary.runs_count === 0) return;
+      sessionSummarySentRef.current = true;
+      const ctx = problemContextRef.current;
+      const pKey = analyticsProblemKey(ctx);
+      captureIdeEvent("ide_session_summary", {
+        ...summary,
+        ide_mode: getIdeMode(),
+        entry_source: entrySourceRef.current,
+        ...(pKey ? { problem_key: pKey } : {}),
+        ...(ctx ? { problem_source: ctx.source } : {}),
+      });
+    };
+    const onTelemetryVisibility = () => {
+      sessionTrackerRef.current?.setVisible(document.visibilityState === "visible");
+    };
+    const onTelemetryPageHide = () => {
+      emitIdeSessionSummary();
+    };
+    window.addEventListener("pagehide", onTelemetryPageHide);
+    document.addEventListener("visibilitychange", onTelemetryVisibility);
+    return () => {
+      emitIdeSessionSummary();
+      window.removeEventListener("pagehide", onTelemetryPageHide);
+      document.removeEventListener("visibilitychange", onTelemetryVisibility);
+    };
+  }, [getIdeMode]);
 
   // Poll Arena every 30s when visible for active Contest Mode sessions & IDE policy updates; flush queued telemetry every 15s;
   // silently refresh cookie-backed tokens before expiry, detect Arena logout on tab focus, and sync auth across IDE tabs.
@@ -1949,7 +2142,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
     };
     const flushId = setInterval(() => void flushContestEvents(), 15_000);
-    const onPageHide = () => void flushContestEvents(true);
+    const onPageHide = () => {
+      void flushContestEvents(true);
+    };
     const onAuthHashChange = () => {
       const hashTarget = parseArenaTargetParam("", window.location.hash);
       if (hashTarget && hashTarget !== endpointsRef.current.target) {
@@ -1959,7 +2154,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       }
       const authHash = parseArenaAuthHash(window.location.hash);
       const icpcHash = parseIcpcHash(window.location.hash);
-      if (!authHash && !icpcHash) {
+      const problemHash = parseIdeProblemHashParams(window.location.hash);
+      if (!authHash && !icpcHash && !problemHash) {
         if (hashTarget) {
           history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
         }
@@ -1969,6 +2165,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         saveIcpcSession(icpcHash);
         setIcpcSession(icpcHash);
         icpcTokenRef.current = icpcHash.token;
+        problemContextRef.current = null;
+        setProblemContext(null);
       }
       if (authHash) {
         const keys = storageKeysRef.current;
@@ -1991,6 +2189,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } else if (icpcHash) {
         void pollContestMode(icpcHash.token, null);
       }
+      if (problemHash && !icpcHash && !icpcTokenRef.current && !activeContestRef.current) {
+        const prevCtx = problemContextRef.current;
+        if (prevCtx && (prevCtx.key !== problemHash.key || prevCtx.source !== problemHash.source)) {
+          const tracker = sessionTrackerRef.current;
+          captureIdeEvent("ide_problem_switched", {
+            from_source: prevCtx.source,
+            to_source: problemHash.source,
+            had_runs: (tracker?.getRunCount() ?? 0) > 0,
+            ...(tracker?.getLastOutcome() ? { last_outcome: tracker.getLastOutcome()! } : {}),
+          });
+        }
+        applyProblemContextToWorkspace(problemHash);
+      }
       history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
     };
     window.addEventListener("pagehide", onPageHide);
@@ -2008,7 +2219,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       document.removeEventListener("visibilitychange", onVisibilityOrFocus);
       window.removeEventListener("storage", onStorageSync);
     };
-  }, [ready, applySignedOutState, pollContestMode, probeArenaSession, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy, updateIdePolicy]);
+  }, [ready, applySignedOutState, applyProblemContextToWorkspace, pollContestMode, probeArenaSession, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy, updateIdePolicy]);
 
   // Anti-cheat listeners while Contest Mode is active: tab switches, window blur/focus, DevTools shortcuts.
   useEffect(() => {
@@ -2340,11 +2551,28 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       if (first) ownCopyHashesRef.current.delete(first);
     }
     recordCrossTabCopy(h, tabIdRef.current);
-  }, []);
+    const activeFile = latestWorkspaceRef.current.files.find((item) => item.id === activeIdRef.current);
+    if (activeFile && isSubstantialCodeCopy(text, activeFile.code.length)) {
+      const tracker = sessionTrackerRef.current;
+      tracker?.markCopied();
+      const ctx = problemContextRef.current;
+      const pKey = analyticsProblemKey(ctx);
+      captureIdeEvent("ide_code_copied", {
+        language: activeFile.language,
+        trigger: "shortcut",
+        ...(tracker?.getLastOutcome() ? { last_outcome: tracker.getLastOutcome()! } : {}),
+        run_count: tracker?.getRunCount() ?? 0,
+        ...(pKey ? { problem_key: pKey } : {}),
+        ...(ctx ? { problem_source: ctx.source } : {}),
+        ide_mode: getIdeMode(),
+      });
+    }
+  }, [getIdeMode]);
 
   const handleEditorPaste = useCallback(
     (text: string): boolean | void => {
       if (!text) return;
+      lastEditWasPasteRef.current = true;
       const shouldBlockExternal = ideRestrictionsRef.current.disableExternalPaste;
       if (!activeContestRef.current && !shouldBlockExternal) return;
       const now = Date.now();
@@ -2373,6 +2601,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
       }
       if (shouldBlockExternal && source === "external_paste") {
+        lastEditWasPasteRef.current = false;
         captureIdeEvent("ide_restriction_blocked", { kind: "paste" });
         setNote({ text: "External paste is disabled during Contest Mode." });
         return false;
@@ -2495,6 +2724,20 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         autoSpawnedStarterIdRef.current = null;
       }
       const now = Date.now();
+      if (patch.code !== undefined) {
+        const wasPaste = lastEditWasPasteRef.current;
+        lastEditWasPasteRef.current = false;
+        const first = sessionTrackerRef.current?.markFirstEdit(now);
+        if (first?.isFirst) {
+          const activeLang = latestWorkspaceRef.current.files.find((item) => item.id === activeId)?.language ?? "cpp";
+          captureIdeEvent("ide_first_edit", {
+            time_to_first_edit_sec: first.timeToFirstEditSec,
+            was_paste: wasPaste,
+            language: activeLang,
+            ide_mode: getIdeMode(),
+          });
+        }
+      }
       setFiles((fs) =>
         fs.map((f) => {
           if (f.id !== activeId) return f;
@@ -2503,7 +2746,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }),
       );
     },
-    [activeId],
+    [activeId, getIdeMode],
   );
 
   const snapshotActiveFile = useCallback(
@@ -2540,13 +2783,38 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   );
 
   const openAndSelect = useCallback((id: string) => {
+    const tracker = sessionTrackerRef.current;
+    tracker?.recordActivity();
+    tracker?.recordFileOpened(id);
+    const targetFile = latestWorkspaceRef.current.files.find((item) => item.id === id);
+    const inContestLock = Boolean(icpcTokenRef.current || activeContestRef.current);
+    const nextCtx = inContestLock ? null : (problemContextByFileRef.current.get(id) ?? null);
+    const prevCtx = problemContextRef.current;
+    if (!inContestLock && nextCtx && prevCtx && (nextCtx.key !== prevCtx.key || nextCtx.source !== prevCtx.source)) {
+      captureIdeEvent("ide_problem_switched", {
+        from_source: prevCtx.source,
+        to_source: nextCtx.source,
+        had_runs: (tracker?.getRunCount() ?? 0) > 0,
+        ...(tracker?.getLastOutcome() ? { last_outcome: tracker.getLastOutcome()! } : {}),
+      });
+    }
+    problemContextRef.current = nextCtx;
+    setProblemContext(nextCtx);
+    const prevActiveId = activeIdRef.current;
+    if (targetFile && prevActiveId && id !== prevActiveId) {
+      captureIdeEvent("ide_file_switched", {
+        language: targetFile.language,
+        has_problem_context: Boolean(nextCtx),
+        ide_mode: getIdeMode(),
+      });
+    }
     setOpenTabs((tabs) => (tabs.includes(id) ? tabs : [...tabs, id]));
     setActiveId(id);
     setResult(null);
     setPendingReset(false);
     setTimerPrompt(null);
     setRenamingFileId(null);
-  }, []);
+  }, [getIdeMode]);
 
   /** Close an open tab ONLY — does NOT move the file to Trash! */
   const closeTab = (id: string) => {
@@ -2554,7 +2822,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const next = openTabs.filter((t) => t !== id);
     setOpenTabs(next);
     if (activeId === id) {
-      setActiveId(next[Math.max(0, idx - 1)] ?? next[0] ?? null);
+      const nextActiveId = next[Math.max(0, idx - 1)] ?? next[0] ?? null;
+      setActiveId(nextActiveId);
+      const nextCtx =
+        icpcTokenRef.current || activeContestRef.current || !nextActiveId
+          ? null
+          : (problemContextByFileRef.current.get(nextActiveId) ?? null);
+      problemContextRef.current = nextCtx;
+      setProblemContext(nextCtx);
       setResult(null);
     }
   };
@@ -2597,6 +2872,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const f = blank(lang, nameOverride ?? `file${files.length + 1}`, codeOverride ?? starterFor(lang), normalizeFolder(folder));
     setFiles((fs) => [...fs, f]);
     openAndSelect(f.id);
+    captureIdeEvent("ide_feature_used", { feature: "file_created" });
     if (!presenting) {
       setShowExplorer(true);
       setExplorerTab("files");
@@ -3100,15 +3376,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     const startedAt = performance.now();
     const compareMode = classifyCompareMode(compareOpts);
     const trackRunComplete = (runnerKind: IdeRunnerKind, data: RunResult) => {
+      const outcome = classifyIdeRunOutcome(data);
+      const timing = sessionTrackerRef.current?.recordRun(Date.now(), outcome);
+      const ctx = problemContextRef.current;
+      const pKey = analyticsProblemKey(ctx);
       captureIdeEvent("ide_run", {
         language: file.language,
         runner_kind: runnerKind,
-        outcome: classifyIdeRunOutcome(data),
+        outcome,
         duration_ms: Math.max(0, Math.round(performance.now() - startedAt)),
         has_expected: expected !== undefined,
         output_matched: classifyIdeOutputMatched(data, expected !== undefined),
         compare_mode: compareMode,
         trigger: runTrigger,
+        ...(timing ?? {}),
+        code_lines_bucket: codeLinesBucket(file.code),
+        ide_mode: getIdeMode(),
+        offline: browserOffline,
+        fallback_used: runnerKind === "fallback_runner",
+        ...(pKey ? { problem_key: pKey } : {}),
+        ...(ctx ? { problem_source: ctx.source } : {}),
       });
     };
     enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
@@ -3212,7 +3499,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       runningRef.current = false;
       setRunning(false);
     }
-  }, [running, file, netOffline, showExpected, compareOpts, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress]);
+  }, [running, file, netOffline, showExpected, compareOpts, snapshotActiveFile, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress, getIdeMode]);
 
   const runFromShortcut = useCallback(() => {
     void run({ trigger: "shortcut" });
@@ -3253,15 +3540,26 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       const startedAt = performance.now();
       const compareMode = classifyCompareMode(compareOpts);
       const trackSamplesComplete = (runnerKind: IdeRunnerKind, data: RunResult) => {
+        const outcome = classifyIdeRunOutcome(data);
+        const timing = sessionTrackerRef.current?.recordRun(Date.now(), outcome);
+        const ctx = problemContextRef.current;
+        const pKey = analyticsProblemKey(ctx);
         captureIdeEvent("ide_run", {
           language: file.language,
           runner_kind: runnerKind,
-          outcome: classifyIdeRunOutcome(data),
+          outcome,
           duration_ms: Math.max(0, Math.round(performance.now() - startedAt)),
           has_expected: true,
           output_matched: classifyIdeOutputMatched(data, true),
           compare_mode: compareMode,
           trigger: "sample",
+          ...(timing ?? {}),
+          code_lines_bucket: codeLinesBucket(file.code),
+          ide_mode: getIdeMode(),
+          offline: browserOffline,
+          fallback_used: runnerKind === "fallback_runner",
+          ...(pKey ? { problem_key: pKey } : {}),
+          ...(ctx ? { problem_source: ctx.source } : {}),
         });
       };
       enqueueContestEvent("code_run", { language: file.language, fileName: file.name });
@@ -3393,7 +3691,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         setRunning(false);
       }
     },
-    [file, netOffline, compareOpts, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress],
+    [file, netOffline, compareOpts, enqueueContestEvent, enqueueContestSnapshot, flushContestEvents, markConnectivityLost, markConnectivityOk, reportCppWarmProgress, getIdeMode],
   );
 
   const share = async () => {
@@ -3481,6 +3779,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setNote({ text: "File downloads are disabled during Contest Mode." });
       return;
     }
+    captureIdeEvent("ide_feature_used", { feature: "download_file" });
     const url = URL.createObjectURL(new Blob([file.code], { type: "text/plain;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
@@ -3753,16 +4052,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const closeExplorer = useCallback(() => setShowExplorer(false), []);
   const toggleExplorer = useCallback(() => setShowExplorer((v) => !v), []);
 
-  const goTo = (d: Pick<Diagnostic, "line" | "col">) => setJump((j) => ({ line: d.line, col: d.col, n: (j?.n ?? 0) + 1 }));
+  const jumpToPosition = (line: number, col: number | null) => {
+    setJump((j) => ({ line, col, n: (j?.n ?? 0) + 1 }));
+  };
+  const goTo = (d: Pick<Diagnostic, "line" | "col">) => {
+    captureIdeEvent("ide_feature_used", { feature: "diagnostic_jumped" });
+    jumpToPosition(d.line, d.col);
+  };
   const triggerEditorSearch = (mode: "find" | "replace") => setSearchSignal((s) => ({ mode, n: (s?.n ?? 0) + 1 }));
   const openSearchMatch = (fileId: string, line: number, col: number) => {
     if (fileId === activeId) {
-      goTo({ line, col });
+      jumpToPosition(line, col);
       return;
     }
     openAndSelect(fileId);
     // Defer jump by one tick when switching tabs so Editor swaps state before jumping.
-    setTimeout(() => goTo({ line, col }), 0);
+    setTimeout(() => jumpToPosition(line, col), 0);
   };
   const replaceInWorkspaceFiles = (
     updates: { fileId: string; code: string; count: number }[],
@@ -4423,6 +4728,44 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 </span>
               </div>
             )}
+          </div>
+        )}
+        {problemContext && !icpcSession && !activeContest && !presenting && (
+          <div className="flex flex-wrap items-center gap-2 border-b-2 border-line/40 bg-panel px-3 py-1 font-mono text-xs text-ink">
+            <span className="border border-line/60 bg-surface px-1.5 py-0.5 font-pixel text-[7px] tracking-wider text-title">
+              {IDE_PROBLEM_SOURCE_LABELS[problemContext.source]}
+            </span>
+            <span className="font-semibold text-title">
+              {problemContext.isPrivate ? (problemContext.label ?? "Private Problem") : problemContext.key}
+            </span>
+            {problemContext.label && !problemContext.isPrivate && (
+              <span className="min-w-0 truncate text-ink/80">· {problemContext.label}</span>
+            )}
+            {problemContext.url && (
+              <a
+                href={problemContext.url}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="ml-auto shrink-0 underline hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+              >
+                Open statement ↗
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeIdRef.current) {
+                  problemContextByFileRef.current.delete(activeIdRef.current);
+                }
+                problemContextRef.current = null;
+                setProblemContext(null);
+              }}
+              title="Dismiss problem banner"
+              aria-label="Dismiss problem context"
+              className={`${problemContext.url ? "" : "ml-auto "}inline-flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center border border-line/40 bg-surface text-xs leading-none text-ink hover:border-line hover:text-title focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber`}
+            >
+              ×
+            </button>
           </div>
         )}
       </div>

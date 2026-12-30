@@ -8,6 +8,7 @@ import { Pxl } from "@pxl/ui/pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@pxl/ui/window";
 import { Badge, FocusModeShell } from "@/components/ui";
+import { OpenInIdeLink, TrackedProblemLink } from "@/components/OpenInIdeLink";
 import { duelProblemHref, formatDuelProblemBadge } from "@/lib/duel-problems";
 import type { DuelView } from "@/lib/duels";
 import { formatDuelRaceBadge } from "@/lib/race-focus";
@@ -187,17 +188,31 @@ export function LiveDuel({
       <Window title={title}>
         <div className="flex flex-wrap items-center gap-3">
           {view.problem.url ? (
-            <a
+            <TrackedProblemLink
               href={duelProblemHref(view.problem.key, view.problem.url)}
-              target="_blank"
-              rel="noreferrer noopener"
+              source="duel"
+              problemKey={problemBadge.isGroup ? "private" : view.problem.key.replace("-", "")}
+              rating={view.problem.rating}
+              isPrivate={problemBadge.isGroup}
               className="btn shrink-0"
             >
               ▶ OPEN {problemBadge.code} ↗
-            </a>
+            </TrackedProblemLink>
           ) : (
             <Badge tone="accent">Private Group</Badge>
           )}
+          <OpenInIdeLink
+            problem={{
+              source: "duel",
+              key: problemBadge.isGroup ? `duel-${view.id}` : view.problem.key.replace("-", ""),
+              label: view.problem.name ?? problemBadge.code,
+              url: view.problem.url ? duelProblemHref(view.problem.key, view.problem.url) : undefined,
+              isPrivate: problemBadge.isGroup || problemBadge.isGym,
+            }}
+            sourcePage="duel"
+            variant="ghost"
+            label="PXL IDE ▶"
+          />
           {view.problem.name && (
             <span className="min-w-0 flex-1 font-semibold text-title">{view.problem.name}</span>
           )}

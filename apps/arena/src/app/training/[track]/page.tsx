@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Window } from "@pxl/ui/window";
+import { PostHogTrackMount } from "@/components/PostHogTrackMount";
 import { FocusModeShell } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
@@ -148,6 +149,7 @@ export default async function TrackPage({ params, searchParams }: PageProps<"/tr
 
   return (
     <div className="space-y-6">
+      <PostHogTrackMount event="training_track_viewed" properties={{ track: track.slug }} />
       <div data-focus-hide="true" className="space-y-6">
         <TrackHeader track={track} semester={semester} q={q} trainers={trainers} mine={mine.includes(track.slug)} manage={manage} />
 

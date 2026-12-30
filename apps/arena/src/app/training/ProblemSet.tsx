@@ -4,6 +4,7 @@ import { startTransition, useActionState, useState } from "react";
 import Link from "next/link";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
+import { OpenInIdeLink, TrackedProblemLink } from "@/components/OpenInIdeLink";
 import { Pxl } from "@pxl/ui/pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { lectureXp, problemXp, XP_CLEAR_BONUS } from "@/lib/track-input";
@@ -76,14 +77,16 @@ function ProblemRow({
           {src.label}
         </span>
 
-        <a
+        <TrackedProblemLink
           href={problem.url}
-          target="_blank"
-          rel="noreferrer noopener"
+          source="training"
+          problemKey={problem.problemKey ? problem.problemKey.replace("-", "") : `track-${problem.id}`}
+          rating={problem.rating}
+          isPrivate={Boolean(problem.groupCode || (problem.contestId && problem.contestId >= 100000))}
           className={`min-w-0 flex-1 font-semibold hover:underline ${solved ? "text-ink/80" : ""}`}
         >
           {problem.title} ↗
-        </a>
+        </TrackedProblemLink>
 
         <span className={`border border-line/60 px-1.5 py-0.5 font-pixel text-[7px] ${solved ? "bg-phosphor text-console" : "bg-panel text-ink/75"}`}>
           +{xp} XP
@@ -104,11 +107,17 @@ function ProblemRow({
           </span>
         )}
 
-        {problem.problemKey && !problem.groupCode && (
-          <Link href={`/ide/open?problem=${encodeURIComponent(problem.problemKey)}`} className="chip">
-            IDE ▶
-          </Link>
-        )}
+        <OpenInIdeLink
+          problem={{
+            source: "training",
+            key: problem.problemKey ? problem.problemKey.replace("-", "") : `tr-${problem.id}`,
+            label: problem.title,
+            url: problem.url,
+            track,
+            isPrivate: Boolean(problem.groupCode || (problem.contestId && problem.contestId >= 100000)),
+          }}
+          sourcePage="training"
+        />
 
         {totalHints > 0 && (
           <button

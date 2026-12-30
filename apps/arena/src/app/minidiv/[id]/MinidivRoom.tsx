@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { hms } from "@/components/format";
 import { MinidivVaultPicker } from "@/components/MinidivVaultPicker";
+import { OpenInIdeLink, TrackedProblemLink } from "@/components/OpenInIdeLink";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Badge, Button, ButtonLink, FocusModeShell, Inset, type BadgeTone } from "@/components/ui";
 import { UndoForm } from "@/components/UndoToast";
@@ -526,6 +527,16 @@ export function MinidivRoom({
                         </div>
                       )}
                       <div className="flex shrink-0 items-center gap-1.5">
+                        <OpenInIdeLink
+                          problem={{
+                            source: "minidiv",
+                            key: `md-${view.id}-${p.letter}`,
+                            label: `${p.letter}. ${p.name}`,
+                            isPrivate: true,
+                          }}
+                          sourcePage="minidiv"
+                          signedIn={Boolean(viewerId)}
+                        />
                         {p.hasStatementPdf ? (
                           <ButtonLink
                             href={`/api/minidiv/${view.id}/problems/${encodeURIComponent(p.letter)}/statement`}
@@ -561,9 +572,25 @@ export function MinidivRoom({
                     <span className="grid h-8 min-w-8 shrink-0 place-items-center border-2 border-line bg-navy px-1 font-pixel text-xs text-paper">
                       {p.letter}
                     </span>
-                    <a href={problemHref(p.key)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-semibold hover:underline">
+                    <TrackedProblemLink
+                      href={problemHref(p.key)}
+                      source="minidiv"
+                      problemKey={p.key.replace("-", "")}
+                      rating={p.rating}
+                      className="min-w-0 flex-1 truncate font-semibold hover:underline"
+                    >
                       {p.name} ↗
-                    </a>
+                    </TrackedProblemLink>
+                    <OpenInIdeLink
+                      problem={{
+                        source: "minidiv",
+                        key: p.key.replace("-", ""),
+                        label: p.name,
+                        url: problemHref(p.key),
+                      }}
+                      sourcePage="minidiv"
+                      signedIn={Boolean(viewerId)}
+                    />
                     {view.status === "finished" && <span className="font-term text-lg text-ink/75">{p.rating}</span>}
                   </li>
                 ))}

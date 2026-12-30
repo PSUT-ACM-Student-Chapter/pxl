@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { OpenInIdeLink } from "@/components/OpenInIdeLink";
+import { PostHogTrackMount } from "@/components/PostHogTrackMount";
 import { Pxl } from "@pxl/ui/pxl";
 import { Badge, ButtonLink, FilterBar, Inset, PageHeader, resolveSafeHref } from "@/components/ui";
 import { Window } from "@pxl/ui/window";
@@ -82,8 +84,17 @@ export default async function ProblemVaultPage({
         : "border-line-soft bg-surface text-ink hover:border-control hover:bg-subtle"
     }`;
 
+  const isFiltered = diff !== "all" || source !== "all" || q.length > 0;
+
   return (
     <div className="space-y-6">
+      {isFiltered && (
+        <PostHogTrackMount
+          key={`${diff}:${source}:${q}`}
+          event="contest_action"
+          properties={{ action: "filter_vault", contest_kind: "vault" }}
+        />
+      )}
       <PageHeader
         icon={<Pxl mood="happy" size={56} />}
         title="Problem Vault"
@@ -196,6 +207,16 @@ export default async function ProblemVaultPage({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <OpenInIdeLink
+                      problem={{
+                        source: "vault",
+                        key: item.problemKey ? item.problemKey.replace("-", "") : `vault-${item.id}`,
+                        label: item.title,
+                        url: safeUrl?.external ? safeUrl.href : undefined,
+                        isPrivate: item.sourceKind === "polygon" || !item.problemKey,
+                      }}
+                      sourcePage="vault"
+                    />
                     {item.statementPdfHash && (
                       <ButtonLink href={`/api/vault/${item.id}/statement`} external variant="secondary" size="sm">
                         Statement PDF ↗
