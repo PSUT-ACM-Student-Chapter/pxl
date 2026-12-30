@@ -5842,24 +5842,35 @@ export function AdminContestStudio({
               >
                 <span>
                   {!domjudge.configured
-                    ? "DOMjudge is not configured on this server (missing DOMJUDGE_API_URL / USER / PASS in Coolify). Set them as runtime env vars and redeploy Arena."
+                    ? "This contest uses DOMjudge, which is not configured on this server — switch to Native PXL to run without DOMjudge."
                     : !domjudge.ok
-                      ? "DOMjudge backend is currently unreachable — check pxl-domjudge in Coolify before syncing teams."
+                      ? "DOMjudge backend is currently unreachable — check pxl-domjudge in Coolify before syncing teams, or switch to Native PXL."
                       : !contest.domjudgeContestId
-                        ? "No DOMjudge Contest ID is linked to this contest yet — teams cannot sync to DOMjudge until you link or create one."
-                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — clear & recreate or update the ID in Settings before syncing.`}
+                        ? "This contest uses DOMjudge, but no DOMjudge Contest ID is linked yet — link one in Settings or switch to Native PXL to run without DOMjudge."
+                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — fix the ID in Settings or switch to Native PXL.`}
                 </span>
-                {domjudge.configured &&
-                  domjudge.ok &&
-                  (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
-                    <button
-                      type="button"
-                      onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
-                      className="shrink-0 border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
-                    >
-                      {!contest.domjudgeContestId ? "LINK IN SETTINGS →" : "FIX IN SETTINGS →"}
-                    </button>
-                  )}
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => jumpToStudioSection("infra", "studio-native-engine")}
+                  >
+                    USE NATIVE PXL →
+                  </Button>
+                  {domjudge.configured &&
+                    domjudge.ok &&
+                    (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
+                      >
+                        {!contest.domjudgeContestId ? "LINK IN SETTINGS →" : "FIX IN SETTINGS →"}
+                      </Button>
+                    )}
+                </div>
               </div>
             )}
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -5879,7 +5890,7 @@ export function AdminContestStudio({
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {(!isPureNative || Boolean(contest.domjudgeContestId)) && (
+                {!isPureNative && (
                   <button
                     type="button"
                     disabled={pending}
@@ -5887,7 +5898,7 @@ export function AdminContestStudio({
                       !domjudge.configured
                         ? "DOMjudge env vars are not configured on this server"
                         : domjudge.skipped
-                          ? "Sync roster to optional backup DOMjudge contest"
+                          ? "Sync roster to DOMjudge contest"
                           : !domjudge.ok
                             ? "DOMjudge backend is currently unreachable"
                             : !contest.domjudgeContestId
@@ -5905,11 +5916,7 @@ export function AdminContestStudio({
                     }
                     className="btn btn-ghost text-xs"
                   >
-                    {pending
-                      ? "SYNCING…"
-                      : isPureNative
-                        ? "SYNC BACKUP TO DOMJUDGE"
-                        : "SYNC TO DOMJUDGE"}
+                    {pending ? "SYNCING…" : "SYNC TO DOMJUDGE"}
                   </button>
                 )}
                 <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">

@@ -609,7 +609,11 @@ export function JudgeConsoleClient({
 
   // Compose modal state (proactive broadcast or direct team message)
   const [composeMode, setComposeMode] = useState<"broadcast" | "direct">("broadcast");
-  const [composeTeamDjId, setComposeTeamDjId] = useState(teams.find((t) => t.domjudgeTeamId)?.domjudgeTeamId ?? "");
+  const [composeTeamDjId, setComposeTeamDjId] = useState(
+    isNativeBackend
+      ? (teams[0]?.id ?? "")
+      : (teams.find((t) => t.domjudgeTeamId)?.domjudgeTeamId ?? ""),
+  );
   const [composeProblemId, setComposeProblemId] = useState("");
   const [composeText, setComposeText] = useState("");
 
@@ -4155,23 +4159,41 @@ export function JudgeConsoleClient({
               </button>
             </div>
 
+            {(() => {
+              const composeTeamOptions = nativeBackendLive
+                ? teams.map((t) => ({ key: t.id, value: t.id, label: `${t.name}${t.lab ? ` (${t.lab})` : ""}` }))
+                : teams
+                    .filter((t) => t.domjudgeTeamId)
+                    .map((t) => ({
+                      key: t.id,
+                      value: t.domjudgeTeamId!,
+                      label: `${t.name}${t.lab ? ` (${t.lab})` : ""}`,
+                    }));
+              const effectiveComposeTeamId = composeTeamOptions.some((o) => o.value === composeTeamDjId)
+                ? composeTeamDjId
+                : (composeTeamOptions[0]?.value ?? "");
+              return (
+                <>
             <div className="grid gap-2 sm:grid-cols-2">
               {composeMode === "direct" && (
                 <div>
                   <label className="block font-mono text-[11px] font-semibold text-ink/70">Recipient Team</label>
                   <select
-                    value={composeTeamDjId}
+                    value={effectiveComposeTeamId}
                     onChange={(e) => setComposeTeamDjId(e.target.value)}
                     className="mt-1 w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
                   >
-                    {teams
-                      .filter((t) => t.domjudgeTeamId)
-                      .map((t) => (
-                        <option key={t.id} value={t.domjudgeTeamId!}>
-                          {t.name}
-                          {t.lab ? ` (${t.lab})` : ""}
+                    {composeTeamOptions.length === 0 ? (
+                      <option value="" disabled>
+                        No eligible teams
+                      </option>
+                    ) : (
+                      composeTeamOptions.map((o) => (
+                        <option key={o.key} value={o.value}>
+                          {o.label}
                         </option>
-                      ))}
+                      ))
+                    )}
                   </select>
                 </div>
               )}
@@ -4202,7 +4224,7 @@ export function JudgeConsoleClient({
                   e.key === "Enter" &&
                   !pending &&
                   composeText.trim().length >= 2 &&
-                  (composeMode !== "direct" || Boolean(composeTeamDjId))
+                  (composeMode !== "direct" || Boolean(effectiveComposeTeamId))
                 ) {
                   e.preventDefault();
                   const text = composeText.trim();
@@ -4216,7 +4238,7 @@ export function JudgeConsoleClient({
                     void executeSendClarification({
                       text,
                       broadcast: false,
-                      toTeamDjId: composeTeamDjId,
+                      toTeamDjId: effectiveComposeTeamId,
                       problemId: composeProblemId || null,
                     });
                   }
@@ -4241,7 +4263,7 @@ export function JudgeConsoleClient({
               </button>
               <button
                 type="button"
-                disabled={pending || composeText.trim().length < 2 || (composeMode === "direct" && !composeTeamDjId)}
+                disabled={pending || composeText.trim().length < 2 || (composeMode === "direct" && !effectiveComposeTeamId)}
                 onClick={() => {
                   const text = composeText.trim();
                   if (composeMode === "broadcast") {
@@ -4254,7 +4276,7 @@ export function JudgeConsoleClient({
                     void executeSendClarification({
                       text,
                       broadcast: false,
-                      toTeamDjId: composeTeamDjId,
+                      toTeamDjId: effectiveComposeTeamId,
                       problemId: composeProblemId || null,
                     });
                   }
@@ -4266,6 +4288,9 @@ export function JudgeConsoleClient({
                 {composeMode === "broadcast" ? `Review Broadcast (${teams.length})…` : "Send Direct Message"}
               </button>
             </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}

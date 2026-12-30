@@ -316,7 +316,9 @@ export function IcpcTeamDetailsModal({
                 <div className="grid gap-4 lg:grid-cols-2">
                   {/* Desk, Credentials & Sync */}
                   <div className="border-2 border-line/60 bg-panel p-4 space-y-3">
-                    <h3 className="font-pixel text-xs text-title">DESK, ACCESS &amp; SYNC</h3>
+                    <h3 className="font-pixel text-xs text-title">
+                      {data.contest.judgeBackend === "native" ? "DESK & ACCESS" : "DESK, ACCESS & SYNC"}
+                    </h3>
                     <div className="space-y-1.5 font-mono text-xs">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-ink/65">Username:</span>
@@ -353,12 +355,14 @@ export function IcpcTeamDetailsModal({
                           </span>
                         </div>
                       )}
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-ink/65">DOMjudge Team ID:</span>
-                        <span className={team.domjudgeTeamId ? "font-bold text-acm-dark" : "text-signal"}>
-                          {team.domjudgeTeamId ? `#${team.domjudgeTeamId}` : "Not synced"}
-                        </span>
-                      </div>
+                      {data.contest.judgeBackend !== "native" && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink/65">DOMjudge Team ID:</span>
+                          <span className={team.domjudgeTeamId ? "font-bold text-acm-dark" : "text-signal"}>
+                            {team.domjudgeTeamId ? `#${team.domjudgeTeamId}` : "Not synced"}
+                          </span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-ink/65">Last Seen:</span>
                         <span>
@@ -719,12 +723,17 @@ export function IcpcTeamDetailsModal({
               {/* TAB 3: CLARIFICATIONS & DIRECT MESSAGE */}
               {tab === "clarifications" && (
                 <div className="space-y-4">
-                  {data.canJudge && team.domjudgeTeamId && (
+                  {(() => {
+                    const isNativeBacked =
+                      data.contest.judgeBackend === "native" || data.contest.judgeBackend === "shadow";
+                    const directTargetId = isNativeBacked ? team.id : team.domjudgeTeamId;
+                    if (!data.canJudge || !directTargetId) return null;
+                    return (
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         const fd = new FormData();
-                        fd.set("toTeamDjId", team.domjudgeTeamId!);
+                        fd.set("toTeamDjId", directTargetId);
                         if (directMsgProblemId) fd.set("problemId", directMsgProblemId);
                         fd.set("text", directMsgText);
                         start(async () => {
@@ -776,7 +785,8 @@ export function IcpcTeamDetailsModal({
                         </button>
                       </div>
                     </form>
-                  )}
+                    );
+                  })()}
 
                   {data.clarifications.length === 0 ? (
                     <div className="border-2 border-line/40 bg-panel p-6 text-center font-term text-base text-ink/65">

@@ -34,6 +34,7 @@ export type TeamDetailsPayload = {
     slug: string;
     title: string;
     status: string;
+    judgeBackend: "native" | "domjudge" | "shadow";
   };
   team: {
     id: string;
@@ -433,6 +434,7 @@ export async function GET(
       slug: contest.slug,
       title: contest.title,
       status: contest.status,
+      judgeBackend: contest.judgeBackend,
     },
     team: {
       id: team.id,
