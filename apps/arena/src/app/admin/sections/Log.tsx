@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { PaginationLinks } from "@/components/PaginationLinks";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { adminLogActions, recentAdminLog } from "@/lib/admin";
 import { paginate } from "@/lib/pagination";
 import { dateTimeFmt } from "@/components/format";

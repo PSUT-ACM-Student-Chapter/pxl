@@ -5,7 +5,7 @@ import { db, lectures, trainers } from "@/db";
 import Link from "next/link";
 import { ActivityTable } from "@/components/ActivityTable";
 import { TrainerDashboard } from "@/components/portal/TrainerDashboard";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { activity } from "@/lib/activity";
 import { semesterFor, trainerSemesters } from "@/lib/semesters";
 import { AccessPanel } from "./AccessPanel";

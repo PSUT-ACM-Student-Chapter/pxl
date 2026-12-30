@@ -1,4 +1,4 @@
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { SectionHead } from "@/components/SectionHead";
 import { MAP_URL, SOCIAL } from "@/data/site";
 

@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Semester, Trainer } from "@/db";
 import { SemesterNav } from "@/components/SemesterNav";
 import { Meter } from "@/components/Meter";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { portalBase, type Portal } from "@/lib/access";
 import { acceptingReviews, CRITERIA, LEVEL_LABELS } from "@/lib/criteria";
 import { NewLectureForm } from "./NewLectureForm";

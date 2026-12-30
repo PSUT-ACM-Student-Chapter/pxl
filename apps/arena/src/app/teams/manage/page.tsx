@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Tabs } from "@/components/Tabs";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { checkFeature } from "@/lib/policy";

@@ -3,7 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ConfirmSubmit } from "@/app/training/forms";
 import type { HiitDayView, HiitEdition, HiitLeader } from "@/lib/hiit";
 import { rankInk } from "@/lib/scoring";

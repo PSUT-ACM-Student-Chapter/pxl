@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { dateTimeFmt } from "@/components/format";
 import { ReminderRuleForm } from "@/components/ReminderRuleForm";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { db, hiitEditions, tournaments, tracks, users } from "@/db";
 import { pct } from "@/lib/analytics-math";
 import { discordConfigured, listTrackedDiscordInvites } from "@/lib/discord";

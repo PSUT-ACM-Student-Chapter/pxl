@@ -1,10 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useState } from "react";
 import { PXL_EVENT_CATALOG } from "@pxl/analytics/events";
 import { EXPERIMENT_CATALOG } from "@pxl/experiments";
+import { Dialog } from "@pxl/ui/Dialog";
 import { WidgetCard } from "@/components/charts/WidgetCard";
-import { useModalA11y } from "@/components/useModalA11y";
 import {
   DATASET_CATALOG,
   VIZ_TYPES,
@@ -43,8 +43,7 @@ export function VisualBuilderModal({
   onClose: () => void;
   onSave: (draft: WidgetDraft) => Promise<void>;
 }) {
-  const dialogRef = useRef<HTMLFormElement>(null);
-  useModalA11y(open, dialogRef, onClose);
+  const formId = useId();
 
   const initDual = initial?.querySpec.kind === "dual_join" ? initial.querySpec : null;
   const initSingle = initial?.querySpec.kind === "dataset" ? initial.querySpec : null;
@@ -214,37 +213,29 @@ export function VisualBuilderModal({
     }
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="visual-builder-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <form
-        ref={dialogRef}
-        tabIndex={-1}
-        onSubmit={handleSubmit}
-        className="panel flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden"
-      >
-        <div className="flex items-center justify-between gap-3 border-b-2 border-line bg-navy px-5 py-3.5 text-paper">
-          <h2 id="visual-builder-title" className="text-sm font-bold tracking-wide sm:text-base">
-            {initial ? "Edit Widget" : "Add Visual Widget"}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="grid h-8 w-8 cursor-pointer place-items-center border border-paper/40 text-sm hover:bg-paper/15"
-          >
-            ×
-          </button>
-        </div>
+  const safeClose = () => {
+    if (!saving) onClose();
+  };
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-5">
+  return (
+    <Dialog
+      open={open}
+      onClose={safeClose}
+      title={initial ? "Edit Widget" : "Add Visual Widget"}
+      size="lg"
+      disableClose={saving}
+      footer={
+        <>
+          <button type="button" onClick={safeClose} disabled={saving} className="btn btn-ghost text-xs">
+            Cancel
+          </button>
+          <button type="submit" form={formId} disabled={saving} className="btn text-xs">
+            {saving ? "Saving…" : initial ? "Save Changes" : "Add to Dashboard"}
+          </button>
+        </>
+      }
+    >
+      <form id={formId} onSubmit={handleSubmit} className="space-y-5">
           {error && (
             <div role="alert" className="border-2 border-signal bg-signal/10 p-3 text-xs text-title">
               {error}
@@ -318,7 +309,7 @@ export function VisualBuilderModal({
           </div>
 
           {!isEditingRaw && mode === "single" && (
-            <div className="space-y-4 border border-line-soft bg-surface p-4">
+            <div className="space-y-4 border border-line-soft bg-panel p-4">
               <div>
                 <label htmlFor="wb-dataset" className="block text-xs font-semibold text-title">
                   Dataset
@@ -455,7 +446,7 @@ export function VisualBuilderModal({
           )}
 
           {!isEditingRaw && mode === "dual" && (
-            <div className="grid gap-4 border border-line-soft bg-surface p-4 sm:grid-cols-2">
+            <div className="grid gap-4 border border-line-soft bg-panel p-4 sm:grid-cols-2">
               <div className="space-y-2.5">
                 <label htmlFor="wb-left-ds" className="block text-xs font-bold text-title">
                   Left Axis (Bars)
@@ -603,17 +594,7 @@ export function VisualBuilderModal({
               )}
             </div>
           )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t-2 border-line bg-panel px-5 py-3.5">
-          <button type="button" onClick={onClose} className="btn btn-ghost text-xs">
-            Cancel
-          </button>
-          <button type="submit" disabled={saving} className="btn text-xs">
-            {saving ? "Saving…" : initial ? "Save Changes" : "Add to Dashboard"}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
+        </form>
+      </Dialog>
+    );
 }

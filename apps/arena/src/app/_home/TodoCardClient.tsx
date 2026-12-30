@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useActionState, useOptimistic, useState, useTransition } from "react";
 import { quickAddAction, taskStatusAction, type TodoState } from "@/app/todo/actions";
 import { useKeptForm } from "@/app/training/forms";
-import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 import { LIMITS, minutesText, type TaskStatus } from "@/lib/todo-rules";
 
 export type TodoCardItem = {

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { FocusModeShell } from "@/components/ui";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";

@@ -1,11 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { PXL_EVENT_CATALOG } from "@pxl/analytics/events";
+import { Dialog } from "@pxl/ui/Dialog";
 import { CsvExportButton } from "@/components/charts/CsvExportButton";
 import { DataTable } from "@/components/charts/DataTable";
-import { useModalA11y } from "@/components/useModalA11y";
 import type { DashboardSummary } from "@/lib/dashboards";
 import { VIZ_TYPES, type VizType } from "@/lib/datasets";
 import type { QueryAuditItem, SavedQueryItem } from "@/lib/query-lab";
@@ -123,7 +123,6 @@ export function QueryLabClient({
   const [savingQuery, setSavingQuery] = useState(false);
 
   // Add to Dashboard modal state
-  const pinDialogRef = useRef<HTMLFormElement>(null);
   const runAbortRef = useRef<AbortController | null>(null);
   const [pinOpen, setPinOpen] = useState(false);
   const [pinSlug, setPinSlug] = useState<string>(editableDashboards[0]?.slug ?? "");
@@ -141,10 +140,10 @@ export function QueryLabClient({
     };
   }, []);
 
+  const pinFormId = useId();
   const closePinModal = () => {
     if (!pinning) setPinOpen(false);
   };
-  useModalA11y(pinOpen, pinDialogRef, closePinModal);
 
   const query = drafts[engine];
   const setQuery = (next: string | ((prev: string) => string)) => {
@@ -769,147 +768,123 @@ export function QueryLabClient({
       </section>
 
       {/* Pin to Dashboard Modal */}
-      {pinOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="pin-modal-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closePinModal();
-          }}
-        >
-          <form
-            ref={pinDialogRef}
-            tabIndex={-1}
-            onSubmit={(e) => void handlePinToDashboard(e)}
-            className="panel flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden"
-          >
-            <div className="flex items-center justify-between border-b-2 border-line bg-navy px-5 py-3.5 text-paper">
-              <h2 id="pin-modal-title" className="text-sm font-bold">
-                Add Query to Dashboard
-              </h2>
-              <button
-                type="button"
-                onClick={closePinModal}
-                disabled={pinning}
-                aria-label="Close modal"
-                className="grid h-8 w-8 cursor-pointer place-items-center border border-paper/40 text-sm hover:bg-paper/15 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                ×
-              </button>
+      <Dialog
+        open={pinOpen}
+        onClose={closePinModal}
+        title="Add Query to Dashboard"
+        size="sm"
+        disableClose={pinning}
+        footer={
+          <>
+            <button type="button" onClick={closePinModal} disabled={pinning} className="btn btn-ghost text-xs">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form={pinFormId}
+              disabled={pinning || editableDashboards.length === 0}
+              className="btn text-xs"
+            >
+              {pinning ? "Adding…" : "Add Widget"}
+            </button>
+          </>
+        }
+      >
+        <form id={pinFormId} onSubmit={(e) => void handlePinToDashboard(e)} className="space-y-4">
+          {pinError && (
+            <div role="alert" className="border-2 border-signal bg-signal/10 p-3 text-xs text-title">
+              {pinError}
             </div>
+          )}
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              {pinError && (
-                <div role="alert" className="border-2 border-signal bg-signal/10 p-3 text-xs text-title">
-                  {pinError}
+          {editableDashboards.length === 0 ? (
+            <p className="text-xs leading-relaxed text-ink/80">
+              You don&apos;t have any custom dashboards yet.{" "}
+              <Link href="/" className="font-semibold text-acm-dark underline">
+                Create one on the Dashboards page
+              </Link>{" "}
+              first, then pin this query to it.
+            </p>
+          ) : (
+            <>
+              <div>
+                <label htmlFor="pin-dash" className="block text-xs font-semibold text-title">
+                  Target Dashboard
+                </label>
+                <select
+                  id="pin-dash"
+                  value={pinSlug}
+                  onChange={(e) => setPinSlug(e.target.value)}
+                  className="field mt-1"
+                >
+                  {editableDashboards.map((d) => (
+                    <option key={d.id} value={d.slug}>
+                      {d.title} ({d.visibility})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="pin-title" className="block text-xs font-semibold text-title">
+                  Widget Title
+                </label>
+                <input
+                  id="pin-title"
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={pinTitle}
+                  onChange={(e) => setPinTitle(e.target.value)}
+                  className="field mt-1"
+                  placeholder="e.g. Custom Weekly Trend"
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="pin-viz" className="block text-xs font-semibold text-title">
+                    Visualization
+                  </label>
+                  <select
+                    id="pin-viz"
+                    value={pinViz}
+                    onChange={(e) => setPinViz(e.target.value as VizType)}
+                    className="field mt-1"
+                  >
+                    {LAB_VIZ_OPTIONS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              )}
-
-              {editableDashboards.length === 0 ? (
-                <p className="text-xs leading-relaxed text-ink/80">
-                  You don&apos;t have any custom dashboards yet.{" "}
-                  <Link href="/" className="font-semibold text-acm-dark underline">
-                    Create one on the Dashboards page
-                  </Link>{" "}
-                  first, then pin this query to it.
-                </p>
-              ) : (
-                <>
-                  <div>
-                    <label htmlFor="pin-dash" className="block text-xs font-semibold text-title">
-                      Target Dashboard
-                    </label>
-                    <select
-                      id="pin-dash"
-                      value={pinSlug}
-                      onChange={(e) => setPinSlug(e.target.value)}
-                      className="field mt-1"
+                <div>
+                  <span className="block text-xs font-semibold text-title">Card Width</span>
+                  <div className="mt-1 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPinSpan(1)}
+                      aria-pressed={pinSpan === 1}
+                      className={`btn flex-1 text-xs ${pinSpan === 1 ? "" : "btn-ghost"}`}
                     >
-                      {editableDashboards.map((d) => (
-                        <option key={d.id} value={d.slug}>
-                          {d.title} ({d.visibility})
-                        </option>
-                      ))}
-                    </select>
+                      Half
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPinSpan(2)}
+                      aria-pressed={pinSpan === 2}
+                      className={`btn flex-1 text-xs ${pinSpan === 2 ? "" : "btn-ghost"}`}
+                    >
+                      Full
+                    </button>
                   </div>
-
-                  <div>
-                    <label htmlFor="pin-title" className="block text-xs font-semibold text-title">
-                      Widget Title
-                    </label>
-                    <input
-                      id="pin-title"
-                      type="text"
-                      required
-                      maxLength={80}
-                      value={pinTitle}
-                      onChange={(e) => setPinTitle(e.target.value)}
-                      className="field mt-1"
-                      placeholder="e.g. Custom Weekly Trend"
-                    />
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="pin-viz" className="block text-xs font-semibold text-title">
-                        Visualization
-                      </label>
-                      <select
-                        id="pin-viz"
-                        value={pinViz}
-                        onChange={(e) => setPinViz(e.target.value as VizType)}
-                        className="field mt-1"
-                      >
-                        {LAB_VIZ_OPTIONS.map((v) => (
-                          <option key={v.id} value={v.id}>
-                            {v.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <span className="block text-xs font-semibold text-title">Card Width</span>
-                      <div className="mt-1 flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setPinSpan(1)}
-                          aria-pressed={pinSpan === 1}
-                          className={`btn flex-1 text-xs ${pinSpan === 1 ? "" : "btn-ghost"}`}
-                        >
-                          Half
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPinSpan(2)}
-                          aria-pressed={pinSpan === 2}
-                          className={`btn flex-1 text-xs ${pinSpan === 2 ? "" : "btn-ghost"}`}
-                        >
-                          Full
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t-2 border-line bg-panel px-5 py-3.5">
-              <button type="button" onClick={closePinModal} disabled={pinning} className="btn btn-ghost text-xs">
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={pinning || editableDashboards.length === 0}
-                className="btn text-xs"
-              >
-                {pinning ? "Adding…" : "Add Widget"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+                </div>
+              </div>
+            </>
+          )}
+        </form>
+      </Dialog>
     </div>
   );
 }

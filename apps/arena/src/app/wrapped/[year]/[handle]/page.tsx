@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { and, eq, isNull } from "drizzle-orm";
 import { db, users, wrappedSnapshots } from "@/db";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { SITE } from "@/lib/discord";
 import { checkFeature, currentPolicy } from "@/lib/policy";

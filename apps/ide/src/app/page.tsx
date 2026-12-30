@@ -1,4 +1,4 @@
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { Compiler } from "./Compiler";
 
 /** The whole site: one online compiler. */

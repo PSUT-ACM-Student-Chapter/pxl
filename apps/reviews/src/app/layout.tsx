@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import Link from "next/link";
-import { LookFx } from "@/components/LookFx";
-import { StaleActionGuard } from "@/components/StaleActionGuard";
+import { LookFx } from "@pxl/ui/LookFx";
+import { StaleActionGuard } from "@pxl/ui/StaleActionGuard";
 import { UndoToastHost } from "@/components/UndoToast";
 import "./globals.css";
 

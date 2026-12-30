@@ -4,7 +4,7 @@ import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { Badge, Button, ButtonLink, FocusModeShell, Inset, resolveSafeHref, type BadgeTone } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { formatClock } from "@/lib/focus-timer";
 import { judgingModeBadge, vaultDifficultyBadge, type VaultDifficulty, type VaultJudgingMode } from "@/lib/problem-vault-rules";
 import { declareMatchWinnerAction, submitMatchCodeAction } from "./actions";

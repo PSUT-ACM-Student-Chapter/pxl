@@ -1,3 +1,18 @@
+import type { HTMLAttributes, ReactNode } from "react";
+
+export type WindowProps = {
+  title: string;
+  children: ReactNode;
+  className?: string;
+  bodyClassName?: string;
+  /** Marks the window for PXL's tour (`data-tour`). */
+  tour?: string;
+  /** Optional controls on the right edge of the title bar (e.g. drag handle). */
+  barRight?: ReactNode;
+  /** Optional attributes for the title bar header (e.g. drag handle cursor/events). */
+  barProps?: HTMLAttributes<HTMLElement>;
+};
+
 export function Window({
   title,
   children,
@@ -6,18 +21,7 @@ export function Window({
   tour,
   barRight,
   barProps,
-}: {
-  title: string;
-  children: React.ReactNode;
-  className?: string;
-  bodyClassName?: string;
-  /** Marks the window for PXL's tour (data-tour). */
-  tour?: string;
-  /** Optional controls on the right edge of the title bar (e.g. drag handle). */
-  barRight?: React.ReactNode;
-  /** Optional attributes for the title bar header (e.g. drag handle cursor/events). */
-  barProps?: React.HTMLAttributes<HTMLElement>;
-}) {
+}: WindowProps) {
   const { className: barClassName = "", ...restBarProps } = barProps ?? {};
   return (
     <section className={`window ${className}`} data-tour={tour}>

@@ -1,29 +1,19 @@
 // Bo — PXL's secret, unannounced ICPC 2018 World Finals Beijing panda friend
-// for PXL IDE. Never listed in the rubber-duck buddy tabs or Settings crew.
+// for PXL IDE. Re-exports shared core from `@pxl/ui/pets/panda` and keeps IDE-specific copy local.
 
-import type { VerdictKind } from "./pet-toys";
+import { ammanClock } from "@pxl/ui/pets/panda";
 
-export type PandaPose =
-  | "sit"
-  | "happy"
-  | "play"
-  | "walk1"
-  | "walk2"
-  | "sleep"
-  | "1st_solve"
-  | "eat_bamboo"
-  | "coding"
-  | "gold_medal"
-  | "celebrate"
-  | "tired_2am"
-  | "duck_debug";
-
-export const BO_PROFILE = {
-  id: "bo",
-  name: "Bo",
-  tagline: "ICPC 2018 Beijing · Secret friend",
-  accent: "#1f2433",
-} as const;
+export {
+  ammanClock,
+  BO_BAMBOO_LINES,
+  BO_GLASSES_LINES,
+  BO_PROFILE,
+  BO_SECRET_UNLOCK_LINE,
+  BO_VERDICT_LINES,
+  matchesBoSecretQuery,
+  pickBoVerdictLine,
+  type PandaPose,
+} from "@pxl/ui/pets/panda";
 
 export const BO_DUCK_PROFILE = {
   id: "bo" as const,
@@ -42,39 +32,6 @@ export const BO_PET_LINES: readonly string[] = [
   "Bo pats his Great Wall shirt proudly. Clean code!",
   "Bo blinks behind his round glasses. Ready for the next test case.",
 ];
-
-export const BO_GLASSES_LINES: readonly string[] = [
-  "Adjusting lenses… yep, that looks like an O(N log N) bottleneck.",
-  "My round glasses give me +10 perception for off-by-one errors.",
-  "Adjusting glasses… did you check `<` vs `<=` on that binary search?",
-];
-
-export const BO_BAMBOO_LINES: readonly string[] = [
-  "Peking University & CYSC memories! Bo munches the fresh bamboo happily — affection boosted!",
-  "Fresh bamboo! Bo's Beijing 2018 nostalgia meter just hit 100%.",
-];
-
-export const BO_SECRET_UNLOCK_LINE =
-  "Beijing 2018 World Finals mode unlocked! Time complexity reduced by O(1) moral support.";
-
-export const BO_VERDICT_LINES: Record<VerdictKind, readonly string[]> = {
-  AC: [
-    "ACCEPTED! First-to-solve energy right there!",
-    "Clean AC. Even the Beijing 2018 judges would frame that solution.",
-  ],
-  WA: [
-    "Wrong Answer on test 2? Let's check edge cases: N = 1, empty arrays, and negative numbers.",
-    "WA happens to World Finalists too. Print your intermediate state on a tiny counterexample.",
-  ],
-  TLE: [
-    "TLE! Did you forget `ios::sync_with_stdio(false)` or leave an O(N²) loop inside?",
-    "Time Limit Exceeded — check your constraints and count inner-loop operations at max N.",
-  ],
-  RE: [
-    "Runtime Error — check array bounds and division by zero. I'll guard the stack while you look.",
-    "RE alert! Watch for empty `.back()` / `.top()` calls and 1-based vs 0-based indexing.",
-  ],
-};
 
 export const BO_IDE_LINES: readonly { id: string; text: string; night?: boolean }[] = [
   {
@@ -124,35 +81,11 @@ export const BO_RUN_SUCCESS_LINES: readonly { sound: string; text: string }[] = 
   { sound: "GREAT WALL!", text: "Solid as the Great Wall! Bo approves of that clean execution." },
 ];
 
-const BO_SECRET_QUERY_RE = /\b(bo|panda|beijing|icpc\s*2018|world\s*finals)\b/i;
 const BO_RUN_TRIGGER_RE = /\b(beijing|world\s*finals|icpc\s*2018)\b/i;
-
-/** Returns true when a rubber-duck message secretly invokes Bo. */
-export function matchesBoSecretQuery(input: string): boolean {
-  return BO_SECRET_QUERY_RE.test(input.trim());
-}
 
 /** Returns true when run code or stdout secretly summons Bo on a clean run. */
 export function matchesBoRunTrigger(code: string, stdout: string): boolean {
   return BO_RUN_TRIGGER_RE.test(code) || BO_RUN_TRIGGER_RE.test(stdout);
-}
-
-/** Current hour (0-23) and minute (0-59) in Asia/Amman time. */
-export function ammanClock(now = new Date()): { hour: number; minute: number } {
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Amman",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(now);
-    const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
-    const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
-    return { hour, minute };
-  } catch {
-    const utc3 = new Date(now.getTime() + 3 * 60 * 60 * 1000);
-    return { hour: utc3.getUTCHours(), minute: utc3.getUTCMinutes() };
-  }
 }
 
 /** Probability that an unannounced IDE sidebar/walk cameo is Bo instead of a cat. */
@@ -174,11 +107,6 @@ export function pickBoIdeLine(now = new Date(), excludeId?: string, rand = Math.
   const filtered = excludeId ? base.filter((l) => l.id !== excludeId) : base;
   const chosen = filtered.length > 0 ? filtered : BO_IDE_LINES;
   return chosen[Math.floor(rand() * chosen.length) % chosen.length] ?? BO_IDE_LINES[0];
-}
-
-export function pickBoVerdictLine(verdict: VerdictKind, rand = Math.random): string {
-  const lines = BO_VERDICT_LINES[verdict];
-  return lines[Math.floor(rand() * lines.length) % lines.length] ?? lines[0];
 }
 
 const BO_DUCK_REPLIES: readonly string[] = [

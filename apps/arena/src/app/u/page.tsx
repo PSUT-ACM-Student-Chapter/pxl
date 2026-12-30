@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Avatar } from "@/components/Avatar";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { rankInk } from "@/lib/scoring";
 import { HANDLE_RE } from "@/lib/cf";

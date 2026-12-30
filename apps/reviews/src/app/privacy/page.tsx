@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { ButtonLink } from "@pxl/ui";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 
 export const metadata: Metadata = { title: "Privacy · PXL Reviews · ACM PSUT" };
 

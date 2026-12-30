@@ -3,9 +3,9 @@
 // music) live in look-fx.ts, shared with Reviews and psutacm.com; here are the
 // Arena-only bits: PXL's greeting and the checker strip's colors.
 
-import { type Holiday, holidayOf, holidaysOn, isLook, type Look, LOOK_FX, lookOf, seasonOf, type Season } from "./look-fx";
+import { type Holiday, holidayOf, holidaysOn, isLook, type Look, LOOK_FX, lookOf, seasonOf, type Season } from "@pxl/ui/look-fx";
 
-export { HOLIDAYS, SEASONS } from "./look-fx";
+export { HOLIDAYS, SEASONS } from "@pxl/ui/look-fx";
 export { holidayOf, holidaysOn, LOOK_FX, seasonOf };
 export type { Holiday, Look, Season };
 

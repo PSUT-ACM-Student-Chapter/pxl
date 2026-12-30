@@ -3,7 +3,7 @@ import { Avatar } from "@/components/Avatar";
 import { fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { UndoForm } from "@/components/UndoToast";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { MEMBER_STATUSES, type MemberStatus, memberKindsWithUsage, memberStatusCounts, searchMembers } from "@/lib/admin";
 import { pct } from "@/lib/analytics-math";
 import { serverNow } from "@/lib/clock";

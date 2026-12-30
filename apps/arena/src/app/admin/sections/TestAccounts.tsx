@@ -1,6 +1,6 @@
 import { asc } from "drizzle-orm";
 import { ConfirmButton } from "@/components/ConfirmButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { db, memberKinds, tracks } from "@/db";
 import { serverNow } from "@/lib/clock";
 import { listActiveTestAccounts } from "@/lib/test-accounts";

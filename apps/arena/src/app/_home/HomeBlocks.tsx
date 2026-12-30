@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, useTransition } from "reac
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { showUndoToast } from "@/components/UndoToast";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { Button, Card } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
 import {
@@ -25,7 +25,7 @@ import {
   MAX_PINNED_FAVORITES,
   type StoredNavPrefs,
 } from "@/lib/nav-quick-access";
-import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 import { resetMyHomeLayout, saveMyHomeLayout, setGlobalHomeLayout } from "./actions";
 import {
   HOME_FOCUS_RING as FOCUS_RING,

@@ -1,5 +1,5 @@
 import { buttonClasses } from "@pxl/ui";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { SectionHead } from "@/components/SectionHead";
 import { ARENA_URL, REVIEWS_URL } from "@/data/site";
 import type { Upcoming } from "@/lib/upcoming";

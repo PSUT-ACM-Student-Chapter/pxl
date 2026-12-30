@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { db, trainers, type Lecture } from "@/db";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { portalBase, type Portal } from "@/lib/access";
 import { baseUrl } from "@/lib/base-url";
 import { acceptingReviews } from "@/lib/criteria";

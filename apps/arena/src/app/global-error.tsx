@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
-import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 import "./globals.css";
 
 // Catches errors thrown inside RootLayout (e.g. navbar actions) that bypass app/error.tsx.

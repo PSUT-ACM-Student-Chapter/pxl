@@ -5,12 +5,12 @@ import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureG
 import { dayMonthFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Meter } from "@/components/Meter";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { MANAGE_TABS } from "@/components/sections";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
 import { Badge } from "@/components/ui";
 import { UserText } from "@/components/UserText";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { EMPTY_COACH_LOAD, formatLoadBreakdown, sortTrainees, traineeFlags, treeRoots } from "@/lib/coach-stats";

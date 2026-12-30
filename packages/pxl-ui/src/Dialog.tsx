@@ -23,6 +23,7 @@ export function Dialog({
   icon,
   description,
   size = "md",
+  disableClose = false,
   footer,
   children,
 }: {
@@ -32,6 +33,8 @@ export function Dialog({
   icon?: ReactNode;
   description?: ReactNode;
   size?: DialogSize;
+  /** Disables Escape, backdrop dismissal, and the header close button while an async submit is in flight. */
+  disableClose?: boolean;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -60,13 +63,13 @@ export function Dialog({
       aria-describedby={description ? descId : undefined}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        if (!disableClose) onClose();
       }}
       onPointerDown={(e) => {
         pointerStartedOnBackdrop.current = e.target === e.currentTarget;
       }}
       onClick={(e) => {
-        if (pointerStartedOnBackdrop.current && e.target === e.currentTarget) {
+        if (!disableClose && pointerStartedOnBackdrop.current && e.target === e.currentTarget) {
           onClose();
         }
         pointerStartedOnBackdrop.current = false;
@@ -83,9 +86,12 @@ export function Dialog({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (!disableClose) onClose();
+            }}
+            disabled={disableClose}
             aria-label="Close dialog"
-            className="inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded-[2px] border border-line/35 bg-surface px-1.5 font-mono text-xs font-bold text-ink transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11 hover:border-signal hover:bg-signal hover:text-white focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            className="inline-flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] border border-line/35 bg-surface px-1.5 font-mono text-xs font-bold text-ink transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11 hover:border-signal hover:bg-signal hover:text-white focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50"
           >
             ✕
           </button>

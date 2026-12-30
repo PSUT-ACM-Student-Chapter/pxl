@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { describeDeadline, FORM_CATEGORIES, type FormCategory } from "@/lib/form-schema";
 
 const CATEGORY_ICON: Record<FormCategory, string> = {

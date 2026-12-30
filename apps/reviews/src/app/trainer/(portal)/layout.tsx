@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { TestModeBanner } from "@/components/TestModeBanner";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { isTestAccount, requireTrainer } from "@/lib/auth";
 import { currentTrainerPolicy } from "@/lib/policy";
 import { arenaPublicUrl } from "@/lib/sso";

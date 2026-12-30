@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { canViewEdition, getFreshClubWrapped, getWrappedEdition } from "@/lib/wrapped";

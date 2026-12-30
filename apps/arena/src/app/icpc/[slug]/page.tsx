@@ -8,7 +8,7 @@ import { ContestClassBadge } from "@/components/ArenaRatingUi";
 import { ArenaRatingChangesView } from "@/components/ArenaRatingWidgets";
 import { dateTimeFmt } from "@/components/format";
 import { Badge, ButtonLink, Card, PageHeader, type BadgeTone } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { db, forms, icpcProblems, icpcTeams } from "@/db";
 import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
 import { currentUser, isTestUser } from "@/lib/auth";

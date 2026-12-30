@@ -6,9 +6,9 @@ import { Avatar } from "@/components/Avatar";
 import { Backdrop } from "@/components/Backdrop";
 import { Handle, TitleChip } from "@/components/Handle";
 import { captureArenaEvent } from "@/components/PostHogAnalytics";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { triggerSolveCelebration } from "@/components/SolveCelebration";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { CatalogItem, WalletSummary } from "@/lib/shop";
 import {
   type Equipped,

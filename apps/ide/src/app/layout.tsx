@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Press_Start_2P, VT323 } from "next/font/google";
 import { connection } from "next/server";
-import { LookFx } from "@/components/LookFx";
+import { LookFx } from "@pxl/ui/LookFx";
 import { OfflineShellRegister } from "@/components/OfflineShellRegister";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import { readPostHogConfig } from "@/lib/posthog";
@@ -45,7 +45,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <main id="main" className="flex min-h-0 flex-1 flex-col">
           {children}
         </main>
-        <LookFx />
+        <LookFx mode="outfit-only" />
         <OfflineShellRegister />
         {posthog && <PostHogAnalytics apiKey={posthog.apiKey} uiHost={posthog.hosts.uiHost} />}
         {CF_BEACON_TOKEN && (

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { isAllowedDuringIcpcContest } from "@/lib/icpc-rules";
-import { Pxl } from "./Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 
 const CLIENT_LOG_TTL_MS = 60_000;
 

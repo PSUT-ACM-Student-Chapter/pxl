@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, type FeedbackKind, type FeedbackStatus, feedbackInbox } from "@/lib/feedback";
 import { githubIssuesConfigured } from "@/lib/github-issues";
 import { saveFeedback } from "../actions";

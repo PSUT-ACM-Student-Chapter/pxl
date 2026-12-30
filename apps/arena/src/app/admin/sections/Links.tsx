@@ -1,4 +1,4 @@
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { getAdminLinks } from "@/lib/admin-links";
 import { filterAdminLinksForViewer } from "@/lib/admin-links-model";
 import { readPostHogConfig } from "@/lib/posthog";

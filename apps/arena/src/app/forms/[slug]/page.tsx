@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { dateTimeFmt } from "@/components/format";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";

@@ -2,7 +2,7 @@
 
 import { useKeptForm } from "@/lib/use-kept-form";
 import { login, setupFirstAdmin } from "../actions";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 
 export function LoginForm() {
   const [state, submit, pending] = useKeptForm(login, {});

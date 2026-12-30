@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Empty } from "@/components/Empty";
 import { dayMonthFmt } from "@/components/format";
 import { PostHogTrackMount } from "@/components/PostHogTrackMount";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { RoundAnalysisView } from "@/components/RoundAnalysisView";
 import { CONTEST_TABS as TABS } from "@/components/sections";
 import { Tabs } from "@/components/Tabs";
@@ -17,7 +17,7 @@ import {
   resolveSafeHref,
   type BadgeTone,
 } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";

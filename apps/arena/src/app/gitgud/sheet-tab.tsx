@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { QuestThis } from "@/components/QuestThis";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ProblemRow, buttonClasses } from "@/components/ui";
 import { problemUrl } from "@/lib/cf";
 import { sheetBoard, sheetPick, sheetProgress, suggestedLevel } from "@/lib/sheet";

@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { submitReview } from "@/app/actions";
 import { AlreadyReviewedMessage } from "@/components/AlreadyReviewed";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { COMMENT_MAX, COMMENT_MIN, COMMENTS, CRITERIA, commentIssue, DIFFICULTY } from "@/lib/criteria";
 import { useKeptForm } from "@/lib/use-kept-form";
 

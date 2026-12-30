@@ -8,7 +8,7 @@ import { ABANDON_COOLDOWN_SEC, isDoubleWeek, PROBLEM_RATINGS, questGp } from "@/
 import { FocusModeShell } from "@/components/ui";
 import { ConfirmModal } from "./ConfirmButton";
 import { Flash } from "./Flash";
-import { Window } from "./Window";
+import { Window } from "@pxl/ui/window";
 import { hms } from "./format";
 import { triggerSolveCelebration } from "./SolveCelebration";
 

@@ -17,7 +17,7 @@ import { ArenaDeltaText, ArenaTierBadge, MascotClassIcon } from "@/components/Ar
 import { fullDateFmt } from "@/components/format";
 import { Badge, Button, Card, Field, Inset } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import {
   previewGlobalRecomputeAction,
   recomputeAllRatingsAction,

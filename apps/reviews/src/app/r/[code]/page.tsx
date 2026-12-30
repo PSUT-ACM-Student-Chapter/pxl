@@ -2,13 +2,13 @@ import { eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { db, lectures, trainers } from "@/db";
 import { AlreadyReviewed } from "@/components/AlreadyReviewed";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { hasReviewed } from "@/lib/anon";
 import { acceptingReviews, LEVEL_LABELS } from "@/lib/criteria";
 import { hasPass } from "@/lib/live-code";
 import { checkPublicFeature } from "@/lib/policy";
 import { JoinForm } from "@/app/JoinForm";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ReviewForm } from "./ReviewForm";
 
 export default async function ReviewPage({ params }: PageProps<"/r/[code]">) {

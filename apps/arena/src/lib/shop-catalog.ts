@@ -6,7 +6,7 @@
 // Shared by the server (prices, buying) and the browser (previews).
 
 import type { CSSProperties } from "react";
-import { LOOK_FX, type Look } from "./look-fx";
+import { LOOK_FX, type Look } from "@pxl/ui/look-fx";
 
 export type Slot = "frame" | "skin" | "name" | "effect" | "icon" | "title" | "banner" | "backdrop" | "badge" | "celebration";
 export type Equipped = Partial<Record<Slot, string>>;

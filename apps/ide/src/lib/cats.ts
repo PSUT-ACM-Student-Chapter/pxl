@@ -1,32 +1,34 @@
-// PXL's three cat best friends in PXL IDE: Luna (orange cat), Whiskers (white
-// kitty), and Socks (black cat with white paws). Pure data, IDE tips/praises/jokes,
-// playful toy & two-cat playdate scenes, sidebar-nook vs. editor-walk placement,
-// and funny opt-out prompts.
+// PXL's three starter cat friends in PXL IDE: Luna, Whiskers, and Socks.
+// Re-exports shared constants/types from `@pxl/ui/pets/cats` while keeping IDE-specific copy & scenes local.
+
+import type {
+  CatMessageKind,
+  CatProfile,
+  CatToyKind,
+  DisablePrompt,
+} from "@pxl/ui/pets/cats";
+
+export {
+  CATS_DISABLED_KEY,
+  CATS_PREF_EVENT,
+  CATS_SELECTED_EVENT,
+  CATS_SELECTED_KEY,
+  IDLE_TRIGGER_MS,
+  INITIAL_RANDOM_MAX_MS,
+  INITIAL_RANDOM_MIN_MS,
+  MESSAGE_KIND_META,
+  RANDOM_MAX_MS,
+  RANDOM_MIN_MS,
+  type CatMessageKind,
+  type CatPose,
+  type CatProfile,
+  type CatToyKind,
+  type DisablePrompt,
+} from "@pxl/ui/pets/cats";
 
 export type CatId = "luna" | "whiskers" | "socks";
-export type CatPose = "sit" | "walk1" | "walk2" | "sleep" | "happy" | "play";
-export type CatMessageKind = "tip" | "praise" | "joke" | "outfit" | "theme";
 export type CatOutfit = "shades" | "crown" | "beanie" | "bowtie" | "scarf";
-export type CatToyKind = "yarn" | "laser" | "mouse" | "box" | "fish";
 export type IdeCatSpot = "files" | "io" | "walk" | "error";
-
-export interface CatProfile {
-  id: CatId;
-  name: string;
-  tagline: string;
-  accent: string;
-  palette: {
-    outline: string;
-    fur: string;
-    shade: string;
-    belly: string;
-    paws: string;
-    inner: string;
-    blush: string;
-    eyes: string;
-    shine: string;
-  };
-}
 
 export interface IdeCatTip {
   id: string;
@@ -42,42 +44,13 @@ export interface IdePlayActivity {
   caption: string;
 }
 
-export interface DisablePrompt {
-  title: string;
-  body: string;
-  keepLabel: string;
-  confirmLabel: string;
-}
-
 export type SelectedPetPreference = "auto" | CatId;
-
-export const CATS_DISABLED_KEY = "pxl-cats-disabled";
-export const CATS_PREF_EVENT = "pxl:cats-pref";
-export const CATS_SELECTED_KEY = "pxl-pet-selected";
-export const CATS_SELECTED_EVENT = "pxl:pet-selected";
-
-/** 90 seconds of inactivity triggers a quiet pet stroll. */
-export const IDLE_TRIGGER_MS = 90_000;
-/** Calm random pass-by interval bounds (ms) so pets stay unobtrusive while coding. */
-export const RANDOM_MIN_MS = 240_000;
-export const RANDOM_MAX_MS = 360_000;
-/** Initial pass-by delay so first load stays calm. */
-export const INITIAL_RANDOM_MIN_MS = 90_000;
-export const INITIAL_RANDOM_MAX_MS = 140_000;
 
 export const CAT_IDS: readonly CatId[] = ["luna", "whiskers", "socks"];
 
 export function isCatId(v: unknown): v is CatId {
   return typeof v === "string" && (CAT_IDS as readonly string[]).includes(v);
 }
-
-export const MESSAGE_KIND_META: Record<CatMessageKind, { label: string; icon: string }> = {
-  tip: { label: "TIP", icon: "💡" },
-  praise: { label: "PRAISE", icon: "✨" },
-  joke: { label: "JOKE", icon: "😸" },
-  outfit: { label: "DRIP", icon: "😎" },
-  theme: { label: "THEME", icon: "🎨" },
-};
 
 export const CAT_OUTFIT_IDS: readonly CatOutfit[] = ["shades", "crown", "beanie", "bowtie", "scarf"];
 

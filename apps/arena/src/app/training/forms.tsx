@@ -1,7 +1,7 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
-import { CatSprite } from "@/components/CatSprite";
+import { CatSprite } from "@pxl/ui/pets";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";

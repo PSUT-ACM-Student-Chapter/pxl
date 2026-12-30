@@ -3,7 +3,7 @@
 import { useKeptForm } from "@/lib/use-kept-form";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { deleteTrainer, updateTrainer } from "../../../actions";
 
 export function SettingsPanel({

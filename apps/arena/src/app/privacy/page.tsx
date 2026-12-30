@@ -1,4 +1,4 @@
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 
 export default function PrivacyPage() {
   return (

@@ -1,6 +1,6 @@
 import { ButtonLink, type ButtonVariant } from "@/components/ui";
 import { EmptyStateCat } from "./CatCompanions";
-import { Pxl } from "./Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 
 /**
  * "Nothing here yet", said by PXL, with one clear primary CTA so an empty

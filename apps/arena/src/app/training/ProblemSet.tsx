@@ -4,7 +4,7 @@ import { startTransition, useActionState, useState } from "react";
 import Link from "next/link";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { lectureXp, problemXp, XP_CLEAR_BONUS } from "@/lib/track-input";
 import type { ProblemStatus, TrackProblem } from "@/lib/tracks";

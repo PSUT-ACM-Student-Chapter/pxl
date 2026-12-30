@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { Badge } from "@/components/ui";
 import { overviewStats, recentAdminLog } from "@/lib/admin";
 import { getAdminLinks } from "@/lib/admin-links";

@@ -7,7 +7,7 @@ import {
   voidSourceRatingAction,
 } from "@/app/admin/rating-actions";
 import { ArenaRatingPublishPanel } from "@/components/ArenaRatingWidgets";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 
 export function SourceRatingPublishBox({
   sourceType,

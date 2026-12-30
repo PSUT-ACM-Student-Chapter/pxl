@@ -1,4 +1,4 @@
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 
 // Shown at once while the page renders on the server (it waits on many queries).
 export default function Loading() {

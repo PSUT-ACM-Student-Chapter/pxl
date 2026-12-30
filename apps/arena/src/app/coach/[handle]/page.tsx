@@ -15,7 +15,7 @@ import { type MenuGroup } from "@/components/SideMenu";
 import { TleProgress } from "@/components/TleProgress";
 import { Badge, Button, ButtonLink, FocusModeShell } from "@/components/ui";
 import { UserText } from "@/components/UserText";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";

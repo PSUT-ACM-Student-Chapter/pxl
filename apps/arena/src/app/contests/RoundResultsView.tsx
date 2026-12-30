@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Empty } from "@/components/Empty";
 import { fullDateFmt } from "@/components/format";
 import { RoundStoryChart } from "@/components/RoundStoryChart";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ratedRounds, roundResult } from "@/lib/rated-rounds";
 import { type RankMove, signed } from "@/lib/rating-moves";
 import { rankInk } from "@/lib/scoring";

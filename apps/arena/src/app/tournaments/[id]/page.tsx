@@ -11,7 +11,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { Tabs } from "@/components/Tabs";
 import { Badge } from "@/components/ui";
 import { UndoForm } from "@/components/UndoToast";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { weekdayTimeFmt } from "@/components/format";
 import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
 import { currentUser } from "@/lib/auth";

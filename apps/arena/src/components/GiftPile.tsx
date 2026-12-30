@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Gift } from "@/lib/gifts";
 import { CAT_IDS, CATS, pickRandomOutfit, type CatId, type CatOutfit, type CatPose, type CatToyKind } from "@/lib/cats";
 import { useCatsPreference } from "./CatCompanions";
-import { CatSprite, CatToy } from "./CatSprite";
+import { CatSprite, CatToy } from "@pxl/ui/pets";
 
 // December's gift pile, on its own page (/gifts): every problem the member
 // solves this month is a gift box with its code on it. They sit in a heap at

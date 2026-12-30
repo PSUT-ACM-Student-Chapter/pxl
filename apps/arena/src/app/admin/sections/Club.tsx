@@ -2,7 +2,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { and, asc, count, desc, eq, inArray, like } from "drizzle-orm";
 import Link from "next/link";
 import { clubBadges, dailySolves, db, duels, minidivs, userBadges, users } from "@/db";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { getAnnouncement, getContestFilter, getGlobalHomeLayout, getSetupOrder } from "@/lib/admin";
 import { atcoderUpcoming } from "@/lib/atcoder";
 import { contestHideReason } from "@/lib/contest-filter";

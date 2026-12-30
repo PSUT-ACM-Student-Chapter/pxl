@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ConfirmButton } from "@/components/ConfirmButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { arenaTrashDaysLeft, type ArenaTrashCategory } from "@/lib/arena-trash";
 import { listUserArenaTrash } from "@/lib/arena-trash-server";
 import { currentUser } from "@/lib/auth";

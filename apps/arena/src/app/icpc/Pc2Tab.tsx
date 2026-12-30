@@ -1,4 +1,4 @@
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { resolvePc2Url } from "@/lib/pc2-config";
 import { Pc2ConfigHelper } from "./Pc2ConfigHelper";
 import { Pc2ExportHelper, type Pc2ContestOption } from "./Pc2ExportHelper";

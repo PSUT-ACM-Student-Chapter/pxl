@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { CommentCard } from "@/components/portal/CommentCard";
 import { moderationQueue } from "@/lib/stats";
 

@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Badge, Button, ButtonLink, Inset, resolveSafeHref } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import {
   judgingModeBadge,
   parseVaultOrTournamentProblemLink,

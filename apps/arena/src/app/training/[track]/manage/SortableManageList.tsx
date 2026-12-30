@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState, useTransition } from "react";
 import { Empty } from "@/components/Empty";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { reorderItems } from "../../actions";
 import type { FilterOption, SortKey, SortOption } from "../../SearchSections";
 

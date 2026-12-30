@@ -3,7 +3,7 @@ import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureG
 import { dateTimeFmt } from "@/components/format";
 import { Tabs } from "@/components/Tabs";
 import { Badge, ButtonLink, FilterBar, PageHeader, type BadgeTone } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { remainingCapacityInfo } from "@/lib/form-capacity";

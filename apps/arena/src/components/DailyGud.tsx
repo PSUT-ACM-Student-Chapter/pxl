@@ -7,7 +7,7 @@ import { FocusModeShell } from "@/components/ui";
 import type { DailyView } from "@/lib/daily";
 import { DAILY_TIER_NAMES, rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
-import { Window } from "./Window";
+import { Window } from "@pxl/ui/window";
 import { hms } from "./format";
 import { triggerSolveCelebration } from "./SolveCelebration";
 

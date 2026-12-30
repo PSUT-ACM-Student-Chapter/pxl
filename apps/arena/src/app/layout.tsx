@@ -24,7 +24,7 @@ import { LookFx } from "@/components/LookFx";
 import { IdleScreensaverProvider } from "@/components/screensaver/IdleScreensaverProvider";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 import { SolveCelebrationHost } from "@/components/SolveCelebration";
-import { StaleActionGuard } from "@/components/StaleActionGuard";
+import { StaleActionGuard } from "@pxl/ui/StaleActionGuard";
 import { TestModeBanner } from "@/components/TestModeBanner";
 import { UndoToastHost } from "@/components/UndoToast";
 import { getAnnouncement } from "@/lib/admin";
@@ -33,7 +33,7 @@ import { adminPanelLabel, allowedAdminSections, allowedAdminTabMap, ARENA_FEATUR
 import type { ArenaFeatureKey } from "@/lib/policy-catalog";
 import { serverNow } from "@/lib/clock";
 import { dailyWindow } from "@/lib/scoring";
-import { outfitCss } from "@/lib/look-fx";
+import { outfitCss } from "@pxl/ui/look-fx";
 import { LOOKS } from "@/lib/looks";
 import { currentLook, currentTheme, currentZenPractice } from "@/lib/theme";
 import { PENDING_MINUTES } from "@/lib/duels";

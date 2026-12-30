@@ -1,4 +1,4 @@
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { CollabRoom } from "@/app/CollabRoom";
 
 export default async function RoomPage({ params }: { params: Promise<{ id: string }> }) {

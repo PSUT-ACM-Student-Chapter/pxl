@@ -4,7 +4,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { fullDateFmt } from "@/components/format";
 import { Tabs } from "@/components/Tabs";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { baseUrl } from "@/lib/base-url";
 import { serverNow } from "@/lib/clock";

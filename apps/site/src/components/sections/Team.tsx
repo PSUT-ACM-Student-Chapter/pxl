@@ -1,7 +1,7 @@
 import { PastCommittees } from "@/components/Committees";
 import { type Committee, PlayerCard } from "@/components/PlayerCard";
 import { SectionHead } from "@/components/SectionHead";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import committeesData from "@/data/committees.json";
 
 // committees.json is ordered oldest first: the last entry is this year's committee,

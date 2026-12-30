@@ -4,7 +4,7 @@ import { DailyGud } from "@/components/DailyGud";
 import { FeatureUnavailable } from "@/components/FeatureGate";
 import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { RouteDialog } from "@/components/RouteDialog";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { dailyMonth, dailyView, ensureDaily } from "@/lib/daily";

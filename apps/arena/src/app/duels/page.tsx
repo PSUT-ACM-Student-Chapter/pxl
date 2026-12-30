@@ -7,10 +7,10 @@ import { Empty } from "@/components/Empty";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Flash } from "@/components/Flash";
 import { Handle } from "@/components/Handle";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { Badge, Button, ButtonLink, PageHeader } from "@/components/ui";
 import { ClientTabs } from "@/components/ui/ClientTabs";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import {
   canHostRatedBlindDuel,

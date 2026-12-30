@@ -5,7 +5,7 @@ import { useActionState, useCallback, useEffect, useRef, useState, useTransition
 import { CopyButton } from "@/components/CopyButton";
 import { Flash } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { Badge, Button, ButtonLink, buttonClasses } from "@/components/ui";
 import {
   cancelCheck,

@@ -1,9 +1,10 @@
-import { OUTFITS } from "@/lib/look-fx";
+import type { CSSProperties } from "react";
+import { OUTFITS } from "./look-outfits";
 
 // PXL — the PSUT ACM mascot: a beige retro computer with a green CRT face.
 // Drawn as pixel art on a 16×18 grid merged into per-color SVG paths for minimal DOM size.
 
-type Mood = "idle" | "happy" | "think" | "wow" | "sleep";
+export type PxlMood = "idle" | "happy" | "think" | "wow" | "sleep";
 
 const BODY = [
   "..KKKKKKKKKKKK..",
@@ -34,7 +35,7 @@ const EYES: [number, number][] = [
 const SLEEPY_EYES: [number, number][] = [
   [4, 5], [5, 5], [10, 5], [11, 5],
 ];
-const MOUTHS: Record<Mood, [number, number][]> = {
+const MOUTHS: Record<PxlMood, [number, number][]> = {
   idle: [[7, 7], [8, 7], [7, 8], [8, 8]],
   happy: [[6, 7], [9, 7], [7, 8], [8, 8]],
   think: [[7, 8], [8, 8], [9, 8]],
@@ -42,10 +43,7 @@ const MOUTHS: Record<Mood, [number, number][]> = {
   sleep: [[7, 8], [8, 8]],
 };
 
-// PXL's seasonal and holiday outfits (shared with Reviews and psutacm.com):
-// every outfit is drawn, and CSS shows today's, so PXL dresses up wherever
-// he appears.
-// Fixed colors, so PXL looks the same in light and dark mode.
+// Fixed colors so PXL looks crisp and faithful in both light and dark modes.
 const COLORS: Record<string, string> = {
   K: "#13162b",
   B: "#d9c9a0",
@@ -53,7 +51,8 @@ const COLORS: Record<string, string> = {
   S: "#0f2a1a",
 };
 
-const unitPath = (pts: readonly (readonly [number, number])[]) => pts.map(([x, y]) => `M${x} ${y}h1v1h-1z`).join("");
+const unitPath = (pts: readonly (readonly [number, number])[]) =>
+  pts.map(([x, y]) => `M${x} ${y}h1v1h-1z`).join("");
 
 function groupByFill(pixels: readonly (readonly [number, number, string])[]) {
   const byFill = new Map<string, string[]>();
@@ -72,7 +71,7 @@ const BODY_PATHS = groupByFill(
 );
 const EYES_PATH = unitPath(EYES);
 const SLEEPY_EYES_PATH = unitPath(SLEEPY_EYES);
-const MOUTH_PATHS: Record<Mood, string> = {
+const MOUTH_PATHS: Record<PxlMood, string> = {
   idle: unitPath(MOUTHS.idle),
   happy: unitPath(MOUTHS.happy),
   think: unitPath(MOUTHS.think),
@@ -87,7 +86,7 @@ export function Pxl({
   animate = true,
   className = "",
 }: {
-  mood?: Mood;
+  mood?: PxlMood;
   size?: number;
   animate?: boolean;
   className?: string;
@@ -101,13 +100,17 @@ export function Pxl({
       role="img"
       aria-label="PXL, the PSUT ACM mascot"
       overflow="visible"
-      style={{ "--pxl-size": size } as React.CSSProperties}
+      style={{ "--pxl-size": size } as CSSProperties}
       className={`pxl ${animate ? "pxl-bob" : ""} ${className}`}
     >
       {BODY_PATHS.map((p) => (
         <path key={p.fill} d={p.d} fill={p.fill} />
       ))}
-      <path className={animate && mood !== "sleep" ? "pxl-eyes" : ""} d={mood === "sleep" ? SLEEPY_EYES_PATH : EYES_PATH} fill="#3ddc5f" />
+      <path
+        className={animate && mood !== "sleep" ? "pxl-eyes" : ""}
+        d={mood === "sleep" ? SLEEPY_EYES_PATH : EYES_PATH}
+        fill="#3ddc5f"
+      />
       <path d={MOUTH_PATHS[mood]} fill="#3ddc5f" />
       {OUTFIT_PATHS.map((o) => (
         <g key={o.look} className={`pxl-outfit pxl-outfit-${o.look}`}>

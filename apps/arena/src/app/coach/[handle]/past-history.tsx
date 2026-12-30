@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useState } from "react";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 
 export type PastHistoryItem = {
   id: string;

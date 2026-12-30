@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { syncJudgeCloudflareAction } from "@/app/admin/policy-actions";
 import { dateTimeFmt } from "@/components/format";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { getLastCloudflareSync, isCloudflareAccessConfigured, listAuthorizedJudgeUsers } from "@/lib/judge-access";
 import { resolveArenaUrl, resolveDomjudgeUrl } from "@/lib/judge-auth";

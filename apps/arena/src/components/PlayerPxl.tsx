@@ -1,6 +1,6 @@
 "use client";
 
-import { OUTFITS } from "@/lib/look-fx";
+import { OUTFITS } from "@pxl/ui/look-fx";
 
 // Deterministic, Kahoot-style unique PXL characters for every tournament player:
 // same crisp 16×18 retro-computer mascot as Pxl.tsx, but each player gets their

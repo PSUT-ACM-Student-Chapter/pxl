@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { PandaSprite } from "@/components/PandaSprite";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { PandaSprite } from "@pxl/ui/pets";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 
 export default function NotFound() {
   return (

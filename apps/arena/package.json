@@ -13,7 +13,7 @@
     "db:studio": "drizzle-kit studio",
     "db:local": "pglite-server --db=.pglite --port=5434 --max-connections=10",
     "db:seed": "tsx scripts/seed.ts",
-    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-auth/src/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-ide-protocol/src/*.test.ts ../../packages/pxl-rating/src/*.test.ts ../../packages/pxl-experiments/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs",
+    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-ui/src/*.test.ts ../../packages/pxl-ui/src/pets/*.test.ts ../../packages/pxl-auth/src/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-ide-protocol/src/*.test.ts ../../packages/pxl-rating/src/*.test.ts ../../packages/pxl-experiments/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs",
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {

@@ -3,7 +3,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { PaginationLinks } from "@/components/PaginationLinks";
 import { UndoForm } from "@/components/UndoToast";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { allowlistEntries, memberKindsWithUsage } from "@/lib/admin";
 import { baseUrl } from "@/lib/base-url";
 import { listInvitesWithStats } from "@/lib/invites";

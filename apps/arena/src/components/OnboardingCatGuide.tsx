@@ -1,6 +1,6 @@
 import { CATS, type CatId, type CatOutfit, type CatPose } from "@/lib/cats";
-import { CatSprite } from "./CatSprite";
-import { Pxl } from "./Pxl";
+import { CatSprite } from "@pxl/ui/pets";
+import { Pxl } from "@pxl/ui/pxl";
 
 /**
  * Paired PXL + existing Arena cat sprite (Luna, Whiskers, or Socks) with a

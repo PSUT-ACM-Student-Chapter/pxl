@@ -16,7 +16,7 @@ import {
   type TourContext,
 } from "@/lib/tours";
 import { logDiscordNudgeClick } from "@/app/notifications/actions";
-import { Pxl } from "./Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 
 // PXL's modular product tours & contextual nudges.
 // - Each tour walks through real pages, scrolling to and spotlighting `data-tour="…"` elements.

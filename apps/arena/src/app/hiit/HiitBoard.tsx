@@ -5,7 +5,7 @@ import Link from "next/link";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { FocusModeShell } from "@/components/ui";
 import type { HiitDayView } from "@/lib/hiit";
 import { syncHiitSolves, toggleHiitCheck, type HiitState } from "./actions";

@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import Link from "next/link";
 import { CopyButton } from "@/components/CopyButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { ReviewSummary } from "@/db";
 import type { AudienceReach } from "@/lib/notify-rules";
 import type { SavedTemplate, TrackItem, TrackProblem } from "@/lib/tracks";

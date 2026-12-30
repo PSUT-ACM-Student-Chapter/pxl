@@ -1,6 +1,6 @@
 import { ButtonLink } from "@pxl/ui";
 import { SectionHead } from "@/components/SectionHead";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ARENA_URL, FAQ, SOCIAL } from "@/data/site";
 
 const JOIN_STEPS = [

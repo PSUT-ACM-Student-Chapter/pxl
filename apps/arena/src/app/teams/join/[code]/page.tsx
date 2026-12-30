@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { checkFeature } from "@/lib/policy";
 import { getTeamByJoinCode } from "@/lib/teams";

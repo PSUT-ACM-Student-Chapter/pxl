@@ -2,7 +2,7 @@
 
 import { useKeptForm } from "@/lib/use-kept-form";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { createInvite, revokeAccess } from "../../../actions";
 
 export function AccessPanel({

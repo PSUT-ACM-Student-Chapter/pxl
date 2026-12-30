@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { AnnouncementForm } from "@/app/admin/forms";
 import { getAnnouncement } from "@/lib/admin";
 import { requireUser } from "@/lib/auth";

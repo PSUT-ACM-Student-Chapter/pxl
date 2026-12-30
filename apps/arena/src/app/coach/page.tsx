@@ -4,12 +4,12 @@ import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureG
 import { dateTimeFmt, dayMonthFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
 import { Meter } from "@/components/Meter";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { COACHING_TABS } from "@/components/sections";
 import { Tabs, type TabLink } from "@/components/Tabs";
 import { Badge, Button, ButtonLink, Card, Inset, PageHeader } from "@/components/ui";
 import { UserText } from "@/components/UserText";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireMember } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { type TraineePulse, traineePulses } from "@/lib/coach-pulse";

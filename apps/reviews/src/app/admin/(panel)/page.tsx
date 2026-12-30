@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Meter } from "@/components/Meter";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { Sparkline } from "@/components/portal/Sparkline";
 import { SemesterAttendance, WeeklyAttendance } from "@/components/AttendanceChart";
 import { SemesterNav } from "@/components/SemesterNav";

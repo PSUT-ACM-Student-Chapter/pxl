@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Pxl } from "./Pxl";
-import { Window } from "./Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 
 export function AlreadyReviewedMessage() {
   return (

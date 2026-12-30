@@ -13,8 +13,8 @@ import {
   type RunReactionSpot,
 } from "@/lib/rubber-duck";
 import { BO_DUCK_PROFILE, matchesBoSecretQuery, replyAsBo } from "@/lib/panda";
-import { CatFace, CatSprite, RubberDuckSprite } from "./CatSprite";
-import { PandaFace, PandaSprite } from "./PandaSprite";
+import { CatFace, CatSprite, RubberDuckSprite } from "@pxl/ui/pets";
+import { PandaFace, PandaSprite } from "@pxl/ui/pets";
 import { captureIdeEvent } from "./PostHogAnalytics";
 
 type ActiveDuckBuddyId = RunReactionBuddyId;
