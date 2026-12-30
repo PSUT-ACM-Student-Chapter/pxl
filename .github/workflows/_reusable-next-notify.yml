@@ -1,0 +1,78 @@
+# Reusable read-only Discord deploy/CI notification workflow for PSUT ACM PXL Next.js apps.
+#
+# Callers gate this job so no runner starts on PRs, cancellations, or unconfigured Coolify deploys.
+name: reusable-next-notify
+
+on:
+  workflow_call:
+    inputs:
+      notify_label:
+        description: Human-readable app name for Discord notifications (e.g. Analytics)
+        required: true
+        type: string
+      app_host:
+        description: Display hostname for Discord notification embeds and links (e.g. analytics.psutacm.com)
+        required: true
+        type: string
+      check_result:
+        description: Result of the caller's check job (needs.check.result)
+        required: true
+        type: string
+      deploy_result:
+        description: Result of the caller's deploy job (needs.deploy.result)
+        required: true
+        type: string
+      deployed:
+        description: Set to 'true' when the deploy job triggered a Coolify rollout
+        required: false
+        default: ""
+        type: string
+    secrets:
+      DISCORD_ALERTS_WEBHOOK:
+        description: Discord webhook URL for CI/deploy failure alerts
+        required: false
+      DISCORD_DEPLOYS_WEBHOOK:
+        description: Discord webhook URL for deploy notifications (falls back to DISCORD_ALERTS_WEBHOOK)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    name: Discord notification
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/actions
+      - name: Notify CI failure on main
+        if: inputs.check_result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 ${{ inputs.notify_label }} CI failed on main"
+          description: "Checks failed on `main` — deploy to `${{ inputs.app_host }}` was blocked."
+          app_url: https://${{ inputs.app_host }}
+      - name: Notify deploy failure
+        if: inputs.deploy_result == 'failure'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
+          status: failure
+          title: "🚨 ${{ inputs.notify_label }} deploy failed"
+          description: "Image build, GHCR push, or Coolify deploy trigger failed for `${{ inputs.app_host }}`."
+          app_url: https://${{ inputs.app_host }}
+      - name: Notify deploy triggered
+        if: inputs.deploy_result == 'success' && inputs.deployed == 'true'
+        uses: ./.github/actions/discord-notify
+        with:
+          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
+          status: success
+          title: "🚀 ${{ inputs.notify_label }} deploy triggered"
+          description: "Checks passed and Coolify rollout was triggered for `${{ inputs.app_host }}`."
+          app_url: https://${{ inputs.app_host }}

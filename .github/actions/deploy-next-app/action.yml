@@ -1,0 +1,76 @@
+name: Deploy Next.js App via GHCR & Coolify
+description: Builds and pushes a Next.js app Docker image to GHCR and triggers its Coolify deploy webhook (skipping cleanly when Coolify secrets are unset).
+
+inputs:
+  dockerfile:
+    description: Explicit path to the app's Dockerfile (e.g. apps/analytics/Dockerfile)
+    required: true
+  image_name:
+    description: GHCR package name under ghcr.io/<owner>/ (e.g. pxl-analytics)
+    required: true
+  cache_scope:
+    description: Docker Buildx GHA cache scope (e.g. analytics)
+    required: true
+  build_args:
+    description: Optional newline-separated KEY=VALUE Docker build arguments
+    required: false
+    default: ""
+  notify_label:
+    description: Human-readable app name for notice messages (e.g. Analytics)
+    required: true
+  coolify_token:
+    description: Coolify API bearer token (skips deploy when empty)
+    required: false
+    default: ""
+  coolify_webhook:
+    description: App-specific Coolify deploy webhook URL (skips deploy when empty)
+    required: false
+    default: ""
+
+outputs:
+  deployed:
+    description: "Set to 'true' when the image was pushed and the Coolify deploy webhook succeeded"
+    value: ${{ steps.trigger.outputs.deployed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check Coolify deploy configuration
+      id: config
+      shell: bash
+      env:
+        APP_LABEL: ${{ inputs.notify_label }}
+        COOLIFY_TOKEN: ${{ inputs.coolify_token }}
+        COOLIFY_WEBHOOK: ${{ inputs.coolify_webhook }}
+      run: |
+        set -euo pipefail
+        if [ -z "$COOLIFY_TOKEN" ] || [ -z "$COOLIFY_WEBHOOK" ]; then
+          echo "::notice::COOLIFY_TOKEN / Coolify deploy webhook for ${APP_LABEL} aren't set, so this push wasn't deployed."
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build and push image
+      if: steps.config.outputs.configured == 'true'
+      uses: ./.github/actions/build-and-push
+      with:
+        context: .
+        file: ${{ inputs.dockerfile }}
+        image: ${{ inputs.image_name }}
+        tag: latest
+        sha: ${{ github.sha }}
+        cache_scope: ${{ inputs.cache_scope }}
+        build_args: ${{ inputs.build_args }}
+
+    - name: Trigger Coolify deploy
+      id: trigger
+      if: steps.config.outputs.configured == 'true'
+      shell: bash
+      env:
+        COOLIFY_TOKEN: ${{ inputs.coolify_token }}
+        COOLIFY_WEBHOOK: ${{ inputs.coolify_webhook }}
+      run: |
+        set -euo pipefail
+        curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
+        echo "deployed=true" >> "$GITHUB_OUTPUT"
