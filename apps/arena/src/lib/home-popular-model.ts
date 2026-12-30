@@ -254,6 +254,7 @@ export function buildQuickAccessPages({
   isFeatureVisible,
   can,
   hasAdminAccess,
+  canManageHiitFlag,
   wrappedYear = null,
   tracks = [],
 }: {
@@ -262,6 +263,7 @@ export function buildQuickAccessPages({
   isFeatureVisible: (key: ArenaFeatureKey) => boolean;
   can: (cap: string) => boolean;
   hasAdminAccess: boolean;
+  canManageHiitFlag?: boolean;
   wrappedYear?: number | null;
   tracks?: ReadonlyArray<{ slug: string; name: string }>;
 }): QuickAccessPageOption[] {
@@ -294,7 +296,7 @@ export function buildQuickAccessPages({
 
   // Staff ops shortcuts (strictly feature- and capability-gated)
   add("/admin", "Admin", "Committee dashboard", hasAdminAccess);
-  add("/hiit/manage", "HIIT Ops", "Manage HIIT editions", isFeatureVisible("hiit") && can("hiit.manage"));
+  add("/hiit/manage", "HIIT Ops", "Manage HIIT editions", isFeatureVisible("hiit") && (canManageHiitFlag ?? can("hiit.manage")));
   add("/coach/manage", "Coach Ops", "Manage coaching pairs", isFeatureVisible("coaching") && can("coaching.manage"));
   add("/teams/manage", "Teams Ops", "Manage teams", isFeatureVisible("teams") && can("teams.manage"));
   add("/forms/new", "New Form", "Create event form", isFeatureVisible("forms") && can("forms.manage"));

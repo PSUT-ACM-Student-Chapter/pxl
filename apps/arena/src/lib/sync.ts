@@ -68,6 +68,10 @@ export function memberAuth(member: { cfApiKeyEnc: string | null }): cf.ApiKey | 
  * `viaKey`: these came from a signed request, so gym/group problems among them
  * may be private (their names are never shown publicly).
  */
+export async function recordSolvesForMember(member: Member, subs: cf.CfSubmission[], viaKey = false) {
+  return recordSolves(member, subs, viaKey);
+}
+
 async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = false) {
   await recordTries(member.id, subs);
   const [coached] = await db.select({ id: coachings.id }).from(coachings).where(and(eq(coachings.traineeId, member.id), isNull(coachings.endedAt)));

@@ -1874,6 +1874,7 @@ export const tournamentMatches = pgTable(
 // ---------------------------------------------------------------------------
 
 export type HiitEditionStatus = "draft" | "active" | "finished";
+export type HiitEditionRole = "co_lead" | "author";
 
 export const hiitEditions = pgTable(
   "hiit_editions",
@@ -1886,6 +1887,9 @@ export const hiitEditions = pgTable(
     // Amman dates ("YYYY-MM-DD"), inclusive.
     startsOn: text("starts_on").notNull(),
     endsOn: text("ends_on").notNull(),
+    // Amman wall-clock unlock time ("HH:MM"), default midnight.
+    unlockTime: text("unlock_time").notNull().default("00:00"),
+    dailyRecapEnabled: boolean("daily_recap_enabled").notNull().default(false),
     status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
     discordChannelId: text("discord_channel_id"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
@@ -1906,7 +1910,7 @@ export const hiitDays = pgTable(
       .notNull()
       .references(() => hiitEditions.id, { onDelete: "cascade" }),
     dayNumber: integer("day_number").notNull(),
-    // Amman release date ("YYYY-MM-DD"): unlocks at 00:00 Amman.
+    // Amman release date ("YYYY-MM-DD"): unlocks at `edition.unlockTime` (or `unlockAtOverride`).
     day: text("day").notNull(),
     title: text("title").notNull(),
     topic: text("topic"),
@@ -1918,6 +1922,9 @@ export const hiitDays = pgTable(
     note: text("note"),
     hints: jsonb("hints").$type<string[]>().notNull().default([]),
     editorial: text("editorial"),
+    authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
+    unlockAtOverride: timestamp("unlock_at_override", { withTimezone: true }),
+    allowManualCheck: boolean("allow_manual_check").notNull().default(false),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1931,7 +1938,7 @@ export const hiitDays = pgTable(
   ],
 );
 
-/** Manual solved checkmarks for external or unsynced private-group HIIT problems. */
+/** Manual solved checkmarks for external, private-group, or manually-enabled HIIT problems. */
 export const hiitChecks = pgTable(
   "hiit_checks",
   {
@@ -1944,6 +1951,98 @@ export const hiitChecks = pgTable(
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.hiitDayId] })],
+);
+
+/** Per-edition HIIT Co-Leads and Question Authors (delegated right from /hiit/manage). */
+export const hiitEditionMembers = pgTable(
+  "hiit_edition_members",
+  {
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role").$type<HiitEditionRole>().notNull().default("author"),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.editionId, t.userId] }),
+    index("hiit_edition_members_user_idx").on(t.userId),
+  ],
+);
+
+/** Revocable shareable invite links granting Author or Co-Lead access to one HIIT edition. */
+export const hiitEditorInvites = pgTable(
+  "hiit_editor_invites",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    code: text("code").notNull().unique(),
+    role: text("role").$type<HiitEditionRole>().notNull().default("author"),
+    label: text("label").notNull(),
+    maxUses: integer("max_uses"),
+    usesCount: integer("uses_count").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("hiit_editor_invites_edition_idx").on(t.editionId)],
+);
+
+/** Per-user redemption log preventing double-counting of HIIT editor invite seats. */
+export const hiitEditorInviteRedemptions = pgTable(
+  "hiit_editor_invite_redemptions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    inviteId: uuid("invite_id")
+      .notNull()
+      .references(() => hiitEditorInvites.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    redeemedAt: timestamp("redeemed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("hiit_editor_invite_redemptions_unique").on(t.inviteId, t.userId)],
+);
+
+/** Claimed empty calendar slots so collaborating authors don't duplicate work on the same day. */
+export const hiitSlotClaims = pgTable(
+  "hiit_slot_claims",
+  {
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    dayNumber: integer("day_number").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.editionId, t.dayNumber] })],
+);
+
+/** Explicit student enrollment in a HIIT edition (used for reminder targeting and friend-invite attribution). */
+export const hiitParticipants = pgTable(
+  "hiit_participants",
+  {
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    invitedByUserId: uuid("invited_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.editionId, t.userId] }),
+    index("hiit_participants_user_idx").on(t.userId),
+  ],
 );
 
 // ---------------------------------------------------------------------------

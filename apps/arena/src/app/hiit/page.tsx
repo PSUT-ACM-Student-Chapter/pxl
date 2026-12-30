@@ -1,13 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { after } from "next/server";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Pxl } from "@pxl/ui/pxl";
 import { Window } from "@pxl/ui/window";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
-import { allHiitEditions, canManageHiit, hiitEditionView } from "@/lib/hiit";
+import { serverNow } from "@/lib/clock";
+import { canManageHiit, hiitEditionView, visibleHiitEditionsForUser } from "@/lib/hiit";
 import { checkFeature } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
+import { refreshMember } from "@/lib/sync";
 import { currentZenPractice } from "@/lib/theme";
 import { HiitBoard } from "./HiitBoard";
 
@@ -23,9 +26,26 @@ export const metadata: Metadata = {
 export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
   const gate = await checkFeature("hiit");
   if (!gate.visible) return <FeatureUnavailable title="HIIT" decision={gate} />;
-  const [sp, user, zenPractice] = await Promise.all([searchParams, currentUser(), currentZenPractice()]);
-  const manager = await canManageHiit(user);
-  const editions = await allHiitEditions(manager);
+  const [sp, user, zenPractice, nowMs] = await Promise.all([searchParams, currentUser(), currentZenPractice(), serverNow()]);
+  const [manager, editions] = await Promise.all([canManageHiit(user), visibleHiitEditionsForUser(user)]);
+
+  // Silent background user.status sync on /hiit visit when stale (>2 min).
+  // Gym/Group contest.status fallback stays strictly on the explicit "CHECK SOLVES ON CF" button
+  // so daily-drop read traffic never floods Arena's shared 2.1s CF API queue.
+  if (user?.cfHandle && !user.testExpiresAt) {
+    const staleMs = 2 * 60_000;
+    const isStale = !user.cfSyncedAt || nowMs - user.cfSyncedAt.getTime() > staleMs;
+    if (isStale) {
+      const uid = user.id;
+      after(async () => {
+        try {
+          await refreshMember(uid, staleMs);
+        } catch {
+          // Best-effort background sync; never block or fail page render.
+        }
+      });
+    }
+  }
 
   const requested = typeof sp.edition === "string" ? editions.find((e) => e.slug === sp.edition) : null;
   const edition = requested ?? editions.find((e) => e.status === "active") ?? editions[0] ?? null;
@@ -121,6 +141,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
           </div>
 
           <HiitBoard
+            editionId={edition.id}
             editionName={edition.name}
             windowTitle={`${edition.name} · ${edition.startsOn} → ${edition.endsOn}`}
             days={view.days}
