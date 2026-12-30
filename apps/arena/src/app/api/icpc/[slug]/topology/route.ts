@@ -1,6 +1,8 @@
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasAnyIcpcPermission, hasIcpcPermission } from "@/lib/icpc";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
+import { jsonWithEtag } from "@/lib/icpc-etag";
+import { buildTopologyEtagHashPayload } from "@/lib/icpc-smart-poll";
 import { collectContestTopologySnapshot } from "@/lib/icpc-topology";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +14,7 @@ export const dynamic = "force-dynamic";
  * never hammer Postgres and zero background work occurs when the canvas is closed.
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ slug: string }> },
 ) {
   const { slug } = await context.params;
@@ -54,9 +56,13 @@ export async function GET(
       includeGlobalPeers: canGlobalManage,
     });
 
-    return Response.json(
+    return jsonWithEtag(
+      request,
       { ok: true, snapshot },
-      { headers: { "Cache-Control": "no-store" } },
+      {
+        hashPayload: { ok: true, snapshot: buildTopologyEtagHashPayload(snapshot) },
+        serverNowMs: Date.now(),
+      },
     );
   } catch (err) {
     console.error("[topology] snapshot failed:", err instanceof Error ? err.message : String(err));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
@@ -11,6 +11,8 @@ import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/
 import type { IcpcHealthReport } from "@/lib/icpc-health";
 import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
+import { resolveAdminLivePollIntervalMs } from "@/lib/icpc-smart-poll";
+import { useSmartPoll, type SmartPollStore } from "./_hooks/useSmartPoll";
 
 export type AdminLiveTelemetry = {
   contest: { status: string; isFrozen: boolean; freezeStartsAtIso?: string | null };
@@ -18,12 +20,15 @@ export type AdminLiveTelemetry = {
   unclaimedClars: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   teamsOnlineCount: number;
+  signedInCount?: number;
+  totalTeams?: number;
   pendingPrintJobs: number;
   lockoutAttemptsRecent: number;
-  seenTeamIds: string[];
+  seenTeamIds?: string[];
   pendingJudgeRequests: JudgeRequestItem[];
   domjudge: {
     ok: boolean;
+    skipped?: boolean;
     activeJudgehosts: number;
     totalJudgehosts: number;
     pendingSubmissions: number;
@@ -81,6 +86,7 @@ export function AdminLiveBar({
   onToolsOpenChange,
   onOpenSafeguards,
   onTelemetry,
+  onPollStoreChange,
   onJudgeRequestDecided,
 }: {
   slug: string;
@@ -105,6 +111,7 @@ export function AdminLiveBar({
   onToolsOpenChange?: (open: boolean) => void;
   onOpenSafeguards?: () => void;
   onTelemetry?: (next: AdminLiveTelemetry) => void;
+  onPollStoreChange?: (store: SmartPollStore) => void;
   onJudgeRequestDecided?: (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => void;
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
@@ -222,10 +229,159 @@ export function AdminLiveBar({
     }
   }
 
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const pollContestStatus = live?.contest.status ?? contestStatus;
+  const pollHasActiveAlerts =
+    judgeBackend !== "native" && (live?.domjudge.alerts?.length ?? 0) > 0;
+  const pollIntervalMs = resolveAdminLivePollIntervalMs(pollContestStatus, {
+    hasActiveAlerts: pollHasActiveAlerts,
+  });
+
+  const handleLivePoll = useCallback(
+    async ({ signal, etag }: { signal: AbortSignal; etag: string | null }) => {
+      const headers: Record<string, string> = {};
+      if (etag) headers["If-None-Match"] = etag;
+      const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/admin/live`, {
+        cache: "no-store",
+        headers,
+        signal,
+      });
+      if (signal.aborted) return { ok: true, unchanged: true };
+      const nextEtag = res.headers.get("etag") ?? etag;
+      if (res.status === 304) {
+        try {
+          channelRef.current?.postMessage({ type: "heartbeat", etag: nextEtag });
+        } catch {
+          // ignore channel errors
+        }
+        return { ok: true, unchanged: true, etag: nextEtag };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, stop: true, etag: nextEtag };
+      }
+      if (!res.ok) return { ok: false, etag: nextEtag };
+
+      const d = (await res.json()) as {
+        ok?: boolean;
+        clarsOk?: boolean;
+        domjudge?: AdminLiveTelemetry["domjudge"] & { hostsOk?: boolean };
+      } & Partial<Omit<AdminLiveTelemetry, "domjudge">>;
+
+      if (signal.aborted || !d?.ok || !d.contest || !d.balloonSummary || !d.domjudge) {
+        return { ok: false, etag: nextEtag };
+      }
+
+      const dj = d.domjudge;
+      const contestState = d.contest;
+      const balloons = d.balloonSummary;
+      const nextAlerts = Array.isArray(dj.alerts) ? dj.alerts : [];
+      const criticalAlerts = nextAlerts.filter((a) => a.severity === "critical");
+      const newlyCritical = initializedRef.current
+        ? criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code))
+        : [];
+      initializedRef.current = true;
+      seenCriticalRef.current = new Set(criticalAlerts.map((a) => a.code));
+
+      if (judgeBackendRef.current !== "native" && newlyCritical.length > 0) {
+        flashCleanupRef.current?.();
+        flashCleanupRef.current = triggerHubVisualFlash("wrong");
+        playHubChime("wrong");
+        sendStaffOsNotification(
+          `🚨 DOMjudge Alert — ${newlyCritical[0].title}`,
+          newlyCritical[0].detail,
+          `icpc-dj-alert-${slug}`,
+        );
+      }
+
+      const nextPendingJudgeReqs = Array.isArray(d.pendingJudgeRequests) ? d.pendingJudgeRequests : [];
+      const newJudgeReqs = nextPendingJudgeReqs.filter((r) => !seenJudgeReqIdsRef.current.has(r.id));
+      if (newJudgeReqs.length > 0) {
+        for (const r of newJudgeReqs) seenJudgeReqIdsRef.current.add(r.id);
+        setShowJudgeRequests(true);
+        playHubChime("clar");
+        sendStaffOsNotification(
+          `⚖️ Judge Request: ${newJudgeReqs[0].displayName}`,
+          `Code ${newJudgeReqs[0].pairingCode} — approve in Admin Studio.`,
+          `icpc-judge-req-${slug}`,
+        );
+      }
+
+      const prev = liveRef.current;
+      const nextTelemetry: AdminLiveTelemetry = {
+        contest: contestState,
+        unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
+        unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
+        balloonSummary: balloons,
+        teamsOnlineCount: d.teamsOnlineCount ?? prev?.teamsOnlineCount ?? 0,
+        signedInCount:
+          typeof d.signedInCount === "number" ? d.signedInCount : prev?.signedInCount,
+        totalTeams: typeof d.totalTeams === "number" ? d.totalTeams : prev?.totalTeams,
+        pendingPrintJobs:
+          typeof d.pendingPrintJobs === "number" ? d.pendingPrintJobs : (prev?.pendingPrintJobs ?? 0),
+        lockoutAttemptsRecent:
+          typeof d.lockoutAttemptsRecent === "number"
+            ? d.lockoutAttemptsRecent
+            : (prev?.lockoutAttemptsRecent ?? 0),
+        seenTeamIds: Array.isArray(d.seenTeamIds) ? d.seenTeamIds : prev?.seenTeamIds,
+        pendingJudgeRequests: nextPendingJudgeReqs,
+        domjudge: {
+          ok: dj.ok,
+          skipped: dj.skipped,
+          activeJudgehosts: dj.hostsOk
+            ? dj.activeJudgehosts
+            : (prev?.domjudge.activeJudgehosts ?? initialDjRef.current.activeJudgehosts),
+          totalJudgehosts: dj.hostsOk
+            ? dj.totalJudgehosts
+            : (prev?.domjudge.totalJudgehosts ?? initialDjRef.current.totalJudgehosts),
+          pendingSubmissions: dj.ok
+            ? dj.pendingSubmissions
+            : (prev?.domjudge.pendingSubmissions ?? initialDjRef.current.pendingSubmissions),
+          oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
+          pressure: dj.pressure ?? "ok",
+          alerts: nextAlerts,
+        },
+        runtime: d.runtime ?? prev?.runtime,
+      };
+
+      liveRef.current = nextTelemetry;
+      setLive(nextTelemetry);
+      try {
+        channelRef.current?.postMessage({ type: "telemetry", payload: nextTelemetry, etag: nextEtag });
+      } catch {
+        // ignore channel serialization/closed errors
+      }
+      return { ok: true, etag: nextEtag };
+    },
+    [slug],
+  );
+
+  const livePoll = useSmartPoll({
+    resetKey: slug,
+    enabled: true,
+    intervalMs: pollIntervalMs,
+    initialDelayMs: 500,
+    onPoll: handleLivePoll,
+  });
+
+  const onPollStoreChangeRef = useRef(onPollStoreChange);
   useEffect(() => {
-    let cancelled = false;
-    let loopGen = 0;
-    let timerId: ReturnType<typeof setTimeout> | undefined;
+    onPollStoreChangeRef.current = onPollStoreChange;
+  }, [onPollStoreChange]);
+
+  useEffect(() => {
+    onPollStoreChangeRef.current?.(livePoll.store);
+  }, [livePoll.store]);
+
+  const pausedRef = useRef(livePoll.paused);
+  const pollIntervalMsRef = useRef(pollIntervalMs);
+  useEffect(() => {
+    pausedRef.current = livePoll.paused;
+    pollIntervalMsRef.current = pollIntervalMs;
+  }, [livePoll.paused, pollIntervalMs]);
+
+  const { reschedule, markUpdatedNow, syncEtag } = livePoll;
+
+  useEffect(() => {
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       try {
@@ -234,108 +390,31 @@ export function AdminLiveBar({
         channel = null;
       }
     }
-
-    const schedule = (delayMs: number, gen: number) => {
-      if (cancelled || gen !== loopGen) return;
-      if (timerId !== undefined) clearTimeout(timerId);
-      timerId = setTimeout(async () => {
-        if (!document.hidden) await load();
-        if (cancelled || gen !== loopGen) return;
-        schedule(8_000, gen);
-      }, delayMs);
-    };
-
-    const load = async () => {
-      try {
-        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/admin/live`, {
-          cache: "no-store",
-        });
-        if (cancelled || !res.ok) return;
-        const d = (await res.json()) as {
-          ok?: boolean;
-          clarsOk?: boolean;
-          domjudge?: AdminLiveTelemetry["domjudge"] & { hostsOk?: boolean };
-        } & Partial<Omit<AdminLiveTelemetry, "domjudge">>;
-        if (!cancelled && d?.ok && d.contest && d.balloonSummary && d.domjudge) {
-          const dj = d.domjudge;
-          const contestState = d.contest;
-          const balloons = d.balloonSummary;
-          const nextAlerts = Array.isArray(dj.alerts) ? dj.alerts : [];
-          const criticalAlerts = nextAlerts.filter((a) => a.severity === "critical");
-          const newlyCritical = initializedRef.current
-            ? criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code))
-            : [];
-          initializedRef.current = true;
-          seenCriticalRef.current = new Set(criticalAlerts.map((a) => a.code));
-
-          if (judgeBackendRef.current !== "native" && newlyCritical.length > 0) {
-            flashCleanupRef.current?.();
-            flashCleanupRef.current = triggerHubVisualFlash("wrong");
-            playHubChime("wrong");
-            sendStaffOsNotification(
-              `🚨 DOMjudge Alert — ${newlyCritical[0].title}`,
-              newlyCritical[0].detail,
-              `icpc-dj-alert-${slug}`,
-            );
-          }
-
-          const nextPendingJudgeReqs = Array.isArray(d.pendingJudgeRequests) ? d.pendingJudgeRequests : [];
-          const newJudgeReqs = nextPendingJudgeReqs.filter((r) => !seenJudgeReqIdsRef.current.has(r.id));
-          if (newJudgeReqs.length > 0) {
-            for (const r of newJudgeReqs) seenJudgeReqIdsRef.current.add(r.id);
-            setShowJudgeRequests(true);
-            playHubChime("clar");
-            sendStaffOsNotification(
-              `⚖️ Judge Request: ${newJudgeReqs[0].displayName}`,
-              `Code ${newJudgeReqs[0].pairingCode} — approve in Admin Studio.`,
-              `icpc-judge-req-${slug}`,
-            );
-          }
-
-          const prev = liveRef.current;
-          const nextTelemetry: AdminLiveTelemetry = {
-            contest: contestState,
-            unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
-            unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
-            balloonSummary: balloons,
-            teamsOnlineCount: d.teamsOnlineCount ?? prev?.teamsOnlineCount ?? 0,
-            pendingPrintJobs: typeof d.pendingPrintJobs === "number" ? d.pendingPrintJobs : (prev?.pendingPrintJobs ?? 0),
-            lockoutAttemptsRecent:
-              typeof d.lockoutAttemptsRecent === "number"
-                ? d.lockoutAttemptsRecent
-                : (prev?.lockoutAttemptsRecent ?? 0),
-            seenTeamIds: Array.isArray(d.seenTeamIds) ? d.seenTeamIds : (prev?.seenTeamIds ?? []),
-            pendingJudgeRequests: nextPendingJudgeReqs,
-            domjudge: {
-              ok: dj.ok,
-              activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialDjRef.current.activeJudgehosts),
-              totalJudgehosts: dj.hostsOk ? dj.totalJudgehosts : (prev?.domjudge.totalJudgehosts ?? initialDjRef.current.totalJudgehosts),
-              pendingSubmissions: dj.ok ? dj.pendingSubmissions : (prev?.domjudge.pendingSubmissions ?? initialDjRef.current.pendingSubmissions),
-              oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
-              pressure: dj.pressure ?? "ok",
-              alerts: nextAlerts,
-            },
-          };
-
-          liveRef.current = nextTelemetry;
-          setLive(nextTelemetry);
-          try {
-            channel?.postMessage({ type: "telemetry", payload: nextTelemetry });
-          } catch {
-            // ignore channel serialization/closed errors
-          }
-        }
-      } catch {
-        // ignore transient errors
-      }
-    };
+    channelRef.current = channel;
 
     if (channel) {
       channel.onmessage = (event: MessageEvent) => {
-        if (cancelled) return;
-        const msg = event.data as { type?: string; payload?: AdminLiveTelemetry } | null;
+        if (pausedRef.current) return;
+        const msg = event.data as {
+          type?: string;
+          payload?: AdminLiveTelemetry;
+          etag?: string | null;
+        } | null;
+        if (!msg) return;
+
+        if (msg.type === "heartbeat") {
+          if (msg.etag !== undefined) {
+            syncEtag(msg.etag);
+          }
+          markUpdatedNow();
+          const baseInterval = pollIntervalMsRef.current;
+          if (baseInterval !== null) {
+            reschedule(baseInterval + Math.floor(Math.random() * 1_500));
+          }
+          return;
+        }
+
         if (
-          !msg ||
           msg.type !== "telemetry" ||
           !msg.payload?.contest ||
           !msg.payload.balloonSummary ||
@@ -357,32 +436,27 @@ export function AdminLiveBar({
         }
         liveRef.current = shared;
         setLive(shared);
-        // Reset next poll timer with small jitter so sibling tabs don't hit /admin/live redundantly
-        schedule(8_000 + Math.floor(Math.random() * 1_500), ++loopGen);
+        if (msg.etag !== undefined) {
+          syncEtag(msg.etag);
+        }
+        markUpdatedNow();
+        const baseInterval = pollIntervalMsRef.current;
+        if (baseInterval !== null) {
+          reschedule(baseInterval + Math.floor(Math.random() * 1_500));
+        }
       };
     }
 
-    const onVisChange = () => {
-      if (!document.hidden && !cancelled) {
-        schedule(0, ++loopGen);
-      }
-    };
-
-    schedule(500, ++loopGen);
-    document.addEventListener("visibilitychange", onVisChange);
     return () => {
-      cancelled = true;
-      loopGen++;
-      if (timerId !== undefined) clearTimeout(timerId);
       flashCleanupRef.current?.();
       flashCleanupRef.current = null;
-      document.removeEventListener("visibilitychange", onVisChange);
+      channelRef.current = null;
       if (channel) {
         channel.onmessage = null;
         channel.close();
       }
     };
-  }, [slug]);
+  }, [slug, reschedule, markUpdatedNow, syncEtag]);
 
   const encodedSlug = encodeURIComponent(slug);
   const unclaimedClars = live?.unclaimedClars ?? 0;

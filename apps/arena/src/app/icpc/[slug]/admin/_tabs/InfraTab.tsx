@@ -303,6 +303,7 @@ export function InfraTab({
             <TopologyCanvasPanel
               slug={contest.slug}
               origin={baseUrl}
+              contestStatus={contest.status}
               canManageGlobal={canGlobalManage}
               defaultExpanded={false}
               onNotify={onNotify}
