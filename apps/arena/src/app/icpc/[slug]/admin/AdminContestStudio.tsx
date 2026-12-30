@@ -9,6 +9,7 @@ import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
 import { Badge, Button, ButtonLink, Card } from "@/components/ui";
+import { CollapsibleCard } from "@/components/ui/CollapsibleCard";
 import { SubTabs } from "@/components/ui/SubTabs";
 import { Switch } from "@/components/ui/Switch";
 import {
@@ -44,11 +45,13 @@ import {
   linkIcpcRegistrationFormAction,
   pinIcpcAnnouncementAction,
   previewTimeLimitImpactAction,
+  prewarmContestAllAction,
   registerSingleTeamAction,
   removeIcpcAnnouncementAction,
   resyncAllUnsyncedProblemsAction,
   resyncIcpcProblemAction,
   runAllModelSolutionsAction,
+  runBatchAutoPrepAction,
   runModelSolutionsAction,
   saveModelSolutionAction,
   setAllIcpcProblemsJudgingModeAction,
@@ -104,6 +107,11 @@ import {
   DEFAULT_CONTEST_DAY_MODE,
   type ContestDayModeConfig,
 } from "@/lib/contest-day-mode-core";
+import {
+  DEFAULT_CONTEST_DAY_MODE_SCHEDULE,
+  type ContestDayModeSchedule,
+} from "@/lib/icpc-day-mode-schedule";
+import { suggestNextOpenSeat, type SeatBlueprintSummary } from "@/lib/icpc-seat-suggest";
 import { DEFAULT_BALLOON_PALETTE, isLightBalloonHex } from "@/lib/icpc-balloon-palette";
 import {
   DEFAULT_ICPC_SCALING_SETTINGS,
@@ -133,6 +141,8 @@ import { computeInfraHealthSummary } from "@/lib/icpc-infra-health";
 import { PinnedSafeguardsCard, PinnedWorkersSummaryCard } from "./_components/ControlRoomPinnedCards";
 import { HealthSummaryStrip } from "./_components/HealthSummaryStrip";
 import { LabCheckInGrid } from "./_components/LabCheckInGrid";
+import { PostContestWrapUpModal } from "./_components/PostContestWrapUpModal";
+import { ReadinessCheckModal } from "./_components/ReadinessCheckModal";
 import { StudioCustomizeModal } from "./_components/StudioCustomizeModal";
 import { StudioHeader } from "./_components/StudioHeader";
 import { StudioLiveClock } from "./_components/StudioLiveClock";
@@ -215,6 +225,9 @@ export function AdminContestStudio({
   canPauseProdDeploys = false,
   initialScalingSettings: ssrScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
   initialContestDayMode = DEFAULT_CONTEST_DAY_MODE,
+  initialDayModeSchedule = DEFAULT_CONTEST_DAY_MODE_SCHEDULE,
+  initialPolygonContestId = null,
+  seatMapBlueprints = [],
   isNonProd = false,
 }: {
   initialTab?: StudioTab;
@@ -275,6 +288,9 @@ export function AdminContestStudio({
   canPauseProdDeploys?: boolean;
   initialScalingSettings?: IcpcScalingSettings;
   initialContestDayMode?: ContestDayModeConfig;
+  initialDayModeSchedule?: ContestDayModeSchedule;
+  initialPolygonContestId?: number | null;
+  seatMapBlueprints?: SeatBlueprintSummary[];
   isNonProd?: boolean;
 }) {
   const lazySections = useStudioLazySections({
@@ -615,6 +631,17 @@ export function AdminContestStudio({
   const workspace = useStudioWorkspacePrefs();
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [readinessOpen, setReadinessOpen] = useState(false);
+  const [wrapUpOpen, setWrapUpOpen] = useState(false);
+  const [autoPrepStatus, setAutoPrepStatus] = useState<string | null>(null);
+  const [linkedPolygonId, setLinkedPolygonId] = useState<number | null>(initialPolygonContestId);
+
+  const suggestedWalkIn = useMemo(
+    () => suggestNextOpenSeat(teams, seatMapBlueprints),
+    [teams, seatMapBlueprints],
+  );
+  const [walkInSeatOverride, setWalkInSeatOverride] = useState<{ lab: string; seat: string } | null>(null);
+  const [formMappingOverride, setFormMappingOverride] = useState<{ formId: string; open: boolean } | null>(null);
 
   const hasAssignedLabsOrSeats = useMemo(
     () => teams.some((t) => Boolean(t.lab?.trim() || t.seat?.trim())),
@@ -1027,7 +1054,7 @@ export function AdminContestStudio({
   useEffect(() => {
     if (!confirmDangerAction && !pendingStatusChange && !launchGateOpen && !systemToolsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || pending || customizeOpen || quickJumpOpen) return;
+      if (e.key !== "Escape" || pending || customizeOpen || quickJumpOpen || readinessOpen || wrapUpOpen) return;
       if (confirmDangerAction) setConfirmDangerAction(null);
       if (pendingStatusChange) setPendingStatusChange(null);
       if (launchGateOpen) setLaunchGateOpen(false);
@@ -1035,7 +1062,7 @@ export function AdminContestStudio({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending, customizeOpen, quickJumpOpen]);
+  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending, customizeOpen, quickJumpOpen, readinessOpen, wrapUpOpen]);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -1258,7 +1285,9 @@ export function AdminContestStudio({
     outdated: boolean;
     fetchError?: string | null;
   };
-  const [polyContestId, setPolyContestId] = useState("");
+  const [polyContestId, setPolyContestId] = useState(
+    initialPolygonContestId ? String(initialPolygonContestId) : "",
+  );
   const [polyKey, setPolyKey] = useState("");
   const [polySecret, setPolySecret] = useState("");
   const [polyPin, setPolyPin] = useState("");
@@ -1301,8 +1330,9 @@ export function AdminContestStudio({
     }
   }
 
-  async function handlePolygonFetch() {
-    if (!polyContestId.trim() || importBusy || runningAllModels) return;
+  async function handlePolygonFetch(contestIdOverride?: string) {
+    const effectivePolyId = (contestIdOverride ?? polyContestId).trim();
+    if (!effectivePolyId || importBusy || runningAllModels) return;
     setPolyBusy(true);
     setFlash(null);
     const controller = new AbortController();
@@ -1316,7 +1346,7 @@ export function AdminContestStudio({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "list",
-            polygonContestId: Number(polyContestId.trim()),
+            polygonContestId: Number(effectivePolyId),
             apiKey: polyKey.trim() || undefined,
             apiSecret: polySecret.trim() || undefined,
             pin: polyPin.trim() || undefined,
@@ -1326,10 +1356,13 @@ export function AdminContestStudio({
       );
       if (!polyMountedRef.current) return;
       const data = (await res.json().catch(() => null)) as
-        | { ok: true; problems: PolygonRow[] }
+        | { ok: true; problems: PolygonRow[]; linkedPolygonContestId?: number }
         | { ok: false; error?: string }
         | null;
       if (res.ok && data?.ok) {
+        if (typeof data.linkedPolygonContestId === "number" && data.linkedPolygonContestId > 0) {
+          setLinkedPolygonId(data.linkedPolygonContestId);
+        }
         setPolyRows(data.problems);
         // Drop stale Polygon pull log entries from any previous contest fetch.
         setUploadLog((prev) => prev.filter((x) => !x.id.startsWith("poly:")));
@@ -1341,7 +1374,7 @@ export function AdminContestStudio({
         const readyCount = data.problems.filter((p) => p.latestLinuxPackageId !== null).length;
         notify({
           ok: true,
-          message: `Found ${data.problems.length} problem(s) in Polygon contest ${polyContestId} (${readyCount} ready with Linux packages).`,
+          message: `Found ${data.problems.length} problem(s) in Polygon contest ${effectivePolyId} (${readyCount} ready with Linux packages).`,
         });
       } else {
         notify({ ok: false, error: (data && !data.ok && data.error) || `Polygon request failed (HTTP ${res.status}).` });
@@ -1687,7 +1720,47 @@ export function AdminContestStudio({
   }
 
   async function autoVerifyModelsAfterImport(): Promise<{ ok: boolean; detail: string } | null> {
-    if (!contest.domjudgeContestId || !domjudge.ok) return null;
+    const prepLogId = "autoprep:batch";
+    setAutoPrepStatus("Auto-prep running…");
+    setUploadLog((prev) => [
+      ...prev.filter((x) => x.id !== prepLogId),
+      {
+        id: prepLogId,
+        label: "Batched Auto-Prep",
+        status: "uploading",
+        detail: "Assigning distinct balloon colors, starting background pre-warm & model verification…",
+      },
+    ]);
+
+    let prepSummary = "";
+    try {
+      const prepRes = await runBatchAutoPrepAction(contest.slug);
+      if (prepRes.ok) {
+        prepSummary = prepRes.message ?? "Background pre-warm & model checks started.";
+        setAutoPrepStatus(prepSummary);
+        setUploadLog((prev) =>
+          prev.map((x) => (x.id === prepLogId ? { ...x, status: "ok", detail: prepSummary } : x)),
+        );
+      } else {
+        setAutoPrepStatus(null);
+        setUploadLog((prev) =>
+          prev.map((x) =>
+            x.id === prepLogId ? { ...x, status: "err", detail: prepRes.error ?? "Auto-prep skipped." } : x,
+          ),
+        );
+      }
+    } catch {
+      setAutoPrepStatus(null);
+      setUploadLog((prev) =>
+        prev.map((x) => (x.id === prepLogId ? { ...x, status: "err", detail: "Auto-prep request failed." } : x)),
+      );
+    }
+
+    if (!contest.domjudgeContestId || !domjudge.ok) {
+      router.refresh();
+      return prepSummary ? { ok: true, detail: prepSummary } : null;
+    }
+
     const logId = "verify:models";
     setUploadLog((prev) => [
       ...prev.filter((x) => x.id !== logId),
@@ -1706,7 +1779,7 @@ export function AdminContestStudio({
         setUploadLog((prev) =>
           prev.map((x) => (x.id === logId ? { ...x, status: "ok", detail } : x)),
         );
-        return { ok: true, detail };
+        return { ok: true, detail: [prepSummary, detail].filter(Boolean).join(" · ") };
       }
       if (res.error === "No model solutions attached to any problem yet.") {
         setUploadLog((prev) =>
@@ -1714,7 +1787,7 @@ export function AdminContestStudio({
             x.id === logId ? { ...x, status: "ok", detail: "No model solutions attached to verify." } : x,
           ),
         );
-        return { ok: true, detail: "" };
+        return { ok: true, detail: prepSummary };
       }
       const detail = res.error ?? "Model solution verification reported issues.";
       setUploadLog((prev) =>
@@ -2008,10 +2081,11 @@ export function AdminContestStudio({
 
       const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
       if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
+        const djSuffix = contest.domjudgeContestId && domjudge.ok ? " & synced to DOMjudge" : "";
         notify({
           ok: true,
           message: verifyOutcome?.detail
-            ? `Imported ${okCount} problem(s) & synced to DOMjudge · ${verifyOutcome.detail}`
+            ? `Imported ${okCount} problem(s)${djSuffix} · ${verifyOutcome.detail}`
             : `Imported ${okCount} problem(s) successfully.`,
         });
       } else if (errCount === 0 && verifyOutcome && !verifyOutcome.ok) {
@@ -2590,7 +2664,7 @@ export function AdminContestStudio({
         triggerPrimaryLifecycleCta();
         break;
       case "health_check":
-        void runHealthCheck();
+        setReadinessOpen(true);
         break;
       case "toggle_lab_tools":
         handleToggleLabTools();
@@ -2843,6 +2917,7 @@ export function AdminContestStudio({
           shadowDiff={shadowDiff}
           clusterTopology={clusterTopology}
           contestDayMode={contestDayMode}
+          initialDayModeSchedule={initialDayModeSchedule}
           initialScalingSettings={initialScalingSettings}
           prodDeployPaused={prodDeployPaused}
           lockdownOn={lockdownOn}
@@ -3008,6 +3083,28 @@ export function AdminContestStudio({
                     <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs text-ink/75">
                       {contest.idePolicy === "strict_ide" ? "STRICT IDE" : "OPEN IDE"} · {contest.submissionCooldownSec}s COOLDOWN
                     </span>
+                    {contest.status !== "archived" && contest.status !== "ended" && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        aria-haspopup="dialog"
+                        onClick={() => setReadinessOpen(true)}
+                      >
+                        🩺 Check Readiness
+                      </Button>
+                    )}
+                    {contest.status === "ended" && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        aria-haspopup="dialog"
+                        onClick={() => setWrapUpOpen(true)}
+                      >
+                        🏁 Wrap Up Contest
+                      </Button>
+                    )}
                   </div>
                   <p className="font-term text-base text-ink/70">
                     Status syncs automatically with your schedule ({contest.startsAtLabel} → {contest.endsAtLabel}).
@@ -3796,22 +3893,60 @@ export function AdminContestStudio({
               { id: "import", icon: "⚡", label: "Import (Polygon / ZIP)" },
             ]}
             trailing={
-              Boolean(contest.domjudgeContestId) &&
-              domjudge.ok &&
-              topModelsSummary.runnable > 0 &&
-              (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) ? (
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="sm"
-                  disabled={runningAllModels || pending || runningModelProblemId !== null}
-                  onClick={() => void handleRunAllModels()}
-                >
-                  {runningAllModels ? "Verifying…" : "▶ Verify all models"}
-                </Button>
-              ) : undefined
+              <>
+                {linkedPolygonId !== null && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={importBusy}
+                    onClick={() => {
+                      const nextId = String(linkedPolygonId);
+                      setPolyContestId(nextId);
+                      setProblemDrawer("polygon");
+                      selectProblemsSub("import");
+                      void handlePolygonFetch(nextId);
+                    }}
+                    title={`Re-sync changed problems from linked Polygon Contest #${linkedPolygonId}`}
+                  >
+                    ↻ Re-sync Polygon #{linkedPolygonId}
+                  </Button>
+                )}
+                {Boolean(contest.domjudgeContestId) &&
+                  domjudge.ok &&
+                  topModelsSummary.runnable > 0 &&
+                  (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={runningAllModels || pending || runningModelProblemId !== null}
+                      onClick={() => void handleRunAllModels()}
+                    >
+                      {runningAllModels ? "Verifying…" : "▶ Verify all models"}
+                    </Button>
+                  )}
+              </>
             }
           />
+
+          {autoPrepStatus && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-acm/50 bg-acm/10 px-3 py-2 font-mono text-xs text-title"
+            >
+              <span>⚡ {autoPrepStatus}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setAutoPrepStatus(null)}
+              >
+                Dismiss
+              </Button>
+            </div>
+          )}
 
           {problemsView === "import" && (
           <div id="problems-panel-import" role="tabpanel" aria-labelledby="problems-tab-import" className="space-y-4">
@@ -5083,6 +5218,7 @@ export function AdminContestStudio({
                   const res = await createWalkInTeamAction(contest.slug, fd);
                   if (res.ok && res.data?.printUrl) {
                     form.reset();
+                    setWalkInSeatOverride(null);
                     router.refresh();
                     const popup = window.open(res.data.printUrl, "_blank", "noopener,noreferrer");
                     notify(
@@ -5104,11 +5240,18 @@ export function AdminContestStudio({
             }}
             className="border-2 border-acm bg-acm/5 p-5 space-y-3"
           >
-            <div>
-              <h2 className="font-pixel text-sm text-title">1-CLICK WALK-IN TEAM &amp; ON-DEMAND PRINT</h2>
-              <p className="font-term text-base text-ink/75">
-                Someone forgot to register? Create credentials, sync to DOMjudge, and pop open their printable desk packet immediately.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="font-pixel text-sm text-title">1-CLICK WALK-IN TEAM &amp; ON-DEMAND PRINT</h2>
+                <p className="font-term text-base text-ink/75">
+                  Someone forgot to register? Type a team name and press Enter to create credentials and open their printable desk packet.
+                </p>
+              </div>
+              {suggestedWalkIn && (
+                <Badge tone="info">
+                  Next open seat: {suggestedWalkIn.lab} · {suggestedWalkIn.seat}
+                </Badge>
+              )}
             </div>
             <div className="grid gap-3 sm:grid-cols-4">
               <input
@@ -5119,17 +5262,31 @@ export function AdminContestStudio({
               />
               <input
                 name="lab"
+                value={walkInSeatOverride ? walkInSeatOverride.lab : (suggestedWalkIn?.lab ?? "")}
+                onChange={(e) =>
+                  setWalkInSeatOverride({
+                    lab: e.target.value,
+                    seat: walkInSeatOverride ? walkInSeatOverride.seat : (suggestedWalkIn?.seat ?? ""),
+                  })
+                }
                 placeholder="Lab (e.g. Lab 302)"
                 className="border-2 border-line bg-surface px-3 py-2 font-term text-base"
               />
               <input
                 name="seat"
+                value={walkInSeatOverride ? walkInSeatOverride.seat : (suggestedWalkIn?.seat ?? "")}
+                onChange={(e) =>
+                  setWalkInSeatOverride({
+                    lab: walkInSeatOverride ? walkInSeatOverride.lab : (suggestedWalkIn?.lab ?? ""),
+                    seat: e.target.value,
+                  })
+                }
                 placeholder="Seat (e.g. PC-19)"
                 className="border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
               />
-              <button type="submit" disabled={pending} className="btn btn-primary">
-                {pending ? "CREATING…" : "CREATE & PRINT ↗"}
-              </button>
+              <Button type="submit" variant="primary" disabled={pending}>
+                {pending ? "Creating…" : "Create & Print ↗"}
+              </Button>
               <input
                 name="memberEmails"
                 placeholder="Member Arena emails (optional, comma-separated — auto-enrolls in IDE Contest Mode)"
@@ -5147,6 +5304,17 @@ export function AdminContestStudio({
               onSubmit={(e) => {
                 e.preventDefault();
                 const fd = new FormData(e.currentTarget);
+                const teamNameFieldId = String(fd.get("teamNameFieldId") ?? "").trim();
+                if (!teamNameFieldId) {
+                  if (selectedForm) {
+                    setFormMappingOverride({ formId: selectedForm.id, open: true });
+                  }
+                  notify({
+                    ok: false,
+                    error: "Select the Team Name column from the form before importing.",
+                  });
+                  return;
+                }
                 runAction(() => importTeamsFromFormAction(contest.slug, fd));
               }}
               className="border-2 border-line bg-panel p-5 space-y-3"
@@ -5177,6 +5345,7 @@ export function AdminContestStudio({
                 <>
                   <select
                     name="formId"
+                    aria-label="Arena registration form"
                     value={effectiveSelectedFormId}
                     onChange={(e) => setSelectedFormId(e.target.value)}
                     className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
@@ -5188,57 +5357,44 @@ export function AdminContestStudio({
                     ))}
                   </select>
 
-                  {selectedForm && (
-                    <div key={selectedForm.id} className="space-y-2.5">
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        <select
-                          name="teamNameFieldId"
-                          required
-                          defaultValue={selectedForm.suggestedMapping?.teamNameFieldId ?? ""}
-                          className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                  {selectedForm && (() => {
+                    const hasAutoMatch = Boolean(selectedForm.suggestedMapping?.teamNameFieldId);
+                    const isFormMappingOpen =
+                      formMappingOverride?.formId === selectedForm.id
+                        ? formMappingOverride.open
+                        : !hasAutoMatch;
+                    const mappedFieldCount = [
+                      selectedForm.suggestedMapping?.teamNameFieldId,
+                      selectedForm.suggestedMapping?.affiliationFieldId,
+                      selectedForm.suggestedMapping?.categoryFieldId,
+                      ...(selectedForm.suggestedMapping?.memberNameFieldIds ?? []),
+                      ...(selectedForm.suggestedMapping?.memberStudentIdFieldIds ?? []),
+                      ...(selectedForm.suggestedMapping?.memberEmailFieldIds ?? []),
+                    ].filter(Boolean).length;
+                    return (
+                      <div key={selectedForm.id} className="space-y-2.5">
+                        <CollapsibleCard
+                          title={hasAutoMatch ? "Edit field mapping" : "Map form fields"}
+                          subtitle={
+                            hasAutoMatch
+                              ? `${mappedFieldCount} field${mappedFieldCount === 1 ? "" : "s"} auto-matched — ready for 1-click import (deduplicates existing teams).`
+                              : "Select which form question maps to Team Name and optional member fields."
+                          }
+                          badge={hasAutoMatch ? <Badge tone="success">Auto-matched ✓</Badge> : undefined}
+                          open={isFormMappingOpen}
+                          onOpenChange={(nextOpen) =>
+                            setFormMappingOverride({ formId: selectedForm.id, open: nextOpen })
+                          }
+                          bodyClassName="space-y-2.5"
                         >
-                          <option value="">Team Name field…</option>
-                          {selectedForm.fields.map((fl) => (
-                            <option key={fl.id} value={fl.id}>
-                              {fl.label}
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          name="affiliationFieldId"
-                          defaultValue={selectedForm.suggestedMapping?.affiliationFieldId ?? ""}
-                          className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
-                        >
-                          <option value="">Affiliation field (optional)</option>
-                          {selectedForm.fields.map((fl) => (
-                            <option key={fl.id} value={fl.id}>
-                              {fl.label}
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          name="categoryFieldId"
-                          defaultValue={selectedForm.suggestedMapping?.categoryFieldId ?? ""}
-                          className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm sm:col-span-2"
-                        >
-                          <option value="">Category field (optional)</option>
-                          {selectedForm.fields.map((fl) => (
-                            <option key={fl.id} value={fl.id}>
-                              {fl.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {([0, 1, 2] as const).map((idx) => (
-                          <div key={idx} className="contents">
+                          <div className="grid gap-2 sm:grid-cols-2">
                             <select
-                              name={`member${idx + 1}NameFieldId`}
-                              defaultValue={selectedForm.suggestedMapping?.memberNameFieldIds[idx] ?? ""}
+                              name="teamNameFieldId"
+                              aria-label="Team Name field"
+                              defaultValue={selectedForm.suggestedMapping?.teamNameFieldId ?? ""}
                               className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
                             >
-                              <option value="">Member {idx + 1} Name (optional)</option>
+                              <option value="">Team Name field…</option>
                               {selectedForm.fields.map((fl) => (
                                 <option key={fl.id} value={fl.id}>
                                   {fl.label}
@@ -5246,11 +5402,25 @@ export function AdminContestStudio({
                               ))}
                             </select>
                             <select
-                              name={`member${idx + 1}StudentIdFieldId`}
-                              defaultValue={selectedForm.suggestedMapping?.memberStudentIdFieldIds[idx] ?? ""}
+                              name="affiliationFieldId"
+                              aria-label="Affiliation field"
+                              defaultValue={selectedForm.suggestedMapping?.affiliationFieldId ?? ""}
                               className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
                             >
-                              <option value="">Member {idx + 1} Student ID (optional)</option>
+                              <option value="">Affiliation field (optional)</option>
+                              {selectedForm.fields.map((fl) => (
+                                <option key={fl.id} value={fl.id}>
+                                  {fl.label}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              name="categoryFieldId"
+                              aria-label="Category field"
+                              defaultValue={selectedForm.suggestedMapping?.categoryFieldId ?? ""}
+                              className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm sm:col-span-2"
+                            >
+                              <option value="">Category field (optional)</option>
                               {selectedForm.fields.map((fl) => (
                                 <option key={fl.id} value={fl.id}>
                                   {fl.label}
@@ -5258,42 +5428,76 @@ export function AdminContestStudio({
                               ))}
                             </select>
                           </div>
-                        ))}
-                      </div>
 
-                      <details
-                        open={selectedForm.suggestedMapping?.memberEmailFieldIds.some(Boolean) || undefined}
-                        className="border border-line/40 bg-surface/50 px-2.5 py-2"
-                      >
-                        <summary className="cursor-pointer font-term text-xs uppercase text-ink/75">
-                          Member Email fields (optional — only needed if your form collects emails)
-                        </summary>
-                        <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                          {([0, 1, 2] as const).map((idx) => (
-                            <select
-                              key={idx}
-                              name={`member${idx + 1}EmailFieldId`}
-                              defaultValue={selectedForm.suggestedMapping?.memberEmailFieldIds[idx] ?? ""}
-                              className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
-                            >
-                              <option value="">Member {idx + 1} Email</option>
-                              {selectedForm.fields.map((fl) => (
-                                <option key={fl.id} value={fl.id}>
-                                  {fl.label}
-                                </option>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            {([0, 1, 2] as const).map((idx) => (
+                              <div key={idx} className="contents">
+                                <select
+                                  name={`member${idx + 1}NameFieldId`}
+                                  aria-label={`Member ${idx + 1} Name field`}
+                                  defaultValue={selectedForm.suggestedMapping?.memberNameFieldIds[idx] ?? ""}
+                                  className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                                >
+                                  <option value="">Member {idx + 1} Name (optional)</option>
+                                  {selectedForm.fields.map((fl) => (
+                                    <option key={fl.id} value={fl.id}>
+                                      {fl.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <select
+                                  name={`member${idx + 1}StudentIdFieldId`}
+                                  aria-label={`Member ${idx + 1} Student ID field`}
+                                  defaultValue={selectedForm.suggestedMapping?.memberStudentIdFieldIds[idx] ?? ""}
+                                  className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                                >
+                                  <option value="">Member {idx + 1} Student ID (optional)</option>
+                                  {selectedForm.fields.map((fl) => (
+                                    <option key={fl.id} value={fl.id}>
+                                      {fl.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            ))}
+                          </div>
+
+                          <details
+                            open={selectedForm.suggestedMapping?.memberEmailFieldIds.some(Boolean) || undefined}
+                            className="border border-line/40 bg-surface/50 px-2.5 py-2"
+                          >
+                            <summary className="cursor-pointer font-term text-xs uppercase text-ink/75">
+                              Member Email fields (optional — only needed if your form collects emails)
+                            </summary>
+                            <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                              {([0, 1, 2] as const).map((idx) => (
+                                <select
+                                  key={idx}
+                                  name={`member${idx + 1}EmailFieldId`}
+                                  aria-label={`Member ${idx + 1} Email field`}
+                                  defaultValue={selectedForm.suggestedMapping?.memberEmailFieldIds[idx] ?? ""}
+                                  className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm"
+                                >
+                                  <option value="">Member {idx + 1} Email</option>
+                                  {selectedForm.fields.map((fl) => (
+                                    <option key={fl.id} value={fl.id}>
+                                      {fl.label}
+                                    </option>
+                                  ))}
+                                </select>
                               ))}
-                            </select>
-                          ))}
-                        </div>
-                      </details>
-                    </div>
-                  )}
+                            </div>
+                          </details>
+                        </CollapsibleCard>
+                      </div>
+                    );
+                  })()}
                   <p className="font-term text-xs text-ink/65">
-                    The form submitter&apos;s Arena account is linked automatically. Map Student IDs (or Emails) for teammates so all 3 members can use 1-click Arena Lab Login — even if a teammate signs into Arena for the first time on contest day. Every team also gets a desk username &amp; passcode.
+                    The form submitter&apos;s Arena account is linked automatically. Re-running import safely skips already-imported teams.
                   </p>
 
                   <div className="grid gap-2 sm:grid-cols-2">
-                    <select name="usernameMode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
+                    <select name="usernameMode" aria-label="Username generation mode" className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm">
                       <option value="slug">Usernames from Team Name (slug)</option>
                       <option value="prefix">Sequential Prefix (team01…)</option>
                     </select>
@@ -5312,9 +5516,13 @@ export function AdminContestStudio({
                     className="w-full border border-line bg-surface p-2 font-mono text-xs"
                   />
 
-                  <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                    {pending ? "IMPORTING…" : "IMPORT FROM FORM"}
-                  </button>
+                  <Button type="submit" variant="primary" size="sm" disabled={pending}>
+                    {pending
+                      ? "Importing…"
+                      : selectedForm?.suggestedMapping?.teamNameFieldId
+                        ? "Import Teams (Auto-Matched ✓)"
+                        : "Import from Form"}
+                  </Button>
                 </>
               )}
             </form>
@@ -5804,6 +6012,7 @@ export function AdminContestStudio({
           onSetFlash={setFlash}
           onRefresh={() => router.refresh()}
           onOpenBalloonRules={() => jumpToStudioSection("settings", "studio-balloon-rules")}
+          onOpenWrapUp={() => setWrapUpOpen(true)}
         />
       )}
 
@@ -7317,6 +7526,39 @@ export function AdminContestStudio({
         items={quickJumpItems}
         onSelect={handleQuickJumpSelect}
       />
+
+      <ReadinessCheckModal
+        open={readinessOpen}
+        onClose={() => setReadinessOpen(false)}
+        slug={contest.slug}
+        flowReport={flowReport}
+        canGlobalManage={canGlobalManage}
+        onJumpToSection={(t, anchor, sub) => jumpToStudioSection(t, anchor, sub)}
+        onRunPrewarm={async () => {
+          const res = await prewarmContestAllAction(contest.slug);
+          notify(res);
+          if (res.ok) router.refresh();
+        }}
+      />
+
+      {wrapUpOpen && (
+        <PostContestWrapUpModal
+          open
+          onClose={() => setWrapUpOpen(false)}
+          slug={contest.slug}
+          contestTitle={contest.title}
+          canGlobalManage={canGlobalManage}
+          dayModeEnabled={contestDayMode.enabled}
+          isFrozen={effectiveFrozen}
+          upsolvingEnabled={upsolvingPolicy.enabled}
+          allowOwnTeamCode={codeArchivePolicy.allowOwnTeamCode}
+          allowPublicAccepted={codeArchivePolicy.allowPublicAccepted}
+          onCompleted={(res) => {
+            notify(res);
+            if (res.ok) router.refresh();
+          }}
+        />
+      )}
     </div>
   );
 }

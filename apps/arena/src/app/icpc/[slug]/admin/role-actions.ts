@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, asc, count, eq, gt, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcContests, icpcJudgeRequests, icpcStaff, kv, pushSubscriptions, users } from "@/db";
 import { isTestUser, requireUser } from "@/lib/auth";
@@ -944,14 +944,18 @@ export async function toggleJudgeDelegationPolicyAction(
   };
 }
 
-export async function copyJudgesFromContestAction(
+async function copyContestStaffRoles(
   slug: string,
   sourceContestId: string,
+  roles: readonly IcpcStaffRole[],
 ): Promise<
   ActionResult<{
     added: Array<{ userId: string; role: IcpcStaffRole; name: string; email: string; pushDeviceCount: number }>;
   }>
 > {
+  const { guardFeatureWrite } = await import("@/lib/policy");
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
@@ -972,9 +976,13 @@ export async function copyJudgesFromContestAction(
     .limit(1);
   if (!sourceContest) return { ok: false, error: "Source contest not found." };
 
-  const sourceJudges = await db
+  const judgesOnly = roles.length === 1 && roles[0] === "judge";
+  const nounPlural = judgesOnly ? "judges" : "staff";
+
+  const sourceStaff = await db
     .select({
       userId: users.id,
+      role: icpcStaff.role,
       name: users.name,
       email: users.email,
       studentId: users.studentId,
@@ -984,45 +992,56 @@ export async function copyJudgesFromContestAction(
     .where(
       and(
         eq(icpcStaff.contestId, sourceContest.id),
-        eq(icpcStaff.role, "judge"),
+        inArray(icpcStaff.role, [...roles]),
         eq(users.banned, false),
         isNull(users.testExpiresAt),
       ),
     );
 
-  if (sourceJudges.length === 0) {
-    return { ok: false, error: `No judges found in "${sourceContest.title}".` };
+  if (sourceStaff.length === 0) {
+    return { ok: false, error: `No ${nounPlural} found in "${sourceContest.title}".` };
   }
 
   // Exclude anyone registered as a competing contestant in the destination contest (single batch query).
-  const competingIds = await findCompetingContestantUserIdsInContest(contest.id, sourceJudges);
-  const eligibleJudges = sourceJudges.filter((j) => !competingIds.has(j.userId));
-  const skippedContestants = sourceJudges.length - eligibleJudges.length;
+  const competingIds = await findCompetingContestantUserIdsInContest(contest.id, sourceStaff);
+  const eligible = sourceStaff.filter((s) => !competingIds.has(s.userId));
+  const skippedContestants = new Set(
+    sourceStaff.filter((s) => competingIds.has(s.userId)).map((s) => s.userId),
+  ).size;
 
-  if (eligibleJudges.length === 0) {
+  if (eligible.length === 0) {
     return {
       ok: false,
-      error: `All judges from "${sourceContest.title}" are competing on teams in this contest.`,
+      error: `All ${nounPlural} from "${sourceContest.title}" are competing on teams in this contest.`,
     };
   }
 
   const inserted = await db
     .insert(icpcStaff)
     .values(
-      eligibleJudges.map((j) => ({
+      eligible.map((s) => ({
         contestId: contest.id,
-        userId: j.userId,
-        role: "judge" as const,
+        userId: s.userId,
+        role: s.role as IcpcStaffRole,
         assignedBy: user.id,
       })),
     )
     .onConflictDoNothing()
-    .returning({ userId: icpcStaff.userId });
+    .returning({ userId: icpcStaff.userId, role: icpcStaff.role });
 
-  const insertedSet = new Set(inserted.map((r) => r.userId));
-  const newlyAdded = eligibleJudges.filter((j) => insertedSet.has(j.userId));
+  const insertedKeys = new Set(inserted.map((r) => `${r.userId}:${r.role}`));
+  const newlyAdded = eligible.filter((s) => insertedKeys.has(`${s.userId}:${s.role}`));
 
+  const pushCountByUser = new Map<string, number>();
   if (newlyAdded.length > 0) {
+    const addedUserIds = Array.from(new Set(newlyAdded.map((s) => s.userId)));
+    const pushRows = await db
+      .select({ userId: pushSubscriptions.userId, c: count() })
+      .from(pushSubscriptions)
+      .where(inArray(pushSubscriptions.userId, addedUserIds))
+      .groupBy(pushSubscriptions.userId);
+    for (const r of pushRows) pushCountByUser.set(r.userId, Number(r.c));
+
     await logIcpcAudit(db, {
       contestId: contest.id,
       actorUserId: user.id,
@@ -1030,10 +1049,12 @@ export async function copyJudgesFromContestAction(
       action: "staff_assign",
       targetType: "contest",
       targetId: contest.id,
-      summary: `Copied ${newlyAdded.length} judge${newlyAdded.length === 1 ? "" : "s"} from "${sourceContest.title}".`,
+      summary: judgesOnly
+        ? `Copied ${newlyAdded.length} judge${newlyAdded.length === 1 ? "" : "s"} from "${sourceContest.title}".`
+        : `Copied ${newlyAdded.length} staff assignment${newlyAdded.length === 1 ? "" : "s"} (admins/judges/runners) from "${sourceContest.title}".`,
       details: {
         sourceContestId: sourceContest.id,
-        addedUserIds: newlyAdded.map((j) => j.userId),
+        addedRoles: newlyAdded.map((s) => ({ userId: s.userId, role: s.role })),
         skippedContestants,
       },
     });
@@ -1049,16 +1070,30 @@ export async function copyJudgesFromContestAction(
     ok: true,
     message:
       newlyAdded.length > 0
-        ? `Added ${newlyAdded.length} judge${newlyAdded.length === 1 ? "" : "s"} from "${sourceContest.title}"${skipNote}.`
-        : `All eligible judges from "${sourceContest.title}" are already assigned to this contest${skipNote}.`,
+        ? judgesOnly
+          ? `Added ${newlyAdded.length} judge${newlyAdded.length === 1 ? "" : "s"} from "${sourceContest.title}"${skipNote}.`
+          : `Copied ${newlyAdded.length} staff role${newlyAdded.length === 1 ? "" : "s"} from "${sourceContest.title}"${skipNote}.`
+        : `All eligible ${nounPlural} from "${sourceContest.title}" are already assigned to this contest${skipNote}.`,
     data: {
-      added: newlyAdded.map((j) => ({
-        userId: j.userId,
-        role: "judge" as const,
-        name: j.name,
-        email: j.email,
-        pushDeviceCount: 0,
+      added: newlyAdded.map((s) => ({
+        userId: s.userId,
+        role: s.role as IcpcStaffRole,
+        name: s.name,
+        email: s.email,
+        pushDeviceCount: pushCountByUser.get(s.userId) ?? 0,
       })),
     },
   };
+}
+
+export async function copyJudgesFromContestAction(slug: string, sourceContestId: string) {
+  return copyContestStaffRoles(slug, sourceContestId, ["judge"]);
+}
+
+/**
+ * Copy all staff roles (admin, judge, balloon_runner) from a previous contest in 1 click (#779).
+ * Excludes anyone registered as a competing contestant in the destination contest.
+ */
+export async function copyStaffFromContestAction(slug: string, sourceContestId: string) {
+  return copyContestStaffRoles(slug, sourceContestId, ["admin", "judge", "balloon_runner"]);
 }

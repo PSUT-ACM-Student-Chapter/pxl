@@ -42,6 +42,7 @@ export type CeremonyTabProps = {
   onSetFlash: (flash: StudioFlash | null) => void;
   onRefresh: () => void;
   onOpenBalloonRules?: () => void;
+  onOpenWrapUp?: () => void;
 };
 
 type SaveBadgeState = "idle" | "saving" | "saved";
@@ -70,6 +71,7 @@ export function CeremonyTab({
   onSetFlash,
   onRefresh,
   onOpenBalloonRules,
+  onOpenWrapUp,
 }: CeremonyTabProps) {
   const [exportFormat, setExportFormat] = useState<IcpcExportFormat>("ghost");
   const [expIncludeUnofficial, setExpIncludeUnofficial] = useState(
@@ -273,6 +275,23 @@ export function CeremonyTab({
 
   return (
     <div className="space-y-5">
+      {contest.status === "ended" && onOpenWrapUp && (
+        <Card padding="md" tone="highlight" className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-mono text-sm font-bold text-title">🏁 1-Click Post-Contest Wrap-Up</h2>
+              <Badge tone="info">Recommended</Badge>
+            </div>
+            <p className="text-xs text-ink/80">
+              Apply post-contest defaults in one atomic step: disable Contest Day Mode (multi-contest guarded), release teams&apos; own IDE code, enable upsolving, and optionally unfreeze standings.
+            </p>
+          </div>
+          <Button type="button" variant="primary" size="sm" aria-haspopup="dialog" onClick={onOpenWrapUp}>
+            🏁 Wrap Up Contest…
+          </Button>
+        </Card>
+      )}
+
       {contest.contestModeSession && (
         <Card padding="md" className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">

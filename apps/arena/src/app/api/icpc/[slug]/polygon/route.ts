@@ -16,6 +16,9 @@ import {
   VALID_PROBLEM_LETTER_RE,
 } from "@/lib/icpc-persist";
 import { parseAndNormalizeProblemZipFile } from "@/lib/icpc-package";
+import { polygonSourceKvKey } from "@/lib/icpc-day-mode-schedule";
+import { setKv } from "@/lib/kv";
+import { guardFeatureWrite } from "@/lib/policy";
 import {
   downloadPolygonLinuxPackageToFile,
   listPolygonContestProblems,
@@ -221,14 +224,25 @@ async function executePolygonPull(opts: {
     await mkdir(tmpDir, { recursive: true });
     void cleanupStalePolygonTmp(tmpDir);
 
-    const [existing] = await db
-      .select({ balloonColor: icpcProblems.balloonColor })
+    const existingProblems = await db
+      .select({ letter: icpcProblems.letter, balloonColor: icpcProblems.balloonColor })
       .from(icpcProblems)
-      .where(and(eq(icpcProblems.contestId, contestId), eq(icpcProblems.letter, letter)))
-      .limit(1);
+      .where(eq(icpcProblems.contestId, contestId));
 
-    const [defaultColor, label] =
+    const existing = existingProblems.find((p) => p.letter === letter);
+    const usedColors = new Set(
+      existingProblems
+        .filter((p) => p.letter !== letter)
+        .map((p) => p.balloonColor.trim().toUpperCase()),
+    );
+    const fallbackPreset =
       DEFAULT_BALLOON_PALETTE[Math.abs(paletteIndex) % DEFAULT_BALLOON_PALETTE.length];
+    const unusedPresets = DEFAULT_BALLOON_PALETTE.filter(([hex]) => !usedColors.has(hex.toUpperCase()));
+    const distinctPreset =
+      unusedPresets.length > 0
+        ? unusedPresets[Math.abs(paletteIndex) % unusedPresets.length]!
+        : fallbackPreset;
+    const [defaultColor, label] = distinctPreset;
     const effectiveColor = existing?.balloonColor || defaultColor;
 
     onEvent?.({ type: "progress", stage: "downloading", downloadedBytes: 0, totalBytes: null });
@@ -341,6 +355,10 @@ export async function POST(
   if (!isSameOriginPost(request)) {
     return NextResponse.json({ ok: false, error: "Cross-origin request rejected." }, { status: 403, headers: NO_STORE });
   }
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) {
+    return NextResponse.json({ ok: false, error: write.error }, { status: 403, headers: NO_STORE });
+  }
 
   const { slug } = await params;
   const user = await currentUser();
@@ -430,7 +448,20 @@ export async function POST(
         250,
         request.signal,
       );
-      return NextResponse.json({ ok: true, problems: detailed }, { headers: NO_STORE });
+      if (detailed.length > 0) {
+        await setKv(
+          polygonSourceKvKey(contest.id),
+          JSON.stringify({ polygonContestId: contestId, updatedAt: new Date().toISOString() }),
+        ).catch(() => {});
+      }
+      return NextResponse.json(
+        {
+          ok: true,
+          problems: detailed,
+          linkedPolygonContestId: detailed.length > 0 ? contestId : undefined,
+        },
+        { headers: NO_STORE },
+      );
     } catch (err) {
       if (err instanceof PolygonApiError) {
         return NextResponse.json({ ok: false, error: err.message }, { status: polygonErrorStatus(err), headers: NO_STORE });
