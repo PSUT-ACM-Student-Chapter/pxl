@@ -9,6 +9,8 @@ import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
 import { Badge, Button, ButtonLink, Card } from "@/components/ui";
+import { SubTabs } from "@/components/ui/SubTabs";
+import { Switch } from "@/components/ui/Switch";
 import {
   computeEffectiveFreezeMinutes,
   evaluateFreezeChangeImpact,
@@ -23,6 +25,7 @@ import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
 import type { SmartPollStore } from "./_hooks/useSmartPoll";
 import { useStudioLazySections } from "./_hooks/useStudioLazySections";
+import { BalloonRulesCard } from "./_components/BalloonRulesCard";
 import type { NativeEngineSummaryData } from "./NativeEnginePanel";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
@@ -75,11 +78,16 @@ import { DEFAULT_STANDINGS_POLICY, type IcpcStandingsPolicy } from "@/lib/icpc-s
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import {
   evaluateStudioFlow,
+  parseProblemsSubTab,
   parseStudioTab,
+  parseTeamsSubTab,
   resolveLegacyStudioTarget,
   summarizeModelSolutions,
   type InfraSubTab,
+  type ProblemsSubTab,
+  type SettingsSubTab,
   type StudioTab,
+  type TeamsSubTab,
 } from "@/lib/icpc-studio-flow";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
 import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
@@ -148,6 +156,9 @@ const isLightHex = isLightBalloonHex;
 export function AdminContestStudio({
   initialTab = "overview",
   initialInfraSub = "engine",
+  initialSettingsSub,
+  initialProblemsSub,
+  initialTeamsSub,
   initialAnchor = null,
   initialLoadedSections = [],
   arrivedFromFlow = false,
@@ -197,6 +208,9 @@ export function AdminContestStudio({
 }: {
   initialTab?: StudioTab;
   initialInfraSub?: InfraSubTab;
+  initialSettingsSub?: SettingsSubTab;
+  initialProblemsSub?: ProblemsSubTab;
+  initialTeamsSub?: TeamsSubTab;
   initialAnchor?: string | null;
   initialLoadedSections?: StudioSectionKey[];
   arrivedFromFlow?: boolean;
@@ -391,30 +405,134 @@ export function AdminContestStudio({
     const decidedSet = new Set(decidedJudgeReqIds);
     return source.filter((r) => !decidedSet.has(r.id));
   }, [liveTelemetry, initialJudgeRequests.pending, decidedJudgeReqIds]);
-  const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
-    initialAnchor === "studio-problems-import" || problems.length === 0 ? "polygon" : "none",
+  const [problemsView, setProblemsView] = useState<ProblemsSubTab>(
+    initialProblemsSub ??
+      (initialAnchor === "studio-problems-import" || problems.length === 0 ? "import" : "problemset"),
   );
-  const [teamsView, setTeamsView] = useState<"roster" | "import" | "checkin">(
-    initialAnchor === "studio-checkin"
-      ? "checkin"
-      : initialAnchor === "studio-teams-import"
-        ? "import"
-        : initialAnchor === "studio-teams-roster"
-          ? "roster"
-          : teams.length === 0
-            ? "import"
-            : "roster",
+  const [problemDrawer, setProblemDrawer] = useState<"polygon" | "upload">("polygon");
+  const [teamsView, setTeamsView] = useState<TeamsSubTab>(
+    initialTeamsSub ??
+      (initialAnchor === "studio-checkin"
+        ? "checkin"
+        : initialAnchor === "studio-teams-import"
+          ? "import"
+          : initialAnchor === "studio-teams-roster"
+            ? "roster"
+            : teams.length === 0
+              ? "import"
+              : "roster"),
   );
   const [walkInOpen, setWalkInOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<"schedule" | "policy" | "adjustments" | "audit">(
-    initialAnchor === "studio-domjudge-link"
-      ? "policy"
-      : initialAnchor === "studio-adjustments"
-        ? "adjustments"
-        : initialAnchor === "studio-audit-log"
-          ? "audit"
-          : "schedule",
+  const [settingsView, setSettingsView] = useState<SettingsSubTab>(
+    initialSettingsSub ??
+      (initialAnchor === "studio-format-registration"
+        ? "registration"
+        : initialAnchor === "studio-domjudge-link" ||
+            initialAnchor === "studio-adjustments" ||
+            initialAnchor === "studio-balloon-rules"
+          ? "policy"
+          : initialAnchor === "studio-audit-log"
+            ? "audit"
+            : "general"),
   );
+  // Optimistic instant-save toggles for Settings boolean controls
+  const [optPromoteBanner, setOptPromoteBanner] = useState(contest.promoteInBanner);
+  const [optBlockPostAc, setOptBlockPostAc] = useState(contest.blockPostAcSubmissions);
+  const [optShowSubDetails, setOptShowSubDetails] = useState(contest.showSubmissionDetails);
+  const [settingsSwitchState, setSettingsSwitchState] = useState<
+    Record<"promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails", { status: "idle" | "saving" | "saved"; error: string | null }>
+  >({
+    promoteInBanner: { status: "idle", error: null },
+    blockPostAcSubmissions: { status: "idle", error: null },
+    showSubmissionDetails: { status: "idle", error: null },
+  });
+  const settingsSavingRef = useRef<Record<"promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails", boolean>>({
+    promoteInBanner: false,
+    blockPostAcSubmissions: false,
+    showSubmissionDetails: false,
+  });
+  const settingsSwitchTimersRef = useRef<Partial<Record<"promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails", ReturnType<typeof setTimeout>>>>({});
+  const studioMountedRef = useRef(true);
+
+  useEffect(() => {
+    if (settingsSavingRef.current.promoteInBanner) return;
+    const t = setTimeout(() => setOptPromoteBanner(contest.promoteInBanner), 0);
+    return () => clearTimeout(t);
+  }, [contest.promoteInBanner]);
+
+  useEffect(() => {
+    if (settingsSavingRef.current.blockPostAcSubmissions) return;
+    const t = setTimeout(() => setOptBlockPostAc(contest.blockPostAcSubmissions), 0);
+    return () => clearTimeout(t);
+  }, [contest.blockPostAcSubmissions]);
+
+  useEffect(() => {
+    if (settingsSavingRef.current.showSubmissionDetails) return;
+    const t = setTimeout(() => setOptShowSubDetails(contest.showSubmissionDetails), 0);
+    return () => clearTimeout(t);
+  }, [contest.showSubmissionDetails]);
+
+  useEffect(() => {
+    studioMountedRef.current = true;
+    const timers = settingsSwitchTimersRef.current;
+    return () => {
+      studioMountedRef.current = false;
+      Object.values(timers).forEach((t) => {
+        if (t) clearTimeout(t);
+      });
+    };
+  }, []);
+
+  async function toggleContestBoolSetting(
+    key: "promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails",
+    nextVal: boolean,
+  ) {
+    if (settingsSavingRef.current[key]) return;
+    const prevVal =
+      key === "promoteInBanner"
+        ? optPromoteBanner
+        : key === "blockPostAcSubmissions"
+          ? optBlockPostAc
+          : optShowSubDetails;
+    const setVal =
+      key === "promoteInBanner"
+        ? setOptPromoteBanner
+        : key === "blockPostAcSubmissions"
+          ? setOptBlockPostAc
+          : setOptShowSubDetails;
+
+    settingsSavingRef.current[key] = true;
+    setVal(nextVal);
+    setSettingsSwitchState((s) => ({ ...s, [key]: { status: "saving", error: null } }));
+    try {
+      const res = await updateIcpcContestSettingsAction(contest.slug, { [key]: nextVal });
+      if (!studioMountedRef.current) return;
+      if (!res.ok) {
+        setVal(prevVal);
+        setSettingsSwitchState((s) => ({
+          ...s,
+          [key]: { status: "idle", error: res.error ?? "Could not save setting." },
+        }));
+        return;
+      }
+      setSettingsSwitchState((s) => ({ ...s, [key]: { status: "saved", error: null } }));
+      const prevTimer = settingsSwitchTimersRef.current[key];
+      if (prevTimer) clearTimeout(prevTimer);
+      settingsSwitchTimersRef.current[key] = setTimeout(() => {
+        if (!studioMountedRef.current) return;
+        setSettingsSwitchState((s) => ({ ...s, [key]: { ...s[key], status: "idle" } }));
+      }, 1800);
+    } catch {
+      if (!studioMountedRef.current) return;
+      setVal(prevVal);
+      setSettingsSwitchState((s) => ({
+        ...s,
+        [key]: { status: "idle", error: "Network error while saving setting." },
+      }));
+    } finally {
+      settingsSavingRef.current[key] = false;
+    }
+  }
   const [contestDayMode, setContestDayMode] = useState<ContestDayModeConfig>(initialContestDayMode);
   useEffect(() => {
     const t = setTimeout(() => setContestDayMode(initialContestDayMode), 0);
@@ -440,7 +558,13 @@ export function AdminContestStudio({
     ) {
       void ensureSection("forms");
     } else if (tab === "settings") {
-      if (!linkedForm && canManageForms && !lazySections.loaded.forms && !lazySections.errors.forms) {
+      if (
+        settingsView === "registration" &&
+        !linkedForm &&
+        canManageForms &&
+        !lazySections.loaded.forms &&
+        !lazySections.errors.forms
+      ) {
         void ensureSection("forms");
       }
       if (settingsView === "audit" && !lazySections.loaded.audit && !lazySections.errors.audit) {
@@ -584,7 +708,7 @@ export function AdminContestStudio({
       }
     }, 100);
     return () => clearInterval(retryId);
-  }, [tab, infraSub, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
+  }, [tab, infraSub, problemsView, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -598,15 +722,41 @@ export function AdminContestStudio({
             ? resolveLegacyStudioTarget("overview", rawAnchor, rawSub)
             : null;
         const resolved =
-          legacyAnchorTarget && legacyAnchorTarget.tab === "infra"
+          legacyAnchorTarget && legacyAnchorTarget.tab !== "overview"
             ? legacyAnchorTarget
             : resolveLegacyStudioTarget(parsedTab ?? initialTab, rawAnchor, rawSub);
         setTab(resolved.tab);
         if (resolved.tab === "infra") {
           setInfraSub(resolved.infraSub ?? "engine");
+        } else if (resolved.tab === "settings") {
+          setSettingsView(resolved.settingsSub ?? "general");
+        } else if (resolved.tab === "problems") {
+          const parsedP = parseProblemsSubTab(rawSub);
+          if (parsedP) {
+            setProblemsView(parsedP);
+          } else if (resolved.anchorId === "studio-problems-import") {
+            setProblemsView("import");
+            setProblemDrawer("polygon");
+          } else if (resolved.anchorId === "studio-problems-list") {
+            setProblemsView("problemset");
+          }
+        } else if (resolved.tab === "teams") {
+          const parsedT = parseTeamsSubTab(rawSub);
+          if (parsedT) {
+            setTeamsView(parsedT);
+          } else if (resolved.anchorId === "studio-teams-import") {
+            setTeamsView("import");
+          } else if (resolved.anchorId === "studio-teams-roster") {
+            setTeamsView("roster");
+          } else if (resolved.anchorId === "studio-checkin") {
+            setTeamsView("checkin");
+          }
         }
         if (resolved.anchorId === "studio-domjudge-ops") {
           setDomjudgeOpsOpen(true);
+        }
+        if (resolved.anchorId) {
+          setPendingJump((prev) => ({ anchorId: resolved.anchorId, nonce: prev.nonce + 1 }));
         }
       } catch {
         // Ignore URL parsing errors
@@ -652,12 +802,11 @@ export function AdminContestStudio({
     }
   }
 
-  function selectInfraSub(nextSub: InfraSubTab) {
+  function syncSubTabUrl(tabName: StudioTab, nextSub: string) {
     setPendingJump((prev) => ({ anchorId: null, nonce: prev.nonce }));
-    setInfraSub(nextSub);
     try {
       const url = new URL(window.location.href);
-      url.searchParams.set("tab", "infra");
+      url.searchParams.set("tab", tabName);
       url.searchParams.set("sub", nextSub);
       url.searchParams.delete("anchor");
       window.history.replaceState(window.history.state, "", `${url.pathname}?${url.searchParams.toString()}`);
@@ -666,19 +815,49 @@ export function AdminContestStudio({
     }
   }
 
+  function selectInfraSub(nextSub: InfraSubTab) {
+    setInfraSub(nextSub);
+    syncSubTabUrl("infra", nextSub);
+  }
+
+  function selectProblemsSub(nextSub: ProblemsSubTab) {
+    setProblemsView(nextSub);
+    syncSubTabUrl("problems", nextSub);
+  }
+
+  function selectTeamsSub(nextSub: TeamsSubTab) {
+    setTeamsView(nextSub);
+    syncSubTabUrl("teams", nextSub);
+  }
+
+  function selectSettingsSub(nextSub: SettingsSubTab) {
+    setSettingsView(nextSub);
+    syncSubTabUrl("settings", nextSub);
+  }
+
   function jumpToStudioSection(targetTab: StudioTab, anchorId?: string, explicitInfraSub?: InfraSubTab) {
     const resolved = resolveLegacyStudioTarget(targetTab, anchorId, explicitInfraSub);
     selectTab(resolved.tab, resolved.infraSub ?? explicitInfraSub);
     const safeAnchor = resolved.anchorId;
-    if (safeAnchor === "studio-problems-import") setProblemDrawer("polygon");
+    if (safeAnchor === "studio-problems-import") {
+      setProblemsView("import");
+      setProblemDrawer("polygon");
+    }
+    if (safeAnchor === "studio-problems-list") setProblemsView("problemset");
     if (safeAnchor === "studio-teams-import") setTeamsView("import");
     if (safeAnchor === "studio-teams-roster") setTeamsView("roster");
     if (safeAnchor === "studio-checkin") setTeamsView("checkin");
     if (safeAnchor === "studio-domjudge-ops") setDomjudgeOpsOpen(true);
-    if (safeAnchor === "studio-schedule") setSettingsView("schedule");
-    if (safeAnchor === "studio-domjudge-link") setSettingsView("policy");
-    if (safeAnchor === "studio-adjustments") setSettingsView("adjustments");
-    if (safeAnchor === "studio-audit-log") setSettingsView("audit");
+    if (resolved.tab === "settings" && resolved.settingsSub) {
+      setSettingsView(resolved.settingsSub);
+    } else {
+      if (safeAnchor === "studio-schedule") setSettingsView("general");
+      if (safeAnchor === "studio-format-registration") setSettingsView("registration");
+      if (safeAnchor === "studio-domjudge-link" || safeAnchor === "studio-adjustments" || safeAnchor === "studio-balloon-rules") {
+        setSettingsView("policy");
+      }
+      if (safeAnchor === "studio-audit-log") setSettingsView("audit");
+    }
     if (safeAnchor) {
       setPendingJump((prev) => ({ anchorId: safeAnchor, nonce: prev.nonce + 1 }));
     }
@@ -3372,54 +3551,64 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-5">
-          {/* Compact Import & Verify Bar */}
-          <div id="studio-problems-import" className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
-            <div>
-              <p className="font-pixel text-xs text-title">PROBLEMSET ({problems.length})</p>
-              <p className="font-term text-sm text-ink/70">
-                Pull from Polygon or upload ZIPs — packages auto-sync to DOMjudge and verify model solutions.
+          <SubTabs
+            label="Problems sections"
+            activeId={problemsView}
+            onChange={selectProblemsSub}
+            tabIdPrefix="problems-tab"
+            panelIdPrefix="problems-panel"
+            tabs={[
+              { id: "problemset", icon: "📚", label: "Problemset", count: problems.length },
+              { id: "import", icon: "⚡", label: "Import (Polygon / ZIP)" },
+            ]}
+            trailing={
+              Boolean(contest.domjudgeContestId) &&
+              domjudge.ok &&
+              topModelsSummary.runnable > 0 &&
+              (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={runningAllModels || pending || runningModelProblemId !== null}
+                  onClick={() => void handleRunAllModels()}
+                >
+                  {runningAllModels ? "Verifying…" : "▶ Verify all models"}
+                </Button>
+              ) : undefined
+            }
+          />
+
+          {problemsView === "import" && (
+          <div id="problems-panel-import" role="tabpanel" aria-labelledby="problems-tab-import" className="space-y-4">
+          <Card id="studio-problems-import" padding="sm" className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="font-mono text-xs font-bold text-title">Choose Import Source</p>
+              <p className="text-xs text-ink/70">
+                Pull built Linux packages directly from Codeforces Polygon or upload Polygon/Kattis ZIPs.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
+            <div className="inline-flex rounded-[2px] border border-line-soft bg-panel p-0.5" role="group" aria-label="Import source">
+              <Button
                 type="button"
-                onClick={() =>
-                  setProblemDrawer((v) => (v === "polygon" ? "none" : "polygon"))
-                }
-                className={problemDrawer === "polygon" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+                size="sm"
+                variant={problemDrawer === "polygon" ? "primary" : "ghost"}
+                aria-pressed={problemDrawer === "polygon"}
+                onClick={() => setProblemDrawer("polygon")}
               >
-                {problemDrawer === "polygon" ? "✕ CLOSE POLYGON" : "⚡ PULL FROM POLYGON"}
-              </button>
-              <button
+                ⚡ Pull from Polygon
+              </Button>
+              <Button
                 type="button"
-                onClick={() =>
-                  setProblemDrawer((v) => (v === "upload" ? "none" : "upload"))
-                }
-                className={problemDrawer === "upload" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+                size="sm"
+                variant={problemDrawer === "upload" ? "primary" : "ghost"}
+                aria-pressed={problemDrawer === "upload"}
+                onClick={() => setProblemDrawer("upload")}
               >
-                {problemDrawer === "upload" ? "✕ CLOSE UPLOAD" : "📦 UPLOAD ZIP"}
-              </button>
-              {Boolean(contest.domjudgeContestId) &&
-                domjudge.ok &&
-                topModelsSummary.runnable > 0 &&
-                (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) && (
-                  <button
-                    type="button"
-                    disabled={runningAllModels || pending || runningModelProblemId !== null}
-                    onClick={() => void handleRunAllModels()}
-                    className="btn btn-primary text-xs"
-                  >
-                    {runningAllModels ? "VERIFYING…" : "▶ VERIFY ALL MODELS"}
-                  </button>
-                )}
+                📦 Upload ZIP
+              </Button>
             </div>
-          </div>
-
-          <BalloonPaletteBulkEditor
-            slug={contest.slug}
-            problems={problems}
-            onNotify={notify}
-          />
+          </Card>
 
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
           {problemDrawer === "polygon" && (() => {
@@ -3808,6 +3997,27 @@ export function AdminContestStudio({
               </div>
             </div>
           )}
+          </div>
+          )}
+
+          {problemsView === "problemset" && (
+          <div id="problems-panel-problemset" role="tabpanel" aria-labelledby="problems-tab-problemset" className="space-y-5">
+          {problems.length === 0 && (
+            <Card padding="md" className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-sm font-semibold text-title">No problems imported yet</p>
+                <p className="text-xs text-ink/70">Pull directly from Codeforces Polygon or upload ZIP packages to get started.</p>
+              </div>
+              <Button type="button" variant="primary" size="sm" onClick={() => setProblemsView("import")}>
+                ⚡ Go to Import (Polygon / ZIP)
+              </Button>
+            </Card>
+          )}
+          <BalloonPaletteBulkEditor
+            slug={contest.slug}
+            problems={problems}
+            onNotify={notify}
+          />
 
           {/* Unsynced Problems 1-Click DOMjudge Sync Banner */}
           {(() => {
@@ -4581,6 +4791,8 @@ export function AdminContestStudio({
               );
             })}
           </div>
+          </div>
+          )}
         </div>
       )}
 
@@ -4588,44 +4800,40 @@ export function AdminContestStudio({
       {tab === "teams" && (
         <div className="space-y-5">
           {/* Sub-View Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ["roster", `Roster (${teams.length})`],
-                  ["import", "Import & Register"],
-                  ["checkin", "Lab Check-in"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
+          <SubTabs
+            label="Teams & Seats sections"
+            activeId={teamsView}
+            onChange={selectTeamsSub}
+            tabIdPrefix="teams-tab"
+            panelIdPrefix="teams-panel"
+            tabs={[
+              { id: "roster", icon: "📋", label: "Roster", count: teams.length },
+              { id: "import", icon: "➕", label: "Add / Import" },
+              { id: "checkin", icon: "🪑", label: "Lab Check-In" },
+            ]}
+            trailing={
+              <>
+                <Button
                   type="button"
-                  onClick={() => setTeamsView(id)}
-                  className={`border px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
-                    teamsView === id
-                      ? "border-line bg-acm text-white"
-                      : "border-line/40 bg-surface text-ink hover:border-line"
-                  }`}
+                  size="sm"
+                  variant={walkInOpen ? "selected" : "secondary"}
+                  aria-expanded={walkInOpen}
+                  onClick={() => setWalkInOpen((v) => !v)}
                 >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setWalkInOpen((v) => !v)}
-                className={walkInOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
-              >
-                {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
-              </button>
-              {teams.length > 0 && (
-                <Link href={`/icpc/${encodeURIComponent(contest.slug)}/print`} className="btn btn-primary text-xs">
-                  PRINT ALL PACKETS ↗
-                </Link>
-              )}
-            </div>
-          </div>
+                  {walkInOpen ? "✕ Close Walk-In" : "+ Walk-In & Print"}
+                </Button>
+                {teams.length > 0 && (
+                  <ButtonLink
+                    href={`/icpc/${encodeURIComponent(contest.slug)}/print`}
+                    variant="primary"
+                    size="sm"
+                  >
+                    Print packets ↗
+                  </ButtonLink>
+                )}
+              </>
+            }
+          />
 
           {/* Quick Walk-In & Print (collapsible) */}
           {walkInOpen && (
@@ -4697,6 +4905,7 @@ export function AdminContestStudio({
 
           {/* Forms Importer + CSV Importer */}
           {teamsView === "import" && (
+          <div id="teams-panel-import" role="tabpanel" aria-labelledby="teams-tab-import">
           <div id="studio-teams-import" className="scroll-mt-24 grid gap-6 xl:grid-cols-2">
             <form
               onSubmit={(e) => {
@@ -5071,11 +5280,13 @@ export function AdminContestStudio({
               )}
             </div>
           </div>
+          </div>
           )}
 
           {/* Live Lab Check-In Desk Grid */}
           {teamsView === "checkin" && (
-            teams.length > 0 ? (
+            <div id="teams-panel-checkin" role="tabpanel" aria-labelledby="teams-tab-checkin">
+            {teams.length > 0 ? (
               <LabCheckInGrid
                 teams={teams}
                 serverNowMs={serverNowMs}
@@ -5086,11 +5297,13 @@ export function AdminContestStudio({
               <div className="border-2 border-line bg-panel p-6 font-term text-base text-ink/70">
                 No teams registered yet. Import or add teams first to track lab check-ins.
               </div>
-            )
+            )}
+            </div>
           )}
 
           {/* Roster Table */}
           {teamsView === "roster" && (
+          <div id="teams-panel-roster" role="tabpanel" aria-labelledby="teams-tab-roster">
           <div id="studio-teams-roster" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
             {(nativeEngine?.judgeBackend ?? contest.judgeBackend) !== "native" &&
               !domjudge.skipped &&
@@ -5328,6 +5541,7 @@ export function AdminContestStudio({
               </table>
             </div>
           </div>
+          </div>
           )}
         </div>
       )}
@@ -5353,44 +5567,35 @@ export function AdminContestStudio({
           onNotify={notify}
           onSetFlash={setFlash}
           onRefresh={() => router.refresh()}
+          onOpenBalloonRules={() => jumpToStudioSection("settings", "studio-balloon-rules")}
         />
       )}
 
       {/* SETTINGS & RECOVERY */}
       {tab === "settings" && (
         <div className="space-y-5">
-          <div className="border border-line/30 bg-panel/70 px-4 py-2.5">
-            <p className="font-mono text-xs text-ink/75">
-              <strong>Settings &amp; Recovery</strong> — Schedule &amp; details, DOMjudge link &amp; IDE policy, penalty/DQ adjustments, and the contest audit log.
-            </p>
-          </div>
-          {/* Sub-View Bar (full-width spacious sections instead of cramped 2-col wall) */}
-          <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel px-4 py-2.5">
-            {(
-              [
-                ["schedule", "Schedule & Details"],
-                ["policy", "Judge & IDE Policy"],
-                ["adjustments", "Penalty Adjustments"],
-                ["audit", lazySections.loaded.audit ? `Audit Log (${auditLog.length})` : "Audit Log"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setSettingsView(id)}
-                className={`border px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
-                  settingsView === id
-                    ? "border-line bg-acm text-white"
-                    : "border-line/40 bg-surface text-ink hover:border-line"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SubTabs
+            label="Settings sections"
+            activeId={settingsView}
+            onChange={selectSettingsSub}
+            tabIdPrefix="settings-tab"
+            panelIdPrefix="settings-panel"
+            tabs={[
+              { id: "general", icon: "🗓", label: "General & Schedule" },
+              { id: "registration", icon: "📝", label: "Registration & Format" },
+              { id: "policy", icon: "⚖", label: "Penalties & Policy" },
+              {
+                id: "audit",
+                icon: "📜",
+                label: "Audit Log & Danger",
+                count: lazySections.loaded.audit ? auditLog.length : undefined,
+              },
+            ]}
+          />
 
           {settingsView === "audit" && (
-            <section id="studio-audit-log" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
+            <div id="settings-panel-audit" role="tabpanel" aria-labelledby="settings-tab-audit" className="space-y-5">
+            <section id="studio-audit-log" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-4">
               <div>
                 <h2 className="font-pixel text-sm text-title">
                   CONTEST AUDIT LOG{lazySections.loaded.audit ? ` (LATEST ${auditLog.length})` : ""}
@@ -5459,48 +5664,94 @@ export function AdminContestStudio({
                 </div>
               )}
             </section>
+
+            {/* Danger Zone · Delete Contest */}
+            <section className="rounded-[2px] border-2 border-signal bg-panel p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
+                  <p className="font-term text-sm text-ink/70">
+                    Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
+                    {contest.domjudgeContestId
+                      ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
+                      : ""}
+                  </p>
+                </div>
+                {!confirmDeleteOpen && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => {
+                      setDeleteSlugInput("");
+                      setConfirmDeleteOpen(true);
+                    }}
+                    className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
+                  >
+                    DELETE CONTEST
+                  </button>
+                )}
+              </div>
+
+              {confirmDeleteOpen && (
+                <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
+                  <p className="font-term text-sm text-ink">
+                    Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={deleteSlugInput}
+                      onChange={(e) => setDeleteSlugInput(e.target.value)}
+                      placeholder={contest.slug}
+                      autoComplete="off"
+                      className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmDeleteOpen(false);
+                        setDeleteSlugInput("");
+                      }}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending || deleteSlugInput.trim() !== contest.slug}
+                      onClick={() =>
+                        start(async () => {
+                          try {
+                            const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
+                            if (res.ok) {
+                              router.push("/icpc");
+                              router.refresh();
+                            } else {
+                              setFlash({ kind: "err", text: res.error });
+                            }
+                          } catch (err) {
+                            setFlash({
+                              kind: "err",
+                              text: err instanceof Error ? err.message : "Could not delete contest.",
+                            });
+                          }
+                        })
+                      }
+                      className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
+                    >
+                      {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+            </div>
           )}
 
-          {/* Contest Details & Schedule */}
-          {settingsView === "schedule" && (() => {
-            const draftStartMs = (() => {
-              if (!editStartsAtLocal) return contestStartsAtMs;
-              const d = new Date(editStartsAtLocal);
-              return Number.isNaN(d.getTime()) ? contestStartsAtMs : d.getTime();
-            })();
-            const parsedDurDraft = Number(editDurationInput);
-            const draftDurationMin =
-              editDurationInput.trim() !== "" && Number.isFinite(parsedDurDraft)
-                ? Math.max(15, Math.min(1440, Math.round(parsedDurDraft)))
-                : currentDurationMin;
-            const draftEndMs = draftStartMs + draftDurationMin * 60_000;
-            const maxDraftFreezeMin = Math.min(300, Math.max(0, draftDurationMin - 1));
-            const parsedFreezeDraft = Number(editFreezeInput);
-            const draftFreezeMin =
-              editFreezeInput.trim() !== "" && Number.isFinite(parsedFreezeDraft)
-                ? Math.max(0, Math.min(maxDraftFreezeMin, Math.round(parsedFreezeDraft)))
-                : contest.freezeMinutesBeforeEnd;
-            const draftFreezeAtIso =
-              editFreezeMode === "at_time" && editFreezeAtLocal
-                ? (() => {
-                    const d = new Date(editFreezeAtLocal);
-                    return Number.isNaN(d.getTime()) ? null : d.toISOString();
-                  })()
-                : null;
-            const draftFreezeResolved = resolveScheduledFreezeStartMs(
-              draftEndMs,
-              editFreezeMode === "duration" ? draftFreezeMin : 0,
-              draftFreezeAtIso,
-            );
-            const draftFreezeEffMin = computeEffectiveFreezeMinutes(
-              draftEndMs,
-              draftFreezeResolved.freezeStartsAtMs,
-            );
-
-            return (
-          <div className="space-y-5">
-          {/* Format & Registration (Simple Team / Solo / Both + Linked Arena Form) */}
-          <section id="studio-format-registration" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
+          {/* Registration & Format (Simple Team / Solo / Both + Linked Arena Form) */}
+          {settingsView === "registration" && (
+          <div id="settings-panel-registration" role="tabpanel" aria-labelledby="settings-tab-registration">
+          <section id="studio-format-registration" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-pixel text-sm text-title">FORMAT &amp; REGISTRATION</h2>
@@ -5739,61 +5990,88 @@ export function AdminContestStudio({
               )}
             </div>
 
-            <div className="border-t border-line-soft pt-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-term text-sm font-semibold uppercase text-ink/75">
-                    Promote in top banner
-                  </p>
-                  {contest.promoteInBanner &&
-                    (contest.status === "scheduled" || contest.status === "running") && (
-                      <Badge tone="success" className="uppercase">
-                        Active
-                      </Badge>
-                    )}
-                </div>
-                <p className="font-mono text-xs text-ink/65">
-                  {contest.status === "scheduled" || contest.status === "running"
-                    ? "Shows a slim 1-line heads-up in the single site-wide banner slot. Auto-hides once a student registers, dismisses it, or registration closes."
-                    : "Available once the contest is Scheduled or Live (always off for drafts and ended contests so internal tests never leak site-wide)."}
-                </p>
-                {!canGlobalManage && (
+            <div className="border-t border-line-soft pt-4">
+              {canGlobalManage ? (
+                <Switch
+                  checked={optPromoteBanner}
+                  disabled={
+                    !optPromoteBanner &&
+                    contest.status !== "scheduled" &&
+                    contest.status !== "running"
+                  }
+                  saving={settingsSwitchState.promoteInBanner.status === "saving"}
+                  saved={settingsSwitchState.promoteInBanner.status === "saved"}
+                  error={settingsSwitchState.promoteInBanner.error}
+                  label={
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <span>Promote in top banner</span>
+                      {optPromoteBanner &&
+                        (contest.status === "scheduled" || contest.status === "running") && (
+                          <Badge tone="success" className="uppercase">
+                            Active
+                          </Badge>
+                        )}
+                    </span>
+                  }
+                  description={
+                    contest.status === "scheduled" || contest.status === "running"
+                      ? "Shows a slim 1-line heads-up in the single site-wide banner slot. Auto-hides once a student registers, dismisses it, or registration closes."
+                      : "Available once the contest is Scheduled or Live (always off for drafts and ended contests so internal tests never leak site-wide)."
+                  }
+                  onChange={(next) => void toggleContestBoolSetting("promoteInBanner", next)}
+                />
+              ) : (
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-title">Promote in top banner</p>
                   <p className="font-mono text-[11px] text-ink/60">
                     Requires global <code>icpc.manage</code> permission to toggle the site-wide top banner.
                   </p>
-                )}
-              </div>
-              {canGlobalManage && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={
-                    pending ||
-                    (!contest.promoteInBanner &&
-                      contest.status !== "scheduled" &&
-                      contest.status !== "running")
-                  }
-                  aria-pressed={contest.promoteInBanner}
-                  onClick={() =>
-                    runAction(() =>
-                      updateIcpcContestSettingsAction(contest.slug, {
-                        promoteInBanner: !contest.promoteInBanner,
-                      }),
-                    )
-                  }
-                >
-                  {pending
-                    ? "Saving…"
-                    : contest.promoteInBanner
-                      ? "Remove from banner"
-                      : "Promote in top banner"}
-                </Button>
+                </div>
               )}
             </div>
           </section>
+          </div>
+          )}
 
-          <section id="studio-schedule" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
+          {/* Contest Details & Schedule */}
+          {settingsView === "general" && (() => {
+            const draftStartMs = (() => {
+              if (!editStartsAtLocal) return contestStartsAtMs;
+              const d = new Date(editStartsAtLocal);
+              return Number.isNaN(d.getTime()) ? contestStartsAtMs : d.getTime();
+            })();
+            const parsedDurDraft = Number(editDurationInput);
+            const draftDurationMin =
+              editDurationInput.trim() !== "" && Number.isFinite(parsedDurDraft)
+                ? Math.max(15, Math.min(1440, Math.round(parsedDurDraft)))
+                : currentDurationMin;
+            const draftEndMs = draftStartMs + draftDurationMin * 60_000;
+            const maxDraftFreezeMin = Math.min(300, Math.max(0, draftDurationMin - 1));
+            const parsedFreezeDraft = Number(editFreezeInput);
+            const draftFreezeMin =
+              editFreezeInput.trim() !== "" && Number.isFinite(parsedFreezeDraft)
+                ? Math.max(0, Math.min(maxDraftFreezeMin, Math.round(parsedFreezeDraft)))
+                : contest.freezeMinutesBeforeEnd;
+            const draftFreezeAtIso =
+              editFreezeMode === "at_time" && editFreezeAtLocal
+                ? (() => {
+                    const d = new Date(editFreezeAtLocal);
+                    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+                  })()
+                : null;
+            const draftFreezeResolved = resolveScheduledFreezeStartMs(
+              draftEndMs,
+              editFreezeMode === "duration" ? draftFreezeMin : 0,
+              draftFreezeAtIso,
+            );
+            const draftFreezeEffMin = computeEffectiveFreezeMinutes(
+              draftEndMs,
+              draftFreezeResolved.freezeStartsAtMs,
+            );
+
+            return (
+          <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" className="space-y-5">
+          <section id="studio-schedule" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
               <p className="font-term text-base text-ink/70">
@@ -6057,9 +6335,16 @@ export function AdminContestStudio({
             );
           })()}
 
-          {/* Team Penalty, Category & Disqualification Adjustments */}
-          {settingsView === "adjustments" && (
-          <section id="studio-adjustments" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
+          {/* Balloon Delivery Rules, Team Penalty Adjustments & Judge Policy (under Penalties & Policy) */}
+          {settingsView === "policy" && (
+          <div id="settings-panel-policy" role="tabpanel" aria-labelledby="settings-tab-policy" className="space-y-5">
+          <BalloonRulesCard
+            contestSlug={contest.slug}
+            initialRules={contest.balloonRules}
+            pending={pending}
+            onRunAction={runAction}
+          />
+          <section id="studio-adjustments" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
               <p className="font-term text-base text-ink/70">
@@ -6272,11 +6557,9 @@ export function AdminContestStudio({
               </div>
             )}
           </section>
-          )}
 
           {/* Judge & Contest Policy */}
-          {settingsView === "policy" && (
-          <section className="rounded-[2px] border-2 border-line-soft bg-panel p-6 space-y-5">
+          <section className="rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-pixel text-sm text-title">Judge Link &amp; Contest Policy</h2>
@@ -6592,54 +6875,36 @@ export function AdminContestStudio({
               );
             })()}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Post-AC Re-Submissions</p>
-                <p className="font-term text-sm text-ink/70">
-                  {contest.blockPostAcSubmissions
+            <div className="border-t border-line-soft pt-4">
+              <Switch
+                checked={optBlockPostAc}
+                saving={settingsSwitchState.blockPostAcSubmissions.status === "saving"}
+                saved={settingsSwitchState.blockPostAcSubmissions.status === "saved"}
+                error={settingsSwitchState.blockPostAcSubmissions.error}
+                label="Block Post-AC Re-Submissions"
+                description={
+                  optBlockPostAc
                     ? "Blocked: once a team has an Accepted verdict on a problem, further submissions on that problem are rejected."
-                    : "Allowed with warning (ICPC default): teams get a confirmation warning, and later WA/TLE runs never revoke AC or add penalty."}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() =>
-                  runAction(() =>
-                    updateIcpcContestSettingsAction(contest.slug, {
-                      blockPostAcSubmissions: !contest.blockPostAcSubmissions,
-                    }),
-                  )
+                    : "Allowed with warning (ICPC default): teams get a confirmation warning, and later WA/TLE runs never revoke AC or add penalty."
                 }
-                className={`btn text-xs ${contest.blockPostAcSubmissions ? "btn-primary" : "btn-ghost"}`}
-              >
-                {contest.blockPostAcSubmissions ? "ALLOW WITH WARNING" : "BLOCK AFTER ACCEPTED"}
-              </button>
+                onChange={(next) => void toggleContestBoolSetting("blockPostAcSubmissions", next)}
+              />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Contestant Submission Details</p>
-                <p className="font-term text-sm text-ink/70">
-                  {contest.showSubmissionDetails
+            <div className="border-t border-line-soft pt-4">
+              <Switch
+                checked={optShowSubDetails}
+                saving={settingsSwitchState.showSubmissionDetails.status === "saving"}
+                saved={settingsSwitchState.showSubmissionDetails.status === "saved"}
+                error={settingsSwitchState.showSubmissionDetails.error}
+                label="Show Contestant Submission Details"
+                description={
+                  optShowSubDetails
                     ? "Enabled: teams can open their own submissions (code, verdict, time/memory, per-testcase status & sample I/O only — subject to the Policy Engine). Judges & admins always have full access."
-                    : "Disabled for teams: contestants only see verdict rows. Judges & admins still have full submission inspection access."}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() =>
-                  runAction(() =>
-                    updateIcpcContestSettingsAction(contest.slug, {
-                      showSubmissionDetails: !contest.showSubmissionDetails,
-                    }),
-                  )
+                    : "Disabled for teams: contestants only see verdict rows. Judges & admins still have full submission inspection access."
                 }
-                className={`btn text-xs ${contest.showSubmissionDetails ? "btn-primary" : "btn-ghost"}`}
-              >
-                {contest.showSubmissionDetails ? "HIDE FROM CONTESTANTS" : "SHOW TO CONTESTANTS"}
-              </button>
+                onChange={(next) => void toggleContestBoolSetting("showSubmissionDetails", next)}
+              />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
@@ -6752,89 +7017,7 @@ export function AdminContestStudio({
               </div>
             </div>
           </section>
-          )}
-
-          {/* Danger Zone · Delete Contest */}
-          {settingsView === "schedule" && (
-          <section className="border-2 border-signal bg-panel p-6 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
-                <p className="font-term text-sm text-ink/70">
-                  Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
-                  {contest.domjudgeContestId
-                    ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
-                    : ""}
-                </p>
-              </div>
-              {!confirmDeleteOpen && (
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => {
-                    setDeleteSlugInput("");
-                    setConfirmDeleteOpen(true);
-                  }}
-                  className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
-                >
-                  DELETE CONTEST
-                </button>
-              )}
-            </div>
-
-            {confirmDeleteOpen && (
-              <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
-                <p className="font-term text-sm text-ink">
-                  Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={deleteSlugInput}
-                    onChange={(e) => setDeleteSlugInput(e.target.value)}
-                    placeholder={contest.slug}
-                    autoComplete="off"
-                    className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
-                  />
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() => {
-                      setConfirmDeleteOpen(false);
-                      setDeleteSlugInput("");
-                    }}
-                    className="btn btn-ghost text-xs"
-                  >
-                    CANCEL
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pending || deleteSlugInput.trim() !== contest.slug}
-                    onClick={() =>
-                      start(async () => {
-                        try {
-                          const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
-                          if (res.ok) {
-                            router.push("/icpc");
-                            router.refresh();
-                          } else {
-                            setFlash({ kind: "err", text: res.error });
-                          }
-                        } catch (err) {
-                          setFlash({
-                            kind: "err",
-                            text: err instanceof Error ? err.message : "Could not delete contest.",
-                          });
-                        }
-                      })
-                    }
-                    className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
-                  >
-                    {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
+          </div>
           )}
         </div>
       )}
