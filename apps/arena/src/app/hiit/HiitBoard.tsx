@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { useActionState, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Window } from "@pxl/ui/window";
 import { Badge, Button, buttonClasses, ButtonLink, Card, FocusModeShell, Inset } from "@/components/ui";
@@ -8,12 +8,13 @@ import { FormResult } from "@/components/Flash";
 import { HiitCountdown } from "@/components/HiitCountdown";
 import { Markdown } from "@/components/Markdown";
 import { OpenInIdeLink, TrackedProblemLink } from "@/components/OpenInIdeLink";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
 import { SubmitButton } from "@/components/SubmitButton";
 import type { HiitDayView, HiitTodaySolver } from "@/lib/hiit";
 import { buildHiitCalendarSlots, buildHiitShareSummary } from "@/lib/hiit-rules";
 import { rankInk } from "@/lib/scoring";
 import { GP_BONUS_RATES } from "@/lib/shop-catalog";
-import { joinHiitEdition, syncHiitSolves, toggleHiitCheck, type HiitState } from "./actions";
+import { joinHiitEdition, recordHiitEngagement, syncHiitSolves, toggleHiitCheck, type HiitState } from "./actions";
 import { InviteFriendDialog } from "./InviteFriendDialog";
 
 function sourceBadge(d: HiitDayView): { label: string; tone: "info" | "warning" | "accent" | "neutral" } {
@@ -110,6 +111,8 @@ export function HiitBoard({
   const [inviteOpen, setInviteOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [shareCopyFailed, setShareCopyFailed] = useState(false);
+  const maxHintSentRef = useRef<Record<string, number>>({});
+  const editorialSentRef = useRef<Set<string>>(new Set());
 
   const selected = days.find((d) => d.id === selectedId) ?? latestUnlocked;
   const hasUnlocked = Boolean(selected?.unlocked);
@@ -139,6 +142,11 @@ export function HiitBoard({
       await navigator.clipboard.writeText(snippet);
       setShareCopyFailed(false);
       setShareCopied(true);
+      captureArenaEvent("hiit_share_copied", {
+        edition_id: editionId,
+        day_number: selected.dayNumber,
+        streak: myStats.streak,
+      });
       setTimeout(() => setShareCopied(false), 2200);
     } catch {
       setShareCopyFailed(true);
@@ -392,12 +400,25 @@ export function HiitBoard({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() =>
+                      onClick={() => {
+                        const nextCount = revealed < totalHints ? revealed + 1 : 0;
                         setRevealedByDay((prev) => ({
                           ...prev,
-                          [selected.id]: revealed < totalHints ? revealed + 1 : 0,
-                        }))
-                      }
+                          [selected.id]: nextCount,
+                        }));
+                        if (nextCount > revealed) {
+                          captureArenaEvent("hiit_hint_revealed", {
+                            edition_id: editionId,
+                            day_number: selected.dayNumber,
+                            hint_index: nextCount,
+                          });
+                          const prevSent = maxHintSentRef.current[selected.id] ?? 0;
+                          if (signedIn && !isTestUser && !readOnly && nextCount > prevSent) {
+                            maxHintSentRef.current[selected.id] = nextCount;
+                            void recordHiitEngagement({ dayId: selected.id, hintsRevealed: nextCount }).catch(() => {});
+                          }
+                        }
+                      }}
                     >
                       {revealed === 0
                         ? `💡 Hint (0/${totalHints})`
@@ -458,7 +479,21 @@ export function HiitBoard({
                 )}
 
                 {selected.editorial && (
-                  <details className="border-2 border-line bg-panel">
+                  <details
+                    key={selected.id}
+                    className="border-2 border-line bg-panel"
+                    onToggle={(e) => {
+                      if (!e.currentTarget.open) return;
+                      captureArenaEvent("hiit_editorial_opened", {
+                        edition_id: editionId,
+                        day_number: selected.dayNumber,
+                      });
+                      if (signedIn && !isTestUser && !readOnly && !editorialSentRef.current.has(selected.id)) {
+                        editorialSentRef.current.add(selected.id);
+                        void recordHiitEngagement({ dayId: selected.id, openedEditorial: true }).catch(() => {});
+                      }
+                    }}
+                  >
                     <summary className="cursor-pointer px-3 py-2 font-pixel text-[9px] text-title focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber">
                       📖 EDITORIAL / SOLUTION
                     </summary>

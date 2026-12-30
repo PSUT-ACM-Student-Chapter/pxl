@@ -697,3 +697,17 @@ test("apps/reviews strictly contains zero PostHog or @pxl/analytics references (
     `apps/reviews must NEVER import or reference PostHog/@pxl/analytics: ${violations.join(", ")}`,
   );
 });
+
+test("HIIT_ANALYTICS_EVENTS and buildHiitIdeFunnelHogQL align with PXL_EVENT_CATALOG", async () => {
+  const { HIIT_ANALYTICS_EVENTS } = await import("./events");
+  const { buildHiitIdeFunnelHogQL } = await import("./hogql");
+  const catalogNames = new Set(PXL_EVENT_CATALOG.map((e) => e.event));
+  for (const name of HIIT_ANALYTICS_EVENTS) {
+    assert.equal(catalogNames.has(name), true, `Missing ${name} from PXL_EVENT_CATALOG`);
+  }
+  const sql = buildHiitIdeFunnelHogQL(["timestamp >= now() - INTERVAL 30 DAY"]);
+  assert.equal(sql.includes("windowFunnel(86400)"), true);
+  assert.equal(sql.includes("properties.problem_source"), true);
+  assert.equal(sql.includes("'hiit'"), true);
+  assert.equal(sql.includes("cf_problem_solved"), true);
+});

@@ -16,8 +16,8 @@ import type {
   HiitRole,
   HiitSlotClaimRow,
 } from "@/lib/hiit";
+import type { HiitEditionAnalytics } from "@/lib/hiit-analytics";
 import { buildHiitCalendarSlots, hiitDayReadiness, hiitDraftStorageKey } from "@/lib/hiit-rules";
-import { rankInk } from "@/lib/scoring";
 import {
   bulkDeleteHiitDays,
   deleteEdition,
@@ -29,6 +29,7 @@ import {
 import { AddQuestionsDialog } from "./AddQuestionsDialog";
 import { EditorsPanel } from "./EditorsPanel";
 import { CreateEditionForm, EditDayForm, EditionSettingsForm, type DiscordChannelOption } from "./forms";
+import { HiitAnalyticsPanel } from "./HiitAnalyticsPanel";
 
 export type ManagedEditionSummary = {
   id: string;
@@ -47,6 +48,7 @@ export type ManagedEdition = {
   unlockedCount: number;
   leaderboardTotal: number;
   leaderboardTop: HiitLeader[];
+  analytics: HiitEditionAnalytics;
   editors: HiitEditorRow[];
   invites: HiitEditorInviteRow[];
   slotClaims: HiitSlotClaimRow[];
@@ -96,7 +98,7 @@ function sortDays(days: HiitDayView[], sortBy: DaySort): HiitDayView[] {
  * Calm Master-Detail workspace for HIIT campaigns:
  * Left sidebar = server-navigated edition picker (+ New Campaign for global leads);
  * Right pane = compact header + "+ Add Questions" dialog (Search/Single + persisted-draft Bulk Paste),
- * ClientTabs (Schedule Day 1..N calendar slots, Team & Invites, Settings, Dashboard), and spacious day editor.
+ * ClientTabs (Schedule Day 1..N calendar slots, Team & Invites, Settings, Analytics), and spacious day editor.
  */
 export function HiitWorkspace({
   editions,
@@ -104,6 +106,8 @@ export function HiitWorkspace({
   viewerUserId,
   canCreateEdition,
   canLookupByEmail,
+  canViewAdminGrowth = false,
+  analyticsStudioUrl = null,
   defaultStart,
   defaultEnd,
   memberReach,
@@ -116,6 +120,8 @@ export function HiitWorkspace({
   viewerUserId: string;
   canCreateEdition: boolean;
   canLookupByEmail: boolean;
+  canViewAdminGrowth?: boolean;
+  analyticsStudioUrl?: string | null;
   defaultStart: string;
   defaultEnd: string;
   memberReach?: { total: number; inApp: number; discord: number; emailBackup: number } | null;
@@ -625,117 +631,6 @@ export function HiitWorkspace({
     );
   };
 
-  const renderDashboardPanel = () => {
-    if (!current) return null;
-    const unlocked = localDays.filter((d) => d.unlocked);
-    const latest = unlocked.at(-1) ?? null;
-    const totalSolves = unlocked.reduce((n, d) => n + d.solvers, 0);
-    const totalOnTime = unlocked.reduce((n, d) => n + d.onTimeSolvers, 0);
-    const onTimePct = totalSolves > 0 ? Math.round((totalOnTime / totalSolves) * 100) : 0;
-    const maxDaySolvers = Math.max(1, ...unlocked.map((d) => d.solvers));
-    const topLeader = current.leaderboardTop[0] ?? null;
-
-    return (
-      <div className="space-y-5">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Card tone="default" padding="sm">
-            <p className="font-pixel text-[8px] text-ink/70">PARTICIPANTS</p>
-            <p className="mt-1.5 font-pixel text-lg text-title">{current.leaderboardTotal}</p>
-            <p className="mt-1 font-term text-base text-ink/75">solved ≥ 1 question</p>
-          </Card>
-          <Card tone="default" padding="sm">
-            <p className="font-pixel text-[8px] text-ink/70">LATEST DAY SOLVERS</p>
-            <p className="mt-1.5 font-pixel text-lg text-title">{latest ? latest.solvers : 0}</p>
-            <p className="mt-1 font-term text-base text-ink/75">
-              {latest ? `Day ${latest.dayNumber} (${latest.onTimeSolvers} on time)` : "no unlocked days yet"}
-            </p>
-          </Card>
-          <Card tone="default" padding="sm">
-            <p className="font-pixel text-[8px] text-ink/70">ON-TIME RATE</p>
-            <p className="mt-1.5 font-pixel text-lg text-title">{onTimePct}%</p>
-            <p className="mt-1 font-term text-base text-ink/75">
-              {totalOnTime} of {totalSolves} solves on time
-            </p>
-          </Card>
-          <Card tone="default" padding="sm">
-            <p className="font-pixel text-[8px] text-ink/70">TOP STREAK</p>
-            <p className="mt-1.5 font-pixel text-lg text-title">{topLeader ? `🔥 ${topLeader.streak}d` : "—"}</p>
-            <p className="mt-1 truncate font-term text-base text-ink/75">{topLeader ? topLeader.handle : "no leader yet"}</p>
-          </Card>
-        </div>
-
-        <Card tone="default" padding="md" className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="font-pixel text-[9px] text-title">DAY-BY-DAY ENGAGEMENT ({unlocked.length} UNLOCKED)</p>
-            <div className="flex items-center gap-3 font-term text-base text-ink/75">
-              <span><span className="mr-1 inline-block h-2.5 w-2.5 border border-line bg-phosphor" />On time</span>
-              <span><span className="mr-1 inline-block h-2.5 w-2.5 border border-line bg-acm" />Upsolved</span>
-            </div>
-          </div>
-          {unlocked.length === 0 ? (
-            <p className="font-term text-lg text-ink/70">&gt; no days have unlocked yet.</p>
-          ) : (
-            <ul className="space-y-2">
-              {unlocked.map((d) => {
-                const onTimeW = Math.round((d.onTimeSolvers / maxDaySolvers) * 100);
-                const upsolveW = Math.round(((d.solvers - d.onTimeSolvers) / maxDaySolvers) * 100);
-                return (
-                  <li key={d.id} className="grid items-center gap-2 sm:grid-cols-[12rem_1fr_5rem]">
-                    <span className="truncate text-xs font-semibold">
-                      <span className="mr-1.5 font-pixel text-[8px] text-ink/60">D{d.dayNumber}</span>
-                      {d.title}
-                    </span>
-                    <div className="flex h-4 w-full border border-line bg-panel">
-                      {onTimeW > 0 && <div className="h-full bg-phosphor" style={{ width: `${onTimeW}%` }} />}
-                      {upsolveW > 0 && <div className="h-full bg-acm" style={{ width: `${upsolveW}%` }} />}
-                    </div>
-                    <span className="text-right font-term text-base text-ink/80">
-                      {d.solvers} ({d.onTimeSolvers})
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Card>
-
-        {current.leaderboardTop.length > 0 && (
-          <Card tone="default" padding="md" className="space-y-2">
-            <p className="font-pixel text-[9px] text-title">TOP PARTICIPANTS</p>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[24rem] text-sm">
-                <thead>
-                  <tr className="text-left font-pixel text-[8px] text-ink/70">
-                    <th className="py-1.5 pr-2">#</th>
-                    <th className="py-1.5 pr-2">MEMBER</th>
-                    <th className="py-1.5 pr-2 text-right">ON TIME</th>
-                    <th className="py-1.5 pr-2 text-right">UPSOLVED</th>
-                    <th className="py-1.5 text-right">STREAK</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y-2 divide-ink/10">
-                  {current.leaderboardTop.map((row, i) => (
-                    <tr key={row.userId}>
-                      <td className="py-1.5 pr-2 font-pixel text-[8px] text-ink/65">{i + 1}</td>
-                      <td className="py-1.5 pr-2 font-semibold">
-                        <Link href={`/u/${encodeURIComponent(row.handle)}`} className="hover:underline" style={{ color: rankInk(row.rating) }}>
-                          {row.handle}
-                        </Link>
-                      </td>
-                      <td className="py-1.5 pr-2 text-right font-term text-lg font-semibold">{row.onTime}</td>
-                      <td className="py-1.5 pr-2 text-right font-term text-lg text-ink/75">{row.upsolved}</td>
-                      <td className="py-1.5 text-right font-term text-lg">🔥 {row.streak}d</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
-        )}
-      </div>
-    );
-  };
-
   const renderSettingsPanel = () => {
     if (!current || !isCoLead) return null;
     return (
@@ -970,11 +865,18 @@ export function HiitWorkspace({
                         ]
                       : []),
                     {
-                      id: "dashboard",
-                      label: "Dashboard",
+                      id: "analytics",
+                      label: "Analytics",
                       icon: "📊",
-                      count: current.leaderboardTotal,
-                      content: renderDashboardPanel(),
+                      count: current.analytics.funnel.solvers,
+                      content: (
+                        <HiitAnalyticsPanel
+                          analytics={current.analytics}
+                          leaderboardTop={current.leaderboardTop}
+                          canViewAdminGrowth={canViewAdminGrowth}
+                          analyticsStudioUrl={analyticsStudioUrl}
+                        />
+                      ),
                     },
                   ]}
                 />

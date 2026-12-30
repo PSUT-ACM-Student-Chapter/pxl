@@ -1,7 +1,8 @@
 import { randomInt } from "node:crypto";
 import { and, eq, gt, lt, lte, or } from "drizzle-orm";
 import { after } from "next/server";
-import { db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
+import { canonicalCfProblemKey, isCanonicalCfProblemKey, isIdeProblemSource } from "@pxl/ide-protocol/problem";
+import { codeRuns, db, icpcContests, icpcTeamMembers, icpcTeams, publicRuns } from "@/db";
 import { hmac } from "@/lib/crypto";
 import { isIcpcContestPriorityActive, verifyTeamSessionToken } from "@/lib/icpc";
 import { getGlobalTtlCache, getIcpcConfigGen } from "@/lib/icpc-runtime-cache";
@@ -257,7 +258,11 @@ export async function POST(request: Request) {
     fairnessToken = acquired.token;
   }
 
-  const { language, code, inputs } = parsed.data;
+  const { language, code, inputs, problemKey, problemSource } = parsed.data;
+  const normalizedSource = isIdeProblemSource(problemSource) ? problemSource : null;
+  const canonicalKey =
+    normalizedSource && normalizedSource !== "coach" && problemKey ? canonicalCfProblemKey(problemKey) : null;
+  const attributedProblemKey = isCanonicalCfProblemKey(canonicalKey) ? canonicalKey : null;
   let runResult: Awaited<ReturnType<typeof timedRun>>["result"] | undefined;
   try {
     // Enforce per-visitor and global hourly budgets purely in RAM (0 synchronous Postgres COUNT(*) queries).
@@ -309,9 +314,24 @@ export async function POST(request: Request) {
       teamId: activeTeamId,
     });
     runResult = result;
-    // Persist telemetry + occasional 30-day pruning asynchronously inside after() so the hot path does 0 public_runs DB I/O.
+    // Persist telemetry + occasional 30-day pruning asynchronously inside after() sequentially (1 pool conn max).
+    const signedInUserId = ideUser?.id && !ideUser.testExpiresAt ? ideUser.id : null;
     const persistTelemetry = async () => {
       await db.insert(publicRuns).values({ visitor, language, ok, ms }).catch(() => {});
+      if (signedInUserId) {
+        await db
+          .insert(codeRuns)
+          .values({
+            userId: signedInUserId,
+            language,
+            tests: inputs.length,
+            ok,
+            ms,
+            problemKey: attributedProblemKey,
+            source: normalizedSource,
+          })
+          .catch(() => {});
+      }
       if (randomInt(50) === 0) {
         await db.delete(publicRuns).where(lt(publicRuns.at, new Date(Date.now() - 31 * 86400_000))).catch(() => {});
       }

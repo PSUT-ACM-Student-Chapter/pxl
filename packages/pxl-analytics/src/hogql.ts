@@ -114,3 +114,33 @@ export async function runHogQLQuery(
     durationMs: Date.now() - startedAt,
   };
 }
+
+/**
+ * Build a bounded 24-hour ClickHouse `windowFunnel` HogQL query measuring HIIT → PXL IDE → CF Solve conversion.
+ * Shared across `apps/analytics` starter datasets and Arena analytics links so funnel semantics stay unified.
+ */
+export function buildHiitIdeFunnelHogQL(whereClauses: readonly string[]): string {
+  const filters = [
+    ...whereClauses,
+    "event IN ('arena_to_ide_clicked', 'ide_run', 'ide_code_copied', 'cf_problem_solved')",
+  ];
+  return `WITH per_person AS (
+  SELECT person_id,
+    windowFunnel(86400)(
+      toDateTime(timestamp),
+      event = 'arena_to_ide_clicked' AND coalesce(nullIf(toString(properties.problem_source), ''), nullIf(toString(properties.source_page), ''), '') = 'hiit',
+      event = 'ide_run' AND coalesce(toString(properties.problem_source), '') = 'hiit',
+      event = 'ide_code_copied' AND coalesce(toString(properties.problem_source), '') = 'hiit',
+      event = 'cf_problem_solved' AND coalesce(toString(properties.source), '') = 'hiit'
+    ) AS max_step
+  FROM events
+  WHERE ${filters.join(" AND ")}
+  GROUP BY person_id
+)
+SELECT countIf(max_step >= 1) AS step_0,
+  countIf(max_step >= 2) AS step_1,
+  countIf(max_step >= 3) AS step_2,
+  countIf(max_step >= 4) AS step_3
+FROM per_person
+LIMIT 1`;
+}

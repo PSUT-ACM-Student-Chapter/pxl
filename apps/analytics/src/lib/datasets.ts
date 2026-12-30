@@ -1,7 +1,8 @@
 // Curated Visual Builder dataset registry, safe parameterized HogQL/SQL compiler,
 // in-app dual-source join engine, and formula-injection-safe CSV serializer.
 
-import { PXL_EVENT_CATALOG } from "@pxl/analytics/events";
+import { HIIT_ANALYTICS_EVENTS, PXL_EVENT_CATALOG } from "@pxl/analytics/events";
+import { buildHiitIdeFunnelHogQL } from "@pxl/analytics/hogql";
 import { EXPERIMENT_CATALOG, getExperimentDefinition } from "@pxl/experiments";
 import { serializeCsv, type CsvCell } from "@pxl/server/csv";
 import type { AnalyticsQueryEngine } from "./sql-guard";
@@ -73,6 +74,7 @@ export type DatasetId =
   | "ph_arena_feature_roi"
   | "ph_gitgud_delta_outcomes"
   | "ph_arena_to_ide_funnel"
+  | "ph_hiit_ide_funnel"
   | "ph_ide_to_arena_acquisition"
   | "ph_discord_commands"
   | "pg_arena_solves_daily"
@@ -235,6 +237,15 @@ export const DATASET_CATALOG: readonly DatasetMeta[] = [
     source: "posthog",
     sourceLabel: "PostHog",
     description: "Cross-app progression from clicking Open in IDE on Arena to running code, copying, and solving on Codeforces.",
+    defaultViz: "funnel",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_hiit_ide_funnel",
+    label: "HIIT → PXL IDE → Solve Funnel (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Cross-app 24h conversion from opening a HIIT problem in PXL IDE to running code, copying, and solving on Codeforces.",
     defaultViz: "funnel",
     joinKey: "dimension",
   },
@@ -877,6 +888,7 @@ LIMIT 25`,
       // Cross-app pillar comparison across Arena + IDE: scope both numerator and denominator to Arena/IDE
       // and CROSS JOIN the 1-row active_base CTE instead of a scalar subquery inside GROUP BY.
       const { whereClauses, values } = buildHogqlFilters(days, { ratingTier: filters.ratingTier });
+      const hiitEventsSql = HIIT_ANALYTICS_EVENTS.map((e) => `'${e}'`).join(", ");
       const baseWhere = whereClauses.join(" AND ");
       const appScope = "coalesce(nullIf(toString(properties.app), ''), nullIf(toString(properties.pxl_app), ''), 'arena') IN ('arena', 'ide')";
       return {
@@ -895,7 +907,7 @@ tagged AS (
       event IN ('minidiv_hosted', 'minidiv_joined'), 'minidiv',
       event IN ('training_track_viewed', 'training_problem_checked', 'training_lecture_completed'), 'training',
       event = 'coach_action', 'coach',
-      event = 'hiit_checked_in', 'hiit',
+      event IN (${hiitEventsSql}), 'hiit',
       event = 'todo_task_changed', 'todo',
       event IN ('shop_viewed', 'shop_slot_selected', 'shop_item_previewed', 'shop_item_purchased', 'shop_item_equipped'), 'shop',
       event = 'team_action', 'teams',
@@ -912,7 +924,7 @@ tagged AS (
       'duel_challenged', 'duel_challenge_resolved', 'duel_resigned', 'duel_finished',
       'minidiv_hosted', 'minidiv_joined',
       'training_track_viewed', 'training_problem_checked', 'training_lecture_completed',
-      'coach_action', 'hiit_checked_in', 'todo_task_changed',
+      'coach_action', ${hiitEventsSql}, 'todo_task_changed',
       'shop_viewed', 'shop_slot_selected', 'shop_item_previewed', 'shop_item_purchased', 'shop_item_equipped',
       'team_action',
       'contest_hub_viewed', 'contest_action', 'contest_registered', 'contest_first_submit', 'icpc_submission_judged', 'ide_icpc_entered',
@@ -1025,6 +1037,19 @@ SELECT countIf(max_step >= 1) AS step_0,
   countIf(max_step >= 4) AS step_3
 FROM per_person
 LIMIT 1`,
+        hogqlValues: values,
+        xColumn: "step",
+        yColumns: ["users"],
+        funnelSteps: ["arena_to_ide_clicked", "ide_run", "ide_code_copied", "cf_problem_solved"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_hiit_ide_funnel": {
+      const { whereClauses, values } = buildHogqlFilters(days, { ratingTier: filters.ratingTier });
+      return {
+        engine: "hogql",
+        query: buildHiitIdeFunnelHogQL(whereClauses),
         hogqlValues: values,
         xColumn: "step",
         yColumns: ["users"],

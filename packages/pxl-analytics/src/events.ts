@@ -381,6 +381,30 @@ export const PXL_EVENT_CATALOG = [
     commonProperties: ["edition_id"],
   },
   {
+    event: "hiit_hint_revealed",
+    app: "arena",
+    label: "HIIT Hint Revealed",
+    category: "practice",
+    description: "Member revealed a progressive hint on an unlocked HIIT problem.",
+    commonProperties: ["edition_id", "day_number", "hint_index"],
+  },
+  {
+    event: "hiit_editorial_opened",
+    app: "arena",
+    label: "HIIT Editorial Opened",
+    category: "practice",
+    description: "Member opened the editorial/solution panel on an unlocked HIIT problem.",
+    commonProperties: ["edition_id", "day_number"],
+  },
+  {
+    event: "hiit_share_copied",
+    app: "arena",
+    label: "HIIT Share Summary Copied",
+    category: "community",
+    description: "Member copied their Wordle-style HIIT progress summary snippet to share.",
+    commonProperties: ["edition_id", "day_number", "streak"],
+  },
+  {
     event: "training_problem_checked",
     app: "arena",
     label: "Training Problem Checked",
@@ -1014,6 +1038,16 @@ export const PXL_EVENT_CATALOG = [
 ] as const satisfies readonly PxlEventDefinition[];
 
 export type PxlEventName = (typeof PXL_EVENT_CATALOG)[number]["event"];
+
+/** Canonical list of HIIT events across Arena for cross-app adoption & ROI dashboards. */
+export const HIIT_ANALYTICS_EVENTS = [
+  "hiit_checked_in",
+  "hiit_joined",
+  "hiit_friend_invited",
+  "hiit_hint_revealed",
+  "hiit_editorial_opened",
+  "hiit_share_copied",
+] as const satisfies readonly PxlEventName[];
 
 export function eventsForApp(app: AnalyticsApp): readonly PxlEventDefinition[] {
   return PXL_EVENT_CATALOG.filter((e) => e.app === app);

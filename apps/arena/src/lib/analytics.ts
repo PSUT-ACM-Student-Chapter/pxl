@@ -9,7 +9,6 @@ import {
   dailySolves,
   db,
   formResponses,
-  hiitChecks,
   memberKinds,
   minidivPlayers,
   notificationBatches,
@@ -42,6 +41,7 @@ import { cached } from "./cache";
 import { ratingBands } from "./chart-data";
 import { serverNow } from "./clock";
 import { visibleMember } from "./filters";
+import { hiitAdoptionSummary } from "./hiit";
 import { median } from "./scoring";
 import { currentSemester } from "./semesters";
 
@@ -220,7 +220,7 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
     [dailyR],
     [duelR],
     [minidivR],
-    [hiitR],
+    hiitR,
     [tournR],
     [codeRunR],
     [ideR],
@@ -268,11 +268,7 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
       .from(minidivPlayers)
       .innerJoin(users, eq(users.id, minidivPlayers.userId))
       .where(rangeSince ? and(realUser, gte(minidivPlayers.joinedAt, rangeSince)) : realUser),
-    db
-      .select({ active: sql<number>`count(distinct ${hiitChecks.userId})::int`, events: count() })
-      .from(hiitChecks)
-      .innerJoin(users, eq(users.id, hiitChecks.userId))
-      .where(rangeSince ? and(realUser, gte(hiitChecks.checkedAt, rangeSince)) : realUser),
+    hiitAdoptionSummary({ from: rangeSince, to: new Date(now) }),
     db
       .select({ active: sql<number>`count(distinct ${tournamentPlayers.userId})::int`, events: count() })
       .from(tournamentPlayers)
@@ -469,7 +465,7 @@ async function loadPlatformAnalytics(range: AnalyticsRange) {
     { label: "Daily Gud", active: dailyR.active, events: dailyR.events, unit: "solves", color: "var(--color-grape)" },
     { label: "Duels", active: duelR?.active ?? 0, events: duelR?.events ?? 0, unit: "duels", color: "var(--color-signal)" },
     { label: "Mini Divs", active: minidivR.active, events: minidivR.events, unit: "entries", color: "var(--color-acm-dark)" },
-    { label: "HIIT check-ins", active: hiitR.active, events: hiitR.events, unit: "checks", color: "var(--color-sky)" },
+    { label: "HIIT solves", active: hiitR.active, events: hiitR.events, unit: "solves", color: "var(--color-acm)" },
     { label: "Tournaments", active: tournR.active, events: tournR.events, unit: "regs", color: "var(--color-amber)" },
     { label: "Arena Runner", active: codeRunR.active, events: codeRunR.events, unit: "runs", color: "var(--color-navy)" },
     { label: "PXL IDE (public)", active: ideR.active, events: ideR.events, unit: "runs", color: "var(--color-crt)" },

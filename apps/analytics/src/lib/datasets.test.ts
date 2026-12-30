@@ -336,6 +336,7 @@ describe("validateWidgetQuerySpec", () => {
   it("accepts valid dataset, dual_join, and raw specs and rejects unknown datasets", () => {
     assert.equal(validateWidgetQuerySpec({ kind: "dataset", datasetId: "pg_arena_solves_daily" }).ok, true);
     assert.equal(validateWidgetQuerySpec({ kind: "dataset", datasetId: "ph_ide_time_to_first_run" }).ok, true);
+    assert.equal(validateWidgetQuerySpec({ kind: "dataset", datasetId: "ph_hiit_ide_funnel" }).ok, true);
     assert.equal(validateWidgetQuerySpec({ kind: "dataset", datasetId: "unknown_table" }).ok, false);
     assert.equal(
       validateWidgetQuerySpec({

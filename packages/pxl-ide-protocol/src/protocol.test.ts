@@ -186,3 +186,34 @@ test("problem handoff redacts private problems and rejects unsafe or unknown URL
   assert.equal(normalizeIdeProblemContext({ source: "gitgud", key: "   " }), null);
   assert.equal(new Set(IDE_PROBLEM_SOURCES).size, IDE_PROBLEM_SOURCES.length);
 });
+
+test("canonicalCfProblemKey and ideRunAttributionFromContext normalize keys and protect private slugs", async () => {
+  const { canonicalCfProblemKey, ideRunAttributionFromContext, isCanonicalCfProblemKey } = await import("./index");
+  assert.equal(canonicalCfProblemKey("1950C"), "1950-C");
+  assert.equal(canonicalCfProblemKey("1950-c"), "1950-C");
+  assert.equal(canonicalCfProblemKey("104500A1"), "104500-A1");
+  assert.equal(canonicalCfProblemKey("104500_b2"), "104500-B2");
+  assert.equal(canonicalCfProblemKey("   "), null);
+  assert.equal(isCanonicalCfProblemKey("1950-C"), true);
+  assert.equal(isCanonicalCfProblemKey("104500-A1"), true);
+  assert.equal(isCanonicalCfProblemKey("secret-slug"), false);
+
+  assert.deepEqual(
+    ideRunAttributionFromContext({ source: "hiit", key: "1950C" }),
+    { problemSource: "hiit", problemKey: "1950-C" },
+  );
+  assert.deepEqual(
+    ideRunAttributionFromContext({ source: "hiit", key: "104500A", isPrivate: true }),
+    { problemSource: "hiit", problemKey: "104500-A" },
+  );
+  // Coach or private non-CF problem titles/slugs are never attached to code_runs.
+  assert.deepEqual(
+    ideRunAttributionFromContext({ source: "coach", key: "secret-drill-1", isPrivate: true }),
+    { problemSource: "coach" },
+  );
+  assert.deepEqual(
+    ideRunAttributionFromContext({ source: "hiit", key: "private-internal-slug", isPrivate: true }),
+    { problemSource: "hiit" },
+  );
+  assert.deepEqual(ideRunAttributionFromContext(null), {});
+});

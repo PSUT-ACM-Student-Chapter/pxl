@@ -62,6 +62,7 @@ import {
   analyticsProblemKey,
   IDE_PROBLEM_SOURCE_LABELS,
   ideProblemFilename,
+  ideRunAttributionFromContext,
   parseIdeProblemHashParams,
   type IdeProblemContext,
 } from "@pxl/ide-protocol/problem";
@@ -3474,6 +3475,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           language: file.language,
           code: file.code,
           inputs: [{ input: effectiveInput, ...(expected !== undefined ? { expected } : {}) }],
+          ...ideRunAttributionFromContext(problemContextRef.current),
         } satisfies PublicRunRequest,
       });
       if (outcome.primaryReachable) {
@@ -3661,6 +3663,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             language: file.language,
             code: file.code,
             inputs: bounded.map((s) => ({ input: s.input, expected: s.expected })),
+            ...ideRunAttributionFromContext(problemContextRef.current),
           } satisfies PublicRunRequest,
         });
         if (outcome.primaryReachable) {
