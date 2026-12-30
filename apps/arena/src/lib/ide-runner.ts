@@ -5,11 +5,12 @@ import { db, publicRuns } from "@/db";
 import { type Language, LANGUAGE_IDS, LANGUAGES, LIMITS, type RunOutput, type RunResult, sameOutput } from "./ide";
 import { getPistonConcurrencyGate, RunnerQueueError } from "./ide-runner-queue";
 import { getGlobalTtlCache } from "./icpc-runtime-cache";
+import { isNativeIdeWorkerPoolLiveEnabled } from "./runtime-settings";
 
 // Runs PXL IDE code on the horizontally scalable native `pxl-worker` fleet by default
 // (CAS compile cache + ioi/isolate sandbox + Hierarchical Token Bucket backpressure),
 // falling back automatically to a self-hosted Piston container (`IDE_RUNNER_URL`) when
-// zero native workers are online or when `IDE_NATIVE_WORKER_POOL=0` is set for rollback.
+// zero native workers are online or when `IDE_NATIVE_WORKER_POOL=0` (or the /admin toggle) is set for rollback.
 //
 // Admins can inspect live fleet status (and prepare the optional Piston fallback) from /admin → IDE.
 
@@ -54,11 +55,6 @@ const RUN_MEMORY_BYTES: Record<Language, number> = {
   python: 256 * 1024 * 1024,
 };
 
-export function isNativeIdeWorkerPoolEnabled(): boolean {
-  const raw = process.env.IDE_NATIVE_WORKER_POOL?.trim().toLowerCase();
-  return raw !== "0" && raw !== "false" && raw !== "off";
-}
-
 function runnerUrl(): string | null {
   const url = process.env.IDE_RUNNER_URL?.trim();
   return url ? url.replace(/\/+$/, "") : null;
@@ -99,7 +95,7 @@ export async function runnerStatus(): Promise<RunnerInfo | null> {
 
 /** Unified status for the primary native `pxl-worker` IDE pool and optional Piston fallback. */
 export async function ideRunnerFleetStatus(): Promise<IdeRunnerFleetStatus> {
-  const nativePoolEnabled = isNativeIdeWorkerPoolEnabled();
+  const nativePoolEnabled = await isNativeIdeWorkerPoolLiveEnabled();
   const base = runnerUrl();
   const pistonConfigured = Boolean(base);
   const [nativeWorkersOnline, pistonProbe] = await Promise.all([
@@ -262,7 +258,7 @@ export async function runCode(
 ): Promise<RunResult> {
   const started = Date.now();
   const base = runnerUrl();
-  const nativeEnabled = isNativeIdeWorkerPoolEnabled();
+  const nativeEnabled = await isNativeIdeWorkerPoolLiveEnabled();
 
   // Primary native worker fleet execution (default): shares the horizontally scalable
   // pxl-worker pool with P2/P3 Token Bucket backpressure, falling back seamlessly to Piston
@@ -291,7 +287,7 @@ export async function runCode(
       ok: false,
       error: nativeEnabled
         ? "The IDE runner isn't ready yet (0 native workers online and IDE_RUNNER_URL is unset)."
-        : "The IDE runner isn't configured (IDE_NATIVE_WORKER_POOL=0 and IDE_RUNNER_URL is unset).",
+        : "The IDE runner isn't configured (native IDE worker pool is paused and IDE_RUNNER_URL is unset).",
     };
   }
 

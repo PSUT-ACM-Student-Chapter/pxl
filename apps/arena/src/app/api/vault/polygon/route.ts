@@ -113,10 +113,19 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: false, error: "Invalid JSON payload." }, { status: 400, headers: NO_STORE });
     }
 
-    const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
-    const apiSecret = typeof body.apiSecret === "string" ? body.apiSecret.trim() : "";
+    let apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+    let apiSecret = typeof body.apiSecret === "string" ? body.apiSecret.trim() : "";
     const pin = typeof body.pin === "string" ? body.pin.trim() || undefined : undefined;
     const polygonProblemId = Number(body.polygonProblemId);
+
+    if (!apiKey && !apiSecret && user.isAdmin) {
+      const { resolveServerPolygonCreds } = await import("@/lib/runtime-settings");
+      const serverCreds = await resolveServerPolygonCreds();
+      if (serverCreds) {
+        apiKey = serverCreds.apiKey;
+        apiSecret = serverCreds.apiSecret;
+      }
+    }
 
     if (!apiKey || !apiSecret) {
       return NextResponse.json(

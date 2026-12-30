@@ -106,10 +106,10 @@ function readOptionalPin(value: unknown): string | undefined {
   return undefined;
 }
 
-function resolveCreds(
+async function resolveCreds(
   body: Record<string, unknown>,
   allowServerEnv: boolean,
-): PolygonCreds | null {
+): Promise<PolygonCreds | null> {
   const userKey = readOptionalString(body.apiKey);
   const userSecret = readOptionalString(body.apiSecret);
   const pin = readOptionalPin(body.pin);
@@ -117,9 +117,9 @@ function resolveCreds(
     return userKey && userSecret ? { apiKey: userKey, apiSecret: userSecret, pin } : null;
   }
   if (!allowServerEnv) return null;
-  const envKey = process.env.POLYGON_API_KEY?.trim() || "";
-  const envSecret = process.env.POLYGON_API_SECRET?.trim() || "";
-  return envKey && envSecret ? { apiKey: envKey, apiSecret: envSecret, pin } : null;
+  const { resolveServerPolygonCreds } = await import("@/lib/runtime-settings");
+  const serverCreds = await resolveServerPolygonCreds();
+  return serverCreds ? { ...serverCreds, pin } : null;
 }
 
 /** Run async work with bounded concurrency and optional pacing to stay under Polygon's API rate limit. */
@@ -370,8 +370,8 @@ export async function POST(
   }
   const body = rawBody as Record<string, unknown>;
 
-  // Only global admins may use shared server-side POLYGON_API_KEY/SECRET env fallback.
-  const creds = resolveCreds(body, Boolean(user.isAdmin));
+  // Only global admins may use shared server-side Polygon credentials (admin DB encrypted or env fallback).
+  const creds = await resolveCreds(body, Boolean(user.isAdmin));
   if (!creds) {
     return NextResponse.json(
       {

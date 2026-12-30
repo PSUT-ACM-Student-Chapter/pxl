@@ -108,6 +108,9 @@ export async function FeaturesSection({
       r.capabilities.some((c) => isReviewsNamespacedCapability(c)),
   }));
 
+  const { getRuntimeSettings } = await import("@/lib/runtime-settings");
+  await getRuntimeSettings().catch(() => null);
+
   return (
     <PolicyFeaturesClient
       features={featureRows}
