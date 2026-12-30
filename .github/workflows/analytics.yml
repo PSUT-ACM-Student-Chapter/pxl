@@ -1,8 +1,8 @@
 # PXL Analytics (analytics.psutacm.com): checks every PR/push touching apps/analytics or its packages,
-# then deploys main to production via Coolify (DB migrations run on container startup).
+# then deploys main to production via Coolify and posts Discord deploy notifications.
 #
-# Repository secrets: COOLIFY_TOKEN and COOLIFY_ANALYTICS_WEBHOOK.
-# Without them the deploy is skipped (PRs/pushes still pass the checks).
+# Repository secrets: COOLIFY_TOKEN, COOLIFY_ANALYTICS_WEBHOOK, DISCORD_ALERTS_WEBHOOK / DISCORD_DEPLOYS_WEBHOOK.
+# Without Coolify secrets the deploy is skipped (PRs/pushes still pass the checks).
 name: analytics
 
 on:
@@ -19,6 +19,7 @@ on:
       - ".dockerignore"
       - ".github/workflows/analytics.yml"
       - ".github/actions/build-and-push/**"
+      - ".github/actions/deploy-next-app/**"
   pull_request:
     branches: [main]
     paths:
@@ -31,7 +32,11 @@ on:
       - "packages/pxl-server/**"
       - ".dockerignore"
       - ".github/workflows/analytics.yml"
+      - ".github/workflows/_reusable-next-check.yml"
+      - ".github/workflows/_reusable-next-notify.yml"
       - ".github/actions/build-and-push/**"
+      - ".github/actions/deploy-next-app/**"
+      - ".github/actions/discord-notify/**"
   workflow_dispatch:
 
 permissions:
@@ -43,23 +48,10 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: apps/analytics
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/analytics/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: SKIP_TYPECHECK=1 npm run build
+    uses: ./.github/workflows/_reusable-next-check.yml
+    with:
+      app_dir: apps/analytics
+      run_build: true
 
   deploy:
     needs: check
@@ -70,36 +62,35 @@ jobs:
       contents: read
       packages: write
     outputs:
-      deployed: ${{ steps.trigger.outputs.deployed }}
-    env:
-      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
-      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_ANALYTICS_WEBHOOK }}
+      deployed: ${{ steps.deploy.outputs.deployed }}
     steps:
-      - name: Not set up yet
-        if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
-        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_ANALYTICS_WEBHOOK aren't set, so this push wasn't deployed."
-
       - uses: actions/checkout@v4
-        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
-
-      - name: Build and push image (analytics)
-        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
-        uses: ./.github/actions/build-and-push
+      - id: deploy
+        uses: ./.github/actions/deploy-next-app
         with:
-          context: .
-          file: apps/analytics/Dockerfile
-          image: pxl-analytics
-          tag: latest
-          sha: ${{ github.sha }}
+          dockerfile: apps/analytics/Dockerfile
+          image_name: pxl-analytics
           cache_scope: analytics
+          notify_label: Analytics
           build_args: |
             NEXT_PUBLIC_APP_URL=https://analytics.psutacm.com
             NEXT_PUBLIC_ARENA_URL=https://arena.psutacm.com
+          coolify_token: ${{ secrets.COOLIFY_TOKEN }}
+          coolify_webhook: ${{ secrets.COOLIFY_ANALYTICS_WEBHOOK }}
 
-      - name: Trigger Coolify deploy
-        id: trigger
-        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
-        run: |
-          set -euo pipefail
-          curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
-          echo "deployed=true" >> "$GITHUB_OUTPUT"
+  notify:
+    needs: [check, deploy]
+    if: >-
+      always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      (needs.check.result == 'failure' || needs.deploy.result == 'failure' ||
+      (needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'))
+    uses: ./.github/workflows/_reusable-next-notify.yml
+    with:
+      notify_label: Analytics
+      app_host: analytics.psutacm.com
+      check_result: ${{ needs.check.result }}
+      deploy_result: ${{ needs.deploy.result }}
+      deployed: ${{ needs.deploy.outputs.deployed }}
+    secrets:
+      DISCORD_ALERTS_WEBHOOK: ${{ secrets.DISCORD_ALERTS_WEBHOOK }}
+      DISCORD_DEPLOYS_WEBHOOK: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK }}

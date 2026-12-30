@@ -1,8 +1,9 @@
-# PXL Reviews (reviews.psutacm.com): checks every PR/push that touches apps/reviews, then deploys main
-# to production via Coolify (DB migrations run automatically on container startup before traffic shifts).
+# PXL Reviews (reviews.psutacm.com): checks every PR/push touching apps/reviews or its packages,
+# then deploys main to production via Coolify (DB migrations run automatically on container startup
+# before traffic shifts) and posts Discord deploy notifications.
 #
-# Repository secrets: COOLIFY_TOKEN and COOLIFY_REVIEWS_WEBHOOK.
-# Without them the deploy is skipped (PRs/pushes still pass the checks).
+# Repository secrets: COOLIFY_TOKEN, COOLIFY_REVIEWS_WEBHOOK, DISCORD_ALERTS_WEBHOOK / DISCORD_DEPLOYS_WEBHOOK.
+# Without Coolify secrets the deploy is skipped (PRs/pushes still pass the checks).
 name: reviews
 
 on:
@@ -17,6 +18,7 @@ on:
       - ".dockerignore"
       - ".github/workflows/reviews.yml"
       - ".github/actions/build-and-push/**"
+      - ".github/actions/deploy-next-app/**"
   pull_request:
     branches: [main]
     paths:
@@ -27,7 +29,11 @@ on:
       - "packages/pxl-server/**"
       - ".dockerignore"
       - ".github/workflows/reviews.yml"
+      - ".github/workflows/_reusable-next-check.yml"
+      - ".github/workflows/_reusable-next-notify.yml"
       - ".github/actions/build-and-push/**"
+      - ".github/actions/deploy-next-app/**"
+      - ".github/actions/discord-notify/**"
   workflow_dispatch: # "Run workflow" button to redeploy main by hand
 
 permissions:
@@ -39,22 +45,9 @@ concurrency:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: apps/reviews
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: apps/reviews/package-lock.json
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
+    uses: ./.github/workflows/_reusable-next-check.yml
+    with:
+      app_dir: apps/reviews
 
   deploy:
     needs: check
@@ -65,73 +58,35 @@ jobs:
       contents: read
       packages: write
     outputs:
-      deployed: ${{ steps.trigger.outputs.deployed }}
-    env:
-      COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
-      COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_REVIEWS_WEBHOOK }}
+      deployed: ${{ steps.deploy.outputs.deployed }}
     steps:
-      - name: Not set up yet
-        if: env.COOLIFY_TOKEN == '' || env.COOLIFY_WEBHOOK == ''
-        run: echo "::notice::COOLIFY_TOKEN / COOLIFY_REVIEWS_WEBHOOK aren't set, so this push wasn't deployed."
-
       - uses: actions/checkout@v4
-        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
-
-      - name: Build and push image (reviews)
-        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
-        uses: ./.github/actions/build-and-push
+      - id: deploy
+        uses: ./.github/actions/deploy-next-app
         with:
-          context: .
-          file: apps/reviews/Dockerfile
-          image: pxl-reviews
-          tag: latest
-          sha: ${{ github.sha }}
+          dockerfile: apps/reviews/Dockerfile
+          image_name: pxl-reviews
           cache_scope: reviews
+          notify_label: Reviews
           build_args: |
             NEXT_PUBLIC_APP_URL=https://reviews.psutacm.com
             NEXT_PUBLIC_CF_BEACON_TOKEN=${{ vars.NEXT_PUBLIC_CF_BEACON_TOKEN }}
-
-      - name: Trigger Coolify deploy
-        id: trigger
-        if: env.COOLIFY_TOKEN != '' && env.COOLIFY_WEBHOOK != ''
-        run: |
-          set -euo pipefail
-          curl --fail-with-body --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 -sS -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_WEBHOOK"
-          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          coolify_token: ${{ secrets.COOLIFY_TOKEN }}
+          coolify_webhook: ${{ secrets.COOLIFY_REVIEWS_WEBHOOK }}
 
   notify:
     needs: [check, deploy]
-    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/actions
-      - name: Notify CI failure on main
-        if: needs.check.result == 'failure'
-        uses: ./.github/actions/discord-notify
-        with:
-          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
-          status: failure
-          title: "🚨 Reviews CI failed on main"
-          description: "Checks failed on `main` — deploy to `reviews.psutacm.com` was blocked."
-          app_url: "https://reviews.psutacm.com"
-      - name: Notify deploy failure
-        if: needs.deploy.result == 'failure'
-        uses: ./.github/actions/discord-notify
-        with:
-          webhook: ${{ secrets.DISCORD_ALERTS_WEBHOOK || secrets.DISCORD_DEPLOYS_WEBHOOK }}
-          status: failure
-          title: "🚨 Reviews deploy failed"
-          description: "Image build, GHCR push, or Coolify deploy trigger failed for `reviews.psutacm.com`."
-          app_url: "https://reviews.psutacm.com"
-      - name: Notify deploy triggered
-        if: needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'
-        uses: ./.github/actions/discord-notify
-        with:
-          webhook: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK || secrets.DISCORD_ALERTS_WEBHOOK }}
-          status: success
-          title: "🚀 Reviews deploy triggered"
-          description: "Checks passed and Coolify rollout was triggered for `reviews.psutacm.com`."
-          app_url: "https://reviews.psutacm.com"
+    if: >-
+      always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      (needs.check.result == 'failure' || needs.deploy.result == 'failure' ||
+      (needs.deploy.result == 'success' && needs.deploy.outputs.deployed == 'true'))
+    uses: ./.github/workflows/_reusable-next-notify.yml
+    with:
+      notify_label: Reviews
+      app_host: reviews.psutacm.com
+      check_result: ${{ needs.check.result }}
+      deploy_result: ${{ needs.deploy.result }}
+      deployed: ${{ needs.deploy.outputs.deployed }}
+    secrets:
+      DISCORD_ALERTS_WEBHOOK: ${{ secrets.DISCORD_ALERTS_WEBHOOK }}
+      DISCORD_DEPLOYS_WEBHOOK: ${{ secrets.DISCORD_DEPLOYS_WEBHOOK }}
