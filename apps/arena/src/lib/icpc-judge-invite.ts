@@ -410,7 +410,8 @@ export async function resolveGoogleJudgeAdmissibility(input: {
   allowExternalGuests: boolean;
 }): Promise<ReturnType<typeof classifyGoogleJudgeAdmissibility>> {
   const cleanEmail = input.email.trim().toLowerCase();
-  const allowlistOnly = process.env.ALLOWLIST_ONLY === "1";
+  const { isAllowlistOnlyEnabled } = await import("./runtime-settings");
+  const allowlistOnly = await isAllowlistOnlyEnabled();
   const isBootstrapAdmin = bootstrapAdminEmails().includes(cleanEmail);
   const isOpenStudent = cleanEmail.endsWith(`@${STUDENT_DOMAIN}`) && !allowlistOnly;
 
@@ -675,7 +676,8 @@ export async function approveJudgeRequest(input: {
       }
 
       const isStudent = email.endsWith(`@${STUDENT_DOMAIN}`);
-      const openStudent = isStudent && process.env.ALLOWLIST_ONLY !== "1";
+      const { isAllowlistOnlyEnabled } = await import("./runtime-settings");
+      const openStudent = isStudent && !(await isAllowlistOnlyEnabled());
 
       // Time-box allowlist entry atomically inside the approval transaction (never shortening an existing entry).
       let existingAllowKind: string | null = null;

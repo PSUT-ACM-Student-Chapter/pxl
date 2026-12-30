@@ -1,0 +1,52 @@
+# Minimal Native `pxl-worker` IDE Pool Container (Replaces Legacy `pxl-piston`)
+#
+# Pre-baked with g++ 13 (+ bits/stdc++.h PCH), OpenJDK 21 (+ SerialGC CDS archive),
+# Python 3, and ioi/isolate — zero manual `/admin -> IDE -> Prepare Runner` step required.
+#
+# Coolify Setup:
+#   1. In Arena `/icpc` (as global admin), mint a GLOBAL (unscoped) worker token for pool `ide`.
+#   2. Deploy this compose file in Coolify (enable "Connect to Predefined Network" if pointing at
+#      `http://pxl-arena-prod:3000`, or use `https://arena.psutacm.com` from any external host).
+#   3. Set `PXL_WORKER_TOKEN` (and optionally `PXL_ARENAS`, `PXL_WORKER_SLOTS`).
+
+services:
+  pxl-worker-ide:
+    build:
+      context: ../../apps/worker
+      dockerfile: Dockerfile
+      target: runtime
+    restart: unless-stopped
+    init: true
+    privileged: true
+    cgroup: private
+    pids_limit: 512
+    stop_grace_period: 15s
+    environment:
+      PXL_ARENAS: ${PXL_ARENAS:-http://pxl-arena-prod:3000}
+      PXL_WORKER_TOKEN: ${PXL_WORKER_TOKEN:?Set PXL_WORKER_TOKEN to a global unscoped ide worker token}
+      PXL_WORKER_NAME: ${PXL_WORKER_NAME:-vps-ide-worker-1}
+      PXL_WORKER_POOL: ${PXL_WORKER_POOL:-ide}
+      PXL_WORKER_SLOTS: ${PXL_WORKER_SLOTS:-2}
+      PXL_ISOLATION: ${PXL_ISOLATION:-auto}
+    command:
+      - "join"
+      - "--arenas"
+      - "${PXL_ARENAS:-http://pxl-arena-prod:3000}"
+      - "--name"
+      - "${PXL_WORKER_NAME:-vps-ide-worker-1}"
+      - "--pool"
+      - "${PXL_WORKER_POOL:-ide}"
+      - "--slots"
+      - "${PXL_WORKER_SLOTS:-2}"
+      - "--isolation"
+      - "${PXL_ISOLATION:-auto}"
+    volumes:
+      - pxl-worker-ide-cas:/var/lib/pxl-cas
+    deploy:
+      resources:
+        limits:
+          cpus: "${PXL_IDE_WORKER_CPUS:-1.5}"
+          memory: "${PXL_IDE_WORKER_MEMORY:-1536M}"
+
+volumes:
+  pxl-worker-ide-cas:

@@ -1,6 +1,6 @@
 # Self-Hosting PXL on Coolify (VPS)
 
-This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews`, `site`, `ide`) plus 2 internal services (**PostgreSQL 16** and **Piston**).
+This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews`, `site`, `ide`) plus 2 internal services (**PostgreSQL 16** and **1 lightweight `pxl-worker` IDE container** — retiring the legacy `pxl-piston` container and manual compiler bootstrap).
 
 ## Why this deployment architecture?
 
@@ -18,8 +18,8 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 | Coolify Resource | Type | Image / Source | Consistent Container Name | Domain | Auto Deploy | Healthcheck Path |
 | --- | --- | --- | --- | --- | --- | --- |
 | `pxl-postgres` | PostgreSQL 16 | — | `pxl-postgres` | *(internal only)* | — | — |
-| `pxl-piston` | Docker Compose | `infra/piston/docker-compose.yml` | `pxl-piston` *(alias)* | *(internal only)* | — | — |
-| `pxl-domjudge` | Docker Compose | `infra/domjudge/docker-compose.yml` | `pxl-domserver` *(alias)* | `https://judge.psutacm.com` *(Traefik labels)* | — | `/api/v4/version` |
+| `pxl-worker-ide` | Docker Compose | `infra/worker/docker-compose.ide.yml` | `pxl-worker-ide` | *(internal only)* | — | — |
+| `pxl-domjudge` *(optional backup)* | Docker Compose | `infra/domjudge/docker-compose.yml` | `pxl-domserver` *(alias)* | `https://judge.psutacm.com` *(Traefik labels)* | — | `/api/v4/version` |
 | `arena-dev` | Docker Image | `ghcr.io/<owner>/pxl-arena:dev` | `pxl-arena-dev` | `https://dev-arena.psutacm.com` | **OFF** | `/api/health` |
 | `arena-prod` | Docker Image | `ghcr.io/<owner>/pxl-arena:prod` | `pxl-arena-prod` | `https://arena.psutacm.com` | **OFF** | `/api/health` |
 | `reviews` | Docker Image | `ghcr.io/<owner>/pxl-reviews:latest` | `pxl-reviews` | `https://reviews.psutacm.com` | **OFF** | `/api/health` |
@@ -28,29 +28,29 @@ Create one Coolify project (`pxl`) and add these resources on the **same Docker 
 
 > **Important:**
 > - In Coolify, enable **Connect to Predefined Network** on all apps so containers can reach each other on the internal `coolify` network without exposing ports publicly.
-> - On each Docker Image app, enable **Configuration → Advanced → Consistent Container Name** and set the custom name from the table above (`pxl-arena-prod`, `pxl-arena-dev`, `pxl-reviews`, `pxl-site`, `pxl-ide`). That gives every container a clean, stable DNS hostname on the `coolify` network (required for `pxl-domjudge` ForwardAuth → `http://pxl-arena-prod:3000/api/judge-auth/verify`).
+> - On each Docker Image app, enable **Configuration → Advanced → Consistent Container Name** and set the custom name from the table above (`pxl-arena-prod`, `pxl-arena-dev`, `pxl-reviews`, `pxl-site`, `pxl-ide`). That gives every container a clean, stable DNS hostname on the `coolify` network (required for `pxl-worker-ide` → `http://pxl-arena-prod:3000`, Reviews/IDE policy sync, and optional `pxl-domjudge` ForwardAuth).
 > - **GHCR pull access:** Make the **4** packages public in GitHub (`pxl-arena`, `pxl-reviews`, `pxl-site`, `pxl-ide` — `arena-dev` and `arena-prod` share `pxl-arena`; go to **Packages → Package settings → Change visibility → Public** — images contain no secrets, only public `NEXT_PUBLIC_*` URLs; public packages also get free unlimited GHCR storage for immutable SHA tags). Alternatively, log in once on the VPS with a classic PAT (`read:packages`): `echo "<PAT>" | docker login ghcr.io -u <username> --password-stdin`.
 
 ---
 
 ## 2. Key Environment Variables
 
-All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during image build; Coolify only needs **runtime** environment variables (keeping `NEXT_PUBLIC_APP_URL` / `NEXT_PUBLIC_REVIEWS_URL` in Coolify is optional for server-side URL helpers):
+All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during image build; Coolify only needs **runtime** environment variables. Runtime operational knobs (`IDE_NATIVE_WORKER_POOL`, `ALLOWLIST_ONLY`, `REVIEWS_POLICY_SYNC_ENABLED`, `IDE_CONTEST_*_RUNS_PER_HOUR`) and optional integration credentials (`POLYGON_API_KEY` / `POLYGON_API_SECRET`, Discord Alert Webhook) can now also be edited live in **`/admin → System → Setup & Health`** without restarting containers (env vars stay supported as automatic defaults/fallbacks).
 
 ### `arena-prod` & `arena-dev`
 * `DATABASE_URL` — `postgres://arena_prod:<pass>@<postgres-host>:5432/arena_prod` (use `arena_dev` on `arena-dev`)
 * `DATABASE_POOL_MAX` — `25` on `arena-prod` (code default is `20`; keep `5` on `arena-dev`)
 * `NODE_OPTIONS` — `--max-old-space-size=2048` on `arena-prod` (recommended for 100+ concurrent ICPC users)
-* `IDE_NATIVE_WORKER_POOL` — enabled by default (`!= 0`): routes `ide.psutacm.com` and Contest IDE runs to online native `pxl-worker` nodes first, falling back to `IDE_RUNNER_URL` (Piston) if 0 workers are online. Set to `0` to temporarily pin Piston during rollback/soak testing.
-* `IDE_RUNNER_URL` — *(optional fallback)* `http://pxl-piston:2000`
+* `IDE_NATIVE_WORKER_POOL` — enabled by default (`!= 0`, also live-toggleable in `/admin → System → Setup & Health`): routes `ide.psutacm.com` and Contest IDE runs to online native `pxl-worker` nodes.
+* `IDE_RUNNER_URL` — *(deprecated legacy fallback — omit when running `pxl-worker-ide`)* `http://pxl-piston:2000`. Legacy Piston UI controls stay hidden in `/admin → IDE` unless this env var is explicitly set.
 * `ARENA_PROFILE` — omit on Cloud Primary (`full`); set `lan-contest` on campus LAN nodes (`infra/lan/`) to enforce the strict contest-only route allowlist (404 on non-contest pages/APIs). Optional `LAN_CONTEST_SLUG=<slug>` locks a LAN node to one contest.
-* `IDE_CONTEST_TEAM_RUNS_PER_HOUR` — optional per-team hourly IDE sample-run quota during live ICPC contests (default `90`)
-* `IDE_CONTEST_GLOBAL_RUNS_PER_HOUR` — optional global hourly IDE sample-run cap during live ICPC contests (default `3600`; set `2400` on a 4-core VPS if falling back to a `1.0`-CPU `piston` container)
-* `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters)
+* `IDE_CONTEST_TEAM_RUNS_PER_HOUR` — *(optional boot default, live-editable in `/admin → System → Setup & Health`)* per-team hourly IDE sample-run quota during live ICPC contests (default `90`)
+* `IDE_CONTEST_GLOBAL_RUNS_PER_HOUR` — *(optional boot default, live-editable in `/admin → System → Setup & Health`)* global hourly IDE sample-run cap during live ICPC contests (default `3600`)
+* `APP_SECRET` — keep separate secrets for `arena-prod` and `arena-dev` (32+ random characters; signs sessions and encrypts admin-stored Polygon/webhook keys with AES-256-GCM)
 * `NEXT_PUBLIC_APP_URL` — `https://arena.psutacm.com` (or `https://dev-arena.psutacm.com` on `arena-dev`)
 * `NEXT_PUBLIC_REVIEWS_URL` — `https://reviews.psutacm.com`
 * `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`, `CRON_SECRET`
-* `ALLOWLIST_ONLY` — set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
+* `ALLOWLIST_ONLY` — *(also live-toggleable in `/admin → System → Setup & Health`)* set to `1` on **`arena-dev` only** so only admins and `/admin → ALLOWLIST` emails can sign in (leave unset on `arena-prod`)
 * `DISCORD_BOT_TOKEN` — live PXL bot on `arena-prod`; separate **PXL Dev** test bot on `arena-dev`
 * `DISCORD_PUBLIC_KEY` — Discord app Public Key from **Developer Portal → General Information** (required on `arena-dev` for PXL Dev slash commands)
 * `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` — optional Discord OAuth2 credentials for 1-click **Connect Discord** on the website (add `https://<domain>/auth/discord/callback` under **Developer Portal → OAuth2 → Redirects**)
@@ -58,7 +58,7 @@ All `NEXT_PUBLIC_*` client-side variables are baked in by GitHub Actions during 
 * `EMAIL_FROM` — optional sender address matching a verified domain in Resend (defaults to `PXL Arena <arena@psutacm.com>`)
 * `PXL_SSO_SECRET` — **shared 32+ char HMAC secret** across `arena-prod`, `reviews`, and `ide` (set a separate secret or leave unset on `arena-dev`). Signs Reviews/Judge SSO handoff tokens, `/api/policy/snapshot` tokens, and Arena → Reviews push notifications.
 * `REVIEWS_POLICY_SYNC_URL` — *(optional)* direct push target for policy changes (recommended internal Docker URL: `http://pxl-reviews:3000/api/policy/sync`; defaults to `${NEXT_PUBLIC_REVIEWS_URL}/api/policy/sync`)
-* `REVIEWS_POLICY_SYNC_ENABLED` — *(optional)* set to `0` to pause best-effort Arena → Reviews push calls (Reviews still pulls on TTL / manual sync)
+* `REVIEWS_POLICY_SYNC_ENABLED` — *(optional boot default, live-toggleable in `/admin → System → Setup & Health`)* set to `0` to pause best-effort Arena → Reviews push calls (Reviews still pulls on TTL / manual sync)
 * `POSTHOG_KEY` — optional PostHog project API key (`phc_...`) for click heatmaps, CTR, funnels, and masked session replays via `/ingest` (set on **`arena-prod` only** so `arena-dev` stays untracked)
 * `POSTHOG_HOST` — optional PostHog ingestion host (defaults to `https://us.i.posthog.com`; set `https://eu.i.posthog.com` for EU Cloud)
 
@@ -114,9 +114,14 @@ Set these in **GitHub → Settings → Secrets and variables → Actions**:
 
 ---
 
-## 5. First-Time IDE Setup
+## 5. First-Time IDE Setup (Native `pxl-worker` IDE Pool)
 
-After deploying `pxl-piston` and `arena-dev` / `arena-prod`, open **`/admin → IDE`** in Arena and press **Prepare Runner** once. It installs `gcc` (C++), `java`, and `python` into the persistent `piston-packages` volume (shared by both `arena-dev` and `arena-prod`).
+`ide.psutacm.com` and Arena's built-in IDE run directly on **native `pxl-worker`** — pre-baked with `g++` PCH, Java CDS, Python 3, and `ioi/isolate`, so **no manual `/admin → IDE → Prepare Runner` step is needed**:
+
+1. Sign in to `arena-prod` as a global admin, open **`/icpc`**, and mint a **global (unscoped)** worker token for pool **`ide`**.
+2. Deploy [`infra/worker/docker-compose.ide.yml`](worker/docker-compose.ide.yml) in Coolify (enable **Connect to Predefined Network**), set `PXL_WORKER_TOKEN=<your-token>`, and start it (`PXL_ARENAS` defaults to `http://pxl-arena-prod:3000`).
+3. Verify the green **ACTIVE: PXL NATIVE WORKERS** badge in **`/admin → System → Setup & Health`** and **`/admin → System → PXL IDE`**.
+4. *(Legacy Piston note:)* `infra/piston/docker-compose.yml` and `IDE_RUNNER_URL` remain optional legacy fallback only — omit `IDE_RUNNER_URL` to keep legacy Piston controls hidden and free VPS RAM/CPU.
 
 ---
 

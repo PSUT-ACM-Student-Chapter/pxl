@@ -193,7 +193,8 @@ export async function admit(emailRaw: string, name: string) {
   const email = emailRaw.trim().toLowerCase();
   const isBootstrapAdmin = adminEmails().includes(email);
   const isStudent = email.endsWith(`@${STUDENT_DOMAIN}`);
-  const openStudent = isStudent && process.env.ALLOWLIST_ONLY !== "1";
+  const { isAllowlistOnlyEnabled } = await import("./runtime-settings");
+  const openStudent = isStudent && !(await isAllowlistOnlyEnabled());
   const [entry] = openStudent ? [] : await db.select().from(allowlist).where(eq(allowlist.email, email));
   const expired = Boolean(entry?.expiresAt && entry.expiresAt <= new Date());
   const allowed = expired ? undefined : entry;
