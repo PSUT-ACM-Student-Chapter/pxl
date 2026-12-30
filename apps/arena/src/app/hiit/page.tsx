@@ -6,6 +6,7 @@ import { Pxl } from "@pxl/ui/pxl";
 import { Window } from "@pxl/ui/window";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
+import { serverNow } from "@/lib/clock";
 import { canManageHiit, hiitEditionView, visibleHiitEditionsForUser } from "@/lib/hiit";
 import { checkFeature } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";
@@ -25,7 +26,7 @@ export const metadata: Metadata = {
 export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
   const gate = await checkFeature("hiit");
   if (!gate.visible) return <FeatureUnavailable title="HIIT" decision={gate} />;
-  const [sp, user, zenPractice] = await Promise.all([searchParams, currentUser(), currentZenPractice()]);
+  const [sp, user, zenPractice, nowMs] = await Promise.all([searchParams, currentUser(), currentZenPractice(), serverNow()]);
   const [manager, editions] = await Promise.all([canManageHiit(user), visibleHiitEditionsForUser(user)]);
 
   // Silent background user.status sync on /hiit visit when stale (>2 min).
@@ -33,7 +34,7 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
   // so daily-drop read traffic never floods Arena's shared 2.1s CF API queue.
   if (user?.cfHandle && !user.testExpiresAt) {
     const staleMs = 2 * 60_000;
-    const isStale = !user.cfSyncedAt || Date.now() - user.cfSyncedAt.getTime() > staleMs;
+    const isStale = !user.cfSyncedAt || nowMs - user.cfSyncedAt.getTime() > staleMs;
     if (isStale) {
       const uid = user.id;
       after(async () => {

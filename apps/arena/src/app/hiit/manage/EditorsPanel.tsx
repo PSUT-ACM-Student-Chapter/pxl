@@ -37,9 +37,9 @@ export function EditorsPanel({
 }) {
   const isCoLead = viewerRole === "co_lead";
   const [addState, addAction, addPending] = useActionState<HiitState, FormData>(addEditionEditor, undefined);
-  const addForm = useKeptForm(addAction, addState);
+  const { ref: addRef, onSubmit: addOnSubmit } = useKeptForm(addAction, addState);
   const [invState, invAction, invPending] = useActionState<HiitState, FormData>(createEditorInvite, undefined);
-  const invForm = useKeptForm(invAction, invState);
+  const { ref: invRef, onSubmit: invOnSubmit } = useKeptForm(invAction, invState);
   const [mutating, startMutate] = useTransition();
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -66,7 +66,7 @@ export function EditorsPanel({
       {isCoLead && (
         <Card tone="default" padding="md" className="space-y-3">
           <h3 className="font-pixel text-[9px] text-title">ADD EDITOR DIRECTLY</h3>
-          <form ref={addForm.ref} onSubmit={addForm.onSubmit} className="space-y-3">
+          <form ref={addRef} onSubmit={addOnSubmit} className="space-y-3">
             <input type="hidden" name="editionId" value={editionId} />
             <div className="grid gap-3 sm:grid-cols-[1fr_11rem_auto]">
               <div className="min-w-0">
@@ -176,7 +176,7 @@ export function EditorsPanel({
       {isCoLead && (
         <Card tone="default" padding="md" className="space-y-4">
           <h3 className="font-pixel text-[9px] text-title">SHAREABLE EDITOR INVITE LINKS</h3>
-          <form ref={invForm.ref} onSubmit={invForm.onSubmit} className="space-y-3">
+          <form ref={invRef} onSubmit={invOnSubmit} className="space-y-3">
             <input type="hidden" name="editionId" value={editionId} />
             <div className="grid gap-3 sm:grid-cols-4">
               <div className="min-w-0 sm:col-span-2">

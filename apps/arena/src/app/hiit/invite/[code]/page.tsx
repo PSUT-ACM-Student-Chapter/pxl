@@ -30,7 +30,7 @@ export default async function HiitEditorInvitePage({ params }: PageProps<"/hiit/
       <Window title="HIIT_EDITOR_INVITE.EXE">
         <div className="space-y-4">
           <div className="flex items-start gap-3">
-            <Pxl mood={invite.status === "active" ? "happy" : "sad"} size={48} />
+            <Pxl mood={invite.status === "active" ? "happy" : "idle"} size={48} />
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="accent">{roleLabel}</Badge>

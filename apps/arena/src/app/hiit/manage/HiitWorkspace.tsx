@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
-import { ActionMenu } from "@pxl/ui/action-menu";
-import { ClientTabs } from "@pxl/ui/client-tabs";
+import { ActionMenu } from "@pxl/ui/ActionMenu";
+import { ClientTabs } from "@pxl/ui/ClientTabs";
 import { Window } from "@pxl/ui/window";
 import { Badge, Button, Card, Inset, StatusStrip } from "@/components/ui";
 import { ConfirmSubmit } from "@/app/training/forms";

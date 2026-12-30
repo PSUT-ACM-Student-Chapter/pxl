@@ -1,8 +1,8 @@
 "use client";
 
 import { startTransition, useActionState, useEffect, useMemo, useRef, useState } from "react";
-import { ClientTabs } from "@pxl/ui/client-tabs";
-import { Dialog } from "@pxl/ui/dialog";
+import { ClientTabs } from "@pxl/ui/ClientTabs";
+import { Dialog } from "@pxl/ui/Dialog";
 import { Badge, Button, Inset } from "@/components/ui";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
@@ -512,9 +512,13 @@ function BulkPasteForm({
       )}
 
       <div className="flex flex-wrap items-center gap-2.5">
-        <SubmitButton pending={pending} disabled={Boolean(preview && "error" in preview)}>
-          {preview && "problems" in preview ? `+ ADD ${preview.problems.length} QUESTION${preview.problems.length === 1 ? "" : "S"}` : "+ ADD QUESTIONS"}
-        </SubmitButton>
+        <Button type="submit" variant="primary" disabled={pending || Boolean(preview && "error" in preview)}>
+          {pending
+            ? "Adding…"
+            : preview && "problems" in preview
+              ? `+ Add ${preview.problems.length} Question${preview.problems.length === 1 ? "" : "s"}`
+              : "+ Add Questions"}
+        </Button>
       </div>
       <FormResult state={state} />
     </form>

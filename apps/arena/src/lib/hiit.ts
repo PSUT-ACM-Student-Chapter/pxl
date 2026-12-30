@@ -654,9 +654,7 @@ export async function hiitMemberHandleSuggestions(includeNames = false): Promise
     .where(visibleMember)
     .orderBy(asc(users.cfHandleLower))
     .limit(500);
-  return rows
-    .filter((r): r is { handle: string; name: string | null } => Boolean(r.handle))
-    .map((r) => ({ handle: r.handle, name: includeNames ? r.name : null }));
+  return rows.flatMap((r) => (r.handle ? [{ handle: r.handle, name: includeNames ? r.name : null }] : []));
 }
 
 export type HiitEditorInviteDetails = {
