@@ -128,21 +128,13 @@ function stopChild(child: ChildProcess | null, timeoutMs = 5_000): Promise<void>
   }
   return new Promise((resolve) => {
     let finished = false;
-    let timer: NodeJS.Timeout | undefined;
     const done = () => {
       if (finished) return;
       finished = true;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       resolve();
     };
-    child.once("exit", done);
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      done();
-      return;
-    }
-    timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       try {
         child.kill("SIGKILL");
       } catch {
@@ -150,6 +142,12 @@ function stopChild(child: ChildProcess | null, timeoutMs = 5_000): Promise<void>
       }
       done();
     }, timeoutMs);
+    child.once("exit", done);
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      done();
+    }
   });
 }
 
