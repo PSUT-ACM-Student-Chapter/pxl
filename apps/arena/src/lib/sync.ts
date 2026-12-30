@@ -21,6 +21,8 @@ import {
   users,
 } from "@/db";
 import * as cf from "./cf";
+import { applyResolvedHandle } from "./cf-handles";
+import { pairBatchUserInfo } from "./cf-handles-rules";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
 import { decrypt } from "./crypto";
@@ -383,66 +385,95 @@ export async function importMember(userId: string) {
   if (!u?.cfHandle || u.testExpiresAt) return;
   const member = u as Member;
   const [info] = await cf.userInfo([member.cfHandle]);
-  await applyInfo(member, info);
-  member.cfRating = info.rating ?? null;
-  const auth = memberAuth(member);
-  const all = await cf.userStatus(member.cfHandle, 1, undefined, auth);
-  await recordSolves(member, all, Boolean(auth));
+  const applied = await applyInfo(member, info);
+  if (applied.conflict) return;
+  const freshMember = applied.member;
+  const auth = memberAuth(freshMember);
+  const all = await cf.userStatus(freshMember.cfHandle, 1, undefined, auth);
+  await recordSolves(freshMember, all, Boolean(auth));
   const judged = all.filter((s) => s.verdict && s.verdict !== "TESTING").map((s) => s.id);
   await db
     .update(users)
     .set({ cfLastSubmissionId: judged.length ? Math.max(...judged) : 0, cfSyncedAt: new Date() })
-    .where(eq(users.id, member.id));
-  await syncRatingHistory(member);
+    .where(eq(users.id, freshMember.id));
+  await syncRatingHistory(freshMember);
 }
 
-async function applyInfo(member: Member, info: cf.CfUser) {
+async function applyInfo(member: Member, info: cf.CfUser): Promise<{ member: Member; conflict: boolean }> {
+  let cfHandle = member.cfHandle;
+  let cfHandleLower = member.cfHandleLower;
+  const targetLower = info.handle.toLowerCase();
+
+  if (member.cfHandle !== info.handle || member.cfHandleLower !== targetLower) {
+    const res = await applyResolvedHandle(member, info.handle);
+    if (res.conflict) {
+      return { member, conflict: true };
+    }
+    cfHandle = res.handle;
+    cfHandleLower = res.handleLower;
+  }
+
   const cfRating = info.rating ?? null;
   const cfMaxRating = info.maxRating ?? null;
   const cfRank = info.rank ?? null;
   const cfAvatar = info.titlePhoto ?? info.avatar ?? null;
   const cfLastOnlineMs = info.lastOnlineTimeSeconds * 1000;
-  if (
-    member.cfHandle === info.handle &&
-    member.cfRating === cfRating &&
-    member.cfMaxRating === cfMaxRating &&
-    member.cfRank === cfRank &&
-    member.cfAvatar === cfAvatar &&
-    member.cfLastOnline?.getTime() === cfLastOnlineMs
-  ) {
-    return;
+  const statsChanged =
+    member.cfRating !== cfRating ||
+    member.cfMaxRating !== cfMaxRating ||
+    member.cfRank !== cfRank ||
+    member.cfAvatar !== cfAvatar ||
+    member.cfLastOnline?.getTime() !== cfLastOnlineMs;
+
+  if (statsChanged) {
+    await db
+      .update(users)
+      .set({
+        cfRating,
+        cfMaxRating,
+        cfRank,
+        cfAvatar,
+        cfLastOnline: new Date(cfLastOnlineMs),
+      })
+      .where(and(eq(users.id, member.id), eq(users.cfHandle, cfHandle)));
   }
-  await db
-    .update(users)
-    .set({
-      cfHandle: info.handle, // picks up capitalisation changes
+
+  return {
+    conflict: false,
+    member: {
+      ...member,
+      cfHandle,
+      cfHandleLower,
       cfRating,
       cfMaxRating,
       cfRank,
       cfAvatar,
       cfLastOnline: new Date(cfLastOnlineMs),
-    })
-    .where(eq(users.id, member.id));
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
 // Everyone
 // ---------------------------------------------------------------------------
 
-/** user.info for many handles; drops handles Codeforces no longer knows (renamed). */
-async function infoForAll(handles: string[]) {
-  const out: cf.CfUser[] = [];
-  for (let i = 0; i < handles.length; i += 300) {
-    let batch = handles.slice(i, i + 300);
+/** user.info for many members; preserves positional pairing so renamed handles resolve back to their member. */
+async function infoForAll(members: Member[]) {
+  const out: { member: Member; info: cf.CfUser }[] = [];
+  for (let i = 0; i < members.length; i += 300) {
+    let batch = members.slice(i, i + 300);
     for (let tries = 0; batch.length && tries < 10; tries++) {
       try {
-        out.push(...(await cf.userInfo(batch)));
+        const infos = await cf.userInfo(batch.map((m) => m.cfHandle));
+        out.push(...pairBatchUserInfo(batch, infos));
         break;
       } catch (e) {
         const gone = cf.missingHandle(e);
         if (!gone) throw e;
-        console.warn(`[sync] Codeforces handle not found (renamed?): ${gone}`);
-        batch = batch.filter((h) => h.toLowerCase() !== gone.toLowerCase());
+        console.warn(`[sync] Codeforces handle not found (deleted or unresolvable): ${gone}`);
+        const next = batch.filter((m) => m.cfHandle.toLowerCase() !== gone.toLowerCase());
+        if (next.length === batch.length) throw e;
+        batch = next;
       }
     }
   }
@@ -548,8 +579,7 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
 
     const members = (await db.select().from(users).where(and(isNotNull(users.cfHandle), isNull(users.testExpiresAt)))) as Member[];
     report.members = members.length;
-    const byHandle = new Map(members.map((m) => [m.cfHandle.toLowerCase(), m]));
-    const infos = await infoForAll(members.map((m) => m.cfHandle));
+    const resolved = await infoForAll(members);
 
     // Compare against the stored history (not users.cf_rating) so a member skipped
     // by the time budget still gets their new contests on the next run.
@@ -561,9 +591,7 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
 
     const due: { member: Member; ratingChanged: boolean }[] = [];
     const now = Date.now();
-    for (const info of infos) {
-      const member = byHandle.get(info.handle.toLowerCase());
-      if (!member) continue;
+    for (const { member, info } of resolved) {
       const lastOnline = info.lastOnlineTimeSeconds * 1000;
       const ratingChanged = (info.rating ?? null) !== (storedRating.get(member.id) ?? null);
       // Codeforces' last-online time can lag by hours (members who stay logged in),
@@ -574,8 +602,9 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
         !member.cfSyncedAt ||
         lastOnline > member.cfSyncedAt.getTime() - 60_000 ||
         now - member.cfSyncedAt.getTime() > staleAfter;
-      await applyInfo(member, info);
-      if (active || ratingChanged) due.push({ member: { ...member, cfHandle: info.handle }, ratingChanged });
+      const applied = await applyInfo(member, info);
+      if (applied.conflict) continue;
+      if (active || ratingChanged) due.push({ member: applied.member, ratingChanged });
     }
 
     // Most recently active first, so a tight time budget covers the busiest members.
@@ -670,15 +699,17 @@ export async function refreshMember(userId: string, maxAgeMs = 5 * 60_000): Prom
   if (Date.now() - u.cfSyncedAt.getTime() < maxAgeMs) return false;
   const member = u as Member;
   const [info] = await cf.userInfo([member.cfHandle]);
-  await applyInfo(member, info);
-  await syncNewSubmissions(member);
+  const applied = await applyInfo(member, info);
+  if (applied.conflict) return false;
+  const freshMember = applied.member;
+  await syncNewSubmissions(freshMember);
   const [latest] = await db
     .select({ rating: ratingChanges.newRating })
     .from(ratingChanges)
     .where(eq(ratingChanges.userId, userId))
     .orderBy(sql`${ratingChanges.at} desc`)
     .limit(1);
-  if ((info.rating ?? null) !== (latest?.rating ?? null)) await syncRatingHistory({ ...member, cfHandle: info.handle });
+  if ((info.rating ?? null) !== (latest?.rating ?? null)) await syncRatingHistory(freshMember);
   const { afterSync } = await import("./badges");
   await afterSync([userId], false);
   bustTag("sync");

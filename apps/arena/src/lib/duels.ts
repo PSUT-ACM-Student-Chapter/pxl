@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { db, duelEvents, duels, problems, problemTries, solves, tournamentMatches, users } from "@/db";
 import { getContestFilter } from "./admin";
 import * as cf from "./cf";
+import { resolveUserByHandle, resolveUsersByHandles } from "./cf-handles";
 import { evaluateBadges } from "./badges";
 import { isContestHidden } from "./contest-filter";
 import {
@@ -374,6 +375,16 @@ export async function checkPriorAttemptsForProblem(
   return { ok: true };
 }
 
+async function apiKeysByUserId(userIds: readonly string[]): Promise<Map<string, string | null>> {
+  const unique = [...new Set(userIds)];
+  if (unique.length === 0) return new Map();
+  const rows = await db
+    .select({ id: users.id, cfApiKeyEnc: users.cfApiKeyEnc })
+    .from(users)
+    .where(inArray(users.id, unique));
+  return new Map(rows.map((r) => [r.id, r.cfApiKeyEnc]));
+}
+
 /** Challenge another member. Rated duels fall back to unrated past the weekly per-pair limit. */
 export async function createChallenge(
   challengerId: string,
@@ -399,17 +410,16 @@ export async function createChallenge(
     .where(eq(users.id, challengerId));
   if (!challenger?.handle) return { ok: false, error: "Link your Codeforces handle first." };
 
-  const [opponent] = await db
-    .select({
-      id: users.id,
-      handle: users.cfHandle,
-      name: users.name,
-      banned: users.banned,
-      cfApiKeyEnc: users.cfApiKeyEnc,
-    })
-    .from(users)
-    .where(eq(users.cfHandleLower, input.opponentHandle.trim().toLowerCase()));
-  if (!opponent || opponent.banned || !opponent.handle) return { ok: false, error: "No Arena member with that handle." };
+  const opponentFound = await resolveUserByHandle(input.opponentHandle);
+  const opponent =
+    opponentFound && !opponentFound.user.banned && !(opponentFound.viaAlias && opponentFound.user.hidden)
+      ? {
+          id: opponentFound.user.id,
+          handle: opponentFound.user.cfHandle,
+          name: opponentFound.user.name,
+        }
+      : null;
+  if (!opponent) return { ok: false, error: "No Arena member with that handle." };
   if (opponent.id === challengerId) return { ok: false, error: "You can't duel yourself (nice try)." };
   if (await activeDuelOf(challengerId)) return { ok: false, error: "Finish your current duel first." };
 
@@ -436,6 +446,7 @@ export async function createChallenge(
     if (!allowCustomValidation(challengerId)) {
       return { ok: false, error: "Too many custom problem checks in a minute. Wait a moment and try again." };
     }
+    const keys = await apiKeysByUserId([opponent.id]);
     const challengerRef: DuelPlayerRef = {
       id: challenger.id,
       handle: challenger.handle,
@@ -443,7 +454,7 @@ export async function createChallenge(
     };
     const playerRefs: DuelPlayerRef[] = [
       challengerRef,
-      { id: opponent.id, handle: opponent.handle, cfApiKeyEnc: opponent.cfApiKeyEnc },
+      { id: opponent.id, handle: opponent.handle, cfApiKeyEnc: keys.get(opponent.id) ?? null },
     ];
     const resolved = await resolveCustomDuelProblem(rawProblem, playerRefs, challengerRef);
     if (!resolved.ok) return resolved;
@@ -576,22 +587,19 @@ export async function createHostBlindDuel(
   const h2 = input.player2Handle.trim().toLowerCase();
   if (!h1 || !h2) return { ok: false, error: "Pick both Player 1 and Player 2." };
 
-  const foundPlayers = await db
-    .select({
-      id: users.id,
-      handle: users.cfHandle,
-      handleLower: users.cfHandleLower,
-      name: users.name,
-      banned: users.banned,
-      cfApiKeyEnc: users.cfApiKeyEnc,
-    })
-    .from(users)
-    .where(inArray(users.cfHandleLower, h1 === h2 ? [h1] : [h1, h2]));
-
-  const p1 = foundPlayers.find((u) => u.handleLower === h1);
-  const p2 = foundPlayers.find((u) => u.handleLower === h2);
-  if (!p1 || p1.banned || !p1.handle) return { ok: false, error: `No Arena member with handle "${input.player1Handle.trim()}".` };
-  if (!p2 || p2.banned || !p2.handle) return { ok: false, error: `No Arena member with handle "${input.player2Handle.trim()}".` };
+  const resolvedPlayers = await resolveUsersByHandles([h1, h2]);
+  const r1 = resolvedPlayers.get(h1);
+  const r2 = resolvedPlayers.get(h2);
+  const p1 =
+    r1 && !r1.user.banned && !(r1.viaAlias && r1.user.hidden)
+      ? { id: r1.user.id, handle: r1.user.cfHandle, name: r1.user.name }
+      : null;
+  const p2 =
+    r2 && !r2.user.banned && !(r2.viaAlias && r2.user.hidden)
+      ? { id: r2.user.id, handle: r2.user.cfHandle, name: r2.user.name }
+      : null;
+  if (!p1) return { ok: false, error: `No Arena member with handle "${input.player1Handle.trim()}".` };
+  if (!p2) return { ok: false, error: `No Arena member with handle "${input.player2Handle.trim()}".` };
 
   const participantsCheck = validateHostDuelParticipants({
     hostId,
@@ -624,9 +632,10 @@ export async function createHostBlindDuel(
     if (!allowCustomValidation(hostId)) {
       return { ok: false, error: "Too many custom problem checks in a minute. Wait a moment and try again." };
     }
+    const keys = await apiKeysByUserId([p1.id, p2.id]);
     const playerRefs: DuelPlayerRef[] = [
-      { id: p1.id, handle: p1.handle, cfApiKeyEnc: p1.cfApiKeyEnc },
-      { id: p2.id, handle: p2.handle, cfApiKeyEnc: p2.cfApiKeyEnc },
+      { id: p1.id, handle: p1.handle, cfApiKeyEnc: keys.get(p1.id) ?? null },
+      { id: p2.id, handle: p2.handle, cfApiKeyEnc: keys.get(p2.id) ?? null },
     ];
     const hostRef: DuelPlayerRef = {
       id: host.id,

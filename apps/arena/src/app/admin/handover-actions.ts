@@ -6,6 +6,7 @@ import { after } from "next/server";
 import { db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser } from "@/lib/auth";
+import { findMemberByHandleAlias } from "@/lib/cf-handles";
 import { validateHandoverSemesterInput } from "@/lib/handover-core";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { requireCapability, setUserRoles } from "@/lib/policy";
@@ -130,12 +131,18 @@ export async function handoverAssignRolesAction(
       .where(and(eq(users.id, rawUserId), isNull(users.testExpiresAt)))
       .limit(1);
   } else if (rawIdentifier) {
-    const clean = rawIdentifier.replace(/^@/, "").toLowerCase();
+    const clean = rawIdentifier.replace(/^@+/, "").trim().toLowerCase();
     [target] = await db
       .select({ id: users.id, email: users.email, cfHandle: users.cfHandle, name: users.name })
       .from(users)
       .where(and(isNull(users.testExpiresAt), or(eq(users.email, clean), eq(users.cfHandleLower, clean))))
       .limit(1);
+    if (!target && !clean.includes("@")) {
+      const aliased = await findMemberByHandleAlias(clean);
+      if (aliased && !aliased.testExpiresAt) {
+        target = { id: aliased.id, email: aliased.email, cfHandle: aliased.cfHandle, name: aliased.name };
+      }
+    }
   } else {
     return { error: "Enter a member's Codeforces handle or PSUT email address." };
   }

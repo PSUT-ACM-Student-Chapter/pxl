@@ -228,6 +228,24 @@ export const handleChecks = pgTable("handle_checks", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+/**
+ * Previous Codeforces handles for a member after annual CF handle changes.
+ * Queried only on a primary `users.cfHandleLower` miss so old bookmarks,
+ * Discord DMs, and email links redirect cleanly to the current handle.
+ */
+export const userCfHandleAliases = pgTable(
+  "user_cf_handle_aliases",
+  {
+    handleLower: text("handle_lower").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    handle: text("handle").notNull(),
+    renamedAt: timestamp("renamed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("user_cf_handle_aliases_user_idx").on(t.userId)],
+);
+
 /** Codeforces problemset, refreshed daily. Used to pick duel problems. */
 export const problems = pgTable(
   "problems",

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { DifficultyChart } from "@/components/DifficultyChart";
 import { agoShort, dateTimeFmt, dateTimeSecFmt, dayMonthFmt, fullDateFmt } from "@/components/format";
 import { Handle } from "@/components/Handle";
@@ -19,6 +19,8 @@ import { UserText } from "@/components/UserText";
 import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
+import { resolveUserByHandle } from "@/lib/cf-handles";
+import { buildCanonicalHandleRedirect } from "@/lib/cf-handles-rules";
 import { serverNow } from "@/lib/clock";
 import { chartData, charts } from "@/lib/coach-charts";
 import { evaluateSoloGoalsBatch, getGoalFormOptions } from "@/lib/coach-goals";
@@ -26,7 +28,7 @@ import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
 import { activity, assignmentState, assignmentSummary, assignmentUrl, blockState, byBlock, type ChartBy, type ChartCount, type ChartItem, chartRows, CONTEST_TYPES, type Frame, FRAME_LABELS, FRAMES, frameNumbers, frameWindow, isLetterRule, isLink, roadmap, type RuleName, type RuleNumbers, type RuleResult, sessionTotal, solveTimeByRating, submissionUrl, type AssignmentState } from "@/lib/coach-stats";
 import { topics } from "@/lib/coach-topics";
-import { blocks, coachingAccess, goals, hintsFor, memberForPage, myTrainees, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, hintsFor, myTrainees, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
 import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
@@ -374,9 +376,26 @@ function mapSoloGoalsToDisplay(
  */
 export default async function TraineePage({ params, searchParams }: PageProps<"/coach/[handle]">) {
   const me = await requireUser();
-  const trainee = await memberForPage(decodeURIComponent((await params).handle));
-  const access = trainee && (await coachingAccess(me, trainee.id));
-  if (!trainee || !access) notFound();
+  let decodedHandle: string;
+  try {
+    decodedHandle = decodeURIComponent((await params).handle);
+  } catch {
+    notFound();
+  }
+  const [found, query] = await Promise.all([resolveUserByHandle(decodedHandle), searchParams]);
+  if (!found) notFound();
+  const access = await coachingAccess(me, found.user.id);
+  if (!access) notFound();
+  if (found.viaAlias) {
+    redirect(buildCanonicalHandleRedirect("/coach", found.user.cfHandle, query));
+  }
+  const trainee = {
+    id: found.user.id,
+    handle: found.user.cfHandle,
+    rating: found.user.cfRating,
+    hidden: found.user.hidden,
+    syncedAt: found.user.cfSyncedAt,
+  };
   const pair = access.current;
   const isSelfCoach = access.role === "self_coach";
   const isHumanCoach = access.role === "coach";
@@ -384,7 +403,6 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   const isTraineeViewer = access.role === "self" || isSelfCoach;
   const canAddSelf = access.role === "self";
   const tabs: Tab[] = access.role === "past" ? ["progress"] : TABS;
-  const query = await searchParams;
   const rawTab = typeof query.tab === "string" ? query.tab : undefined;
   const resolved = rawTab ? ((TABS.includes(rawTab as Tab) ? rawTab : TAB_ALIAS[rawTab]) as Tab | undefined) : undefined;
   const tab: Tab = resolved && tabs.includes(resolved) ? resolved : tabs[0];

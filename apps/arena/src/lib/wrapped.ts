@@ -30,6 +30,7 @@ import {
 import { getArenaRatingConfig } from "./arena-rating";
 import { summarizeArenaRatingYear } from "./arena-rating-rules";
 import { bustTag, cached } from "./cache";
+import { resolveUserByHandle } from "./cf-handles";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
 import { buildClubBotAndPetsSummary, buildPersonalBotAndPetsInsights, leaderboardChecksCount } from "./wrapped-bot-parse";
@@ -2470,14 +2471,9 @@ export async function autoSyncActiveWrapped(opts?: { maxHandles?: number; until?
 /** Look up a handle in the extra CF roster for the Claim-Your-Card growth funnel. */
 export async function getClaimTeaser(year: number, rawHandle: string) {
   const handleLower = rawHandle.trim().toLowerCase();
-  const [member] = await db
-    .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
-    .from(users)
-    .where(and(eq(users.cfHandleLower, handleLower), eq(users.banned, false), isNull(users.testExpiresAt)))
-    .limit(1);
-
-  if (member?.cfHandle) {
-    return { kind: "member" as const, handle: member.cfHandle, hidden: member.hidden };
+  const found = await resolveUserByHandle(handleLower);
+  if (found && !found.user.banned && !found.user.testExpiresAt) {
+    return { kind: "member" as const, handle: found.user.cfHandle, hidden: found.user.hidden };
   }
 
   const [roster] = await db

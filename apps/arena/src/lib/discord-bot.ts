@@ -15,6 +15,7 @@ import { GRAPH_KINDS } from "./graph-kinds";
 import { contestsState } from "./live";
 import { policyForUser } from "./policy";
 import * as cf from "./cf";
+import { resolveUserByHandle } from "./cf-handles";
 import { filterSolves, stalk } from "./stalk";
 import { weekStart } from "./scoring";
 import { addTask, getSort, setTaskStatus, todoList } from "./todo";
@@ -307,12 +308,11 @@ export async function slowReply(i: Interaction): Promise<Reply> {
     let member: { id: string; cfHandle: string | null; hidden: boolean } | null = null;
 
     if (handleOpt) {
-      const [m] = await db
-        .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
-        .from(users)
-        .where(and(eq(users.cfHandleLower, handleOpt.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
-        .limit(1);
-      member = m ?? null;
+      const found = await resolveUserByHandle(handleOpt);
+      member =
+        found && !found.user.banned && !found.user.testExpiresAt && (!found.viaAlias || !found.user.hidden)
+          ? { id: found.user.id, cfHandle: found.user.cfHandle, hidden: found.user.hidden }
+          : null;
     } else {
       const m = await memberByDiscord(targetDiscordId);
       member = m ? { id: m.id, cfHandle: m.cfHandle, hidden: m.hidden } : null;
@@ -412,15 +412,18 @@ export async function slowReply(i: Interaction): Promise<Reply> {
       if (!target?.cfHandle) return { content: opt(i, "member") ? "That member hasn't linked their Arena account yet." : linkHint };
       handle = target.cfHandle;
     }
-    const [m] = await db.select({ handle: users.cfHandle, hidden: users.hidden }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
-    if (!m?.handle || m.hidden) return { content: `No Arena member with the handle **${md(handle)}**.` };
+    const found = await resolveUserByHandle(handle);
+    if (!found || found.user.hidden || found.user.banned || found.user.testExpiresAt) {
+      return { content: `No Arena member with the handle **${md(handle)}**.` };
+    }
+    const resolvedHandle = found.user.cfHandle;
     return {
       embeds: [
         {
-          title: `${m.handle} · ${chart.label.toLowerCase()}`,
-          url: `${SITE}/u/${encodeURIComponent(m.handle)}`,
+          title: `${resolvedHandle} · ${chart.label.toLowerCase()}`,
+          url: `${SITE}/u/${encodeURIComponent(resolvedHandle)}`,
           color: COLOR.acm,
-          image: { url: `${SITE}/api/graph/${chart.id}?handle=${encodeURIComponent(m.handle)}&v=${v}` },
+          image: { url: `${SITE}/api/graph/${chart.id}?handle=${encodeURIComponent(resolvedHandle)}&v=${v}` },
         },
       ],
     };

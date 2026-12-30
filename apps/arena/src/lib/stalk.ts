@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { db, problemTries, solves, users } from "@/db";
 import * as cf from "./cf";
-import { notHidden } from "./filters";
+import { resolveUserByHandle } from "./cf-handles";
 import { getKv, setKv } from "./kv";
 import { isFreeVerdict } from "./scoring";
 
@@ -44,14 +44,19 @@ export async function memberSolvesWithTries(userId: string): Promise<Solve[]> {
 }
 
 export async function stalk(handle: string): Promise<StalkResult> {
-  const lower = handle.toLowerCase();
-  const [m] = await db.select().from(users).where(and(eq(users.cfHandleLower, lower), notHidden));
-  if (m?.cfHandle) {
+  const trimmed = handle.trim();
+  const lower = trimmed.toLowerCase();
+  if (!lower) return { error: `No Codeforces user called "${handle}".` };
+  const found = await resolveUserByHandle(lower);
+  if (found && !found.user.testExpiresAt) {
+    if (found.user.banned || found.user.hidden) {
+      return { error: `No Codeforces user called "${trimmed}".` };
+    }
     return {
-      handle: m.cfHandle,
-      rating: m.cfRating,
+      handle: found.user.cfHandle,
+      rating: found.user.cfRating,
       member: true,
-      solves: await memberSolvesWithTries(m.id),
+      solves: await memberSolvesWithTries(found.user.id),
     };
   }
 
@@ -79,7 +84,15 @@ export async function stalk(handle: string): Promise<StalkResult> {
 
   const job: Promise<StalkResult> = (async () => {
     try {
-      const [info] = await cf.userInfo([handle]);
+      const [info] = await cf.userInfo([trimmed], { checkHistoricHandles: false });
+      const [existing] = await db
+        .select({ hidden: users.hidden, banned: users.banned })
+        .from(users)
+        .where(eq(users.cfHandleLower, info.handle.toLowerCase()))
+        .limit(1);
+      if (existing && (existing.hidden || existing.banned)) {
+        return { error: `No Codeforces user called "${trimmed}".` };
+      }
       const subs = await cf.userStatus(info.handle);
       const ordered = [...subs].filter((x) => x.problem.contestId).sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
       const first = new Map<string, Solve>();

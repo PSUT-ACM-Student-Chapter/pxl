@@ -5,7 +5,7 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
+import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, userCfHandleAliases, users } from "@/db";
 import { logAdmin, saveAnnouncement, saveContestFilterAsAdmin, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin, setContestOverrideAsAdmin } from "@/lib/admin";
 import { CONTEST_KEY_RE, MAX_DURATION_HOURS_MAX, MAX_DURATION_HOURS_MIN, parsePatternsText } from "@/lib/contest-filter";
 import { generateInviteCode } from "@/lib/invites";
@@ -37,6 +37,7 @@ import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bo
 import { prepareRunner } from "@/lib/ide-runner";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { clearAutoBadges } from "@/lib/badges";
+import { resolveUserByHandle, resolveUsersByHandles } from "@/lib/cf-handles";
 import { endPairsOf } from "@/lib/coaching";
 import { normalizeCohortTags, normalizeSkillTier } from "@/lib/tournament-engine";
 import { ensureDaily } from "@/lib/daily";
@@ -425,6 +426,7 @@ export async function updateMember(form: FormData) {
         .update(users)
         .set({ cfHandle: null, cfHandleLower: null, cfVerifiedAt: null, cfRating: null, cfMaxRating: null, cfRank: null, cfAvatar: null, cfLastSubmissionId: null, cfSyncedAt: null, lastSolvedAt: null })
         .where(eq(users.id, id));
+      await tx.delete(userCfHandleAliases).where(eq(userCfHandleAliases.userId, id));
       await tx.delete(solves).where(eq(solves.userId, id));
       await tx.delete(ratingChanges).where(eq(ratingChanges.userId, id));
     });
@@ -603,8 +605,9 @@ export async function assignTle(_prev: AdminState, form: FormData): Promise<Admi
   const discordId = String(form.get("discordId") ?? "");
   const handle = String(form.get("handle") ?? "").trim().toLowerCase();
   if (!handle) return { error: "Type the member's Codeforces handle." };
-  const [m] = await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(eq(users.cfHandleLower, handle));
-  if (!m) return { error: `No member has the handle "${handle}" yet.` };
+  const resolved = await resolveUserByHandle(handle);
+  if (!resolved) return { error: `No member has the handle "${handle}" yet.` };
+  const m = { id: resolved.user.id, handle: resolved.user.cfHandle };
   const sim = await testIntercept(admin, "admin", "tle.assign", `Give old-bot GP ${discordId} to ${m.handle}`, { discordId });
   if (sim) return sim;
   const gp = await claimTle(discordId, m.id);
@@ -840,11 +843,21 @@ export async function awardClubBadge(_prev: AdminState, form: FormData): Promise
   if (!handles.length) return { error: "Enter at least one handle." };
   const sim = await testIntercept(admin, "admin", "badge.award", `Award club badge "${slug}" to ${handles.join(", ")}`, { slug, handles });
   if (sim) return sim;
-  const found = await db
-    .select({ id: users.id, handle: users.cfHandle, lower: users.cfHandleLower })
-    .from(users)
-    .where(inArray(users.cfHandleLower, handles));
-  const missing = handles.filter((h) => !found.some((f) => f.lower === h));
+  const resolvedMap = await resolveUsersByHandles(handles);
+  const seenIds = new Set<string>();
+  const found: { id: string; handle: string }[] = [];
+  const missing: string[] = [];
+  for (const h of handles) {
+    const hit = resolvedMap.get(h);
+    if (!hit) {
+      missing.push(h);
+      continue;
+    }
+    if (!seenIds.has(hit.user.id)) {
+      seenIds.add(hit.user.id);
+      found.push({ id: hit.user.id, handle: hit.user.cfHandle });
+    }
+  }
   if (found.length) {
     await db
       .insert(userBadges)

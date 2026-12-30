@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { and, asc, desc, eq, ilike, inArray, isNull, isNotNull, or, sql } from "drizzle-orm";
 import { db, teamCoaches, teamExternalMembers, teamIdeRooms, teamInvites, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
+import { findMemberByHandleAlias } from "./cf-handles";
 import { extractStudentIdFromEmail } from "./form-schema";
 import type { ArenaTeamPrefillOption } from "./form-teams-projection";
 import { notifyUser } from "./notify";
@@ -1011,10 +1012,16 @@ export async function inviteMemberToTeam(
   if (!q) return { error: "Enter a Codeforces handle or PSUT email." };
 
   const lower = q.toLowerCase();
-  const [target] = await db
+  let [target] = await db
     .select({ id: users.id, name: users.name })
     .from(users)
     .where(and(eq(users.banned, false), or(eq(users.cfHandleLower, lower), eq(users.email, lower))));
+  if (!target && !lower.includes("@")) {
+    const alias = await findMemberByHandleAlias(lower);
+    if (alias && !alias.banned && !alias.hidden) {
+      target = { id: alias.id, name: alias.name };
+    }
+  }
   if (!target) {
     return { error: `No Arena member found matching "${q}". Try their exact Codeforces handle or university email.` };
   }

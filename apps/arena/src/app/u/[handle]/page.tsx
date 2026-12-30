@@ -1,6 +1,6 @@
 import { and, eq, ne, or } from "drizzle-orm";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ArenaRatingProfileWindow } from "@/components/ArenaRatingProfileWindow";
 import { ArenaTierBadge } from "@/components/ArenaRatingUi";
 import { Avatar } from "@/components/Avatar";
@@ -34,6 +34,8 @@ import { currentUser } from "@/lib/auth";
 import { clubCatalog, earnedBadges, measureBadges, rarity } from "@/lib/badges";
 import { profile } from "@/lib/boards";
 import { HANDLE_RE, problemUrl, profileUrl } from "@/lib/cf";
+import { findMemberByHandleAlias } from "@/lib/cf-handles";
+import { buildCanonicalHandleRedirect } from "@/lib/cf-handles-rules";
 import { serverNow } from "@/lib/clock";
 import { coachBadge } from "@/lib/coaching";
 import { contestDnaFor } from "@/lib/contest-dna";
@@ -99,11 +101,15 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const asked = sp.tab === "history" ? "progress" : sp.tab;
   const tab: ProfileTab = PROFILE_TABS.some((t) => t.id === asked) ? (asked as ProfileTab) : "overview";
   const viewer = await currentUser();
-  const p = await profile(decoded, viewer?.id);
+  const p = await profile(decoded, viewer?.id, { allowAlias: false });
 
   // External Codeforces handle (not registered in PSUT Arena): show live scout view instead of 404.
   if (!p) {
     if (!HANDLE_RE.test(decoded)) notFound();
+    const alias = await findMemberByHandleAlias(decoded);
+    if (alias && !alias.banned && (!alias.hidden || viewer?.id === alias.id)) {
+      redirect(buildCanonicalHandleRedirect("/u", alias.cfHandle, sp));
+    }
     // Prevent unauthenticated bots/crawlers from exhausting CF API or probing hidden/banned members via 404 vs 200.
     if (!viewer) {
       return (
@@ -119,7 +125,8 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
         </Window>
       );
     }
-    // Privacy gate: never fall through to live Codeforces for hidden or banned PSUT members.
+    // Privacy gate: never fall through to live Codeforces for hidden or banned PSUT members (current or aliased handle).
+    if (alias) notFound();
     const [existingMember] = await db.select({ id: users.id }).from(users).where(eq(users.cfHandleLower, decoded.toLowerCase()));
     if (existingMember) notFound();
     const [ext, now, viewerSolved] = await Promise.all([

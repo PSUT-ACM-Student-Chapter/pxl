@@ -25,6 +25,7 @@ import {
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { currentUser, isTestUser, requireUser } from "@/lib/auth";
+import { findMembersByHandleAliases } from "@/lib/cf-handles";
 import { trackServer } from "@/lib/posthog-server";
 import {
   buildEntryAddedNotification,
@@ -2917,7 +2918,7 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
           const rawEmail = readStr(ans, m2EmailKey, "q_m2_email");
           const m2Email = rawEmail && isValidEmailAddress(rawEmail) ? rawEmail.toLowerCase() : null;
           const rawHandle = readStr(ans, m2HandleKey, "q_m2_cf");
-          const m2Handle = rawHandle ? rawHandle.replace(/^@/, "") : null;
+          const m2Handle = rawHandle ? rawHandle.replace(/^@+/, "").trim() || null : null;
           if (m2Name || m2Sid || m2Email || m2Handle) {
             pairPartnersRaw.push({ submitterId: u.id, m2Name, m2Sid, m2Email, m2Handle });
           }
@@ -2970,6 +2971,22 @@ export async function formTeamFromConnectAction(input: FormTeamFromConnectInput)
           const sid = m.studentId ?? extractStudentIdFromEmail(m.email);
           if (sid && wantedSidSet.has(sid)) partnerBySid.set(sid, m);
           if (m.cfHandleLower && wantedHandleSet.has(m.cfHandleLower)) partnerByHandle.set(m.cfHandleLower, m);
+        }
+        const missedHandles = wantedHandles.filter((h) => !partnerByHandle.has(h));
+        if (missedHandles.length > 0) {
+          const aliased = await findMembersByHandleAliases(missedHandles, { db: tx });
+          for (const [aliasLower, u] of aliased) {
+            partnerByHandle.set(aliasLower, {
+              id: u.id,
+              name: u.name,
+              email: u.email,
+              cfHandle: u.cfHandle,
+              cfRating: u.cfRating,
+              batch: u.batch,
+              discordId: u.discordId,
+              banned: u.banned,
+            });
+          }
         }
       }
     }

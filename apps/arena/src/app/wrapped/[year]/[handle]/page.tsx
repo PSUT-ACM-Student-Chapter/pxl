@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { and, eq, isNull } from "drizzle-orm";
-import { db, users, wrappedSnapshots } from "@/db";
+import { and, eq } from "drizzle-orm";
+import { db, wrappedSnapshots } from "@/db";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
+import { resolveUserByHandle } from "@/lib/cf-handles";
+import { buildCanonicalHandleRedirect } from "@/lib/cf-handles-rules";
 import { SITE } from "@/lib/discord";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { canViewEdition, getOrBuildPersonalWrapped, getWrappedEdition, markWrappedViewed } from "@/lib/wrapped";
@@ -14,7 +16,12 @@ import { PersonalWrappedClient } from "./PersonalWrappedClient";
 export async function generateMetadata({ params }: { params: Promise<{ year: string; handle: string }> }): Promise<Metadata> {
   const { year: yearStr, handle } = await params;
   const year = Number(yearStr);
-  const decoded = decodeURIComponent(handle);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(handle);
+  } catch {
+    return { title: "PXL Rewind" };
+  }
   if (!Number.isInteger(year) || decoded.toLowerCase() === "me") return { title: "PXL Rewind" };
   return {
     title: `${decoded} · PXL Rewind ${year}`,
@@ -39,7 +46,12 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
   const canManage = policy.can("club.wrapped");
   if (!canViewEdition(edition, viewer, canManage)) notFound();
 
-  const decoded = decodeURIComponent(rawHandle).trim();
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawHandle).trim();
+  } catch {
+    notFound();
+  }
 
   // Convenience shortcut: /wrapped/2026/me → redirects to viewer's own handle (or sign-in)
   if (decoded.toLowerCase() === "me") {
@@ -48,18 +60,22 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
     redirect(`/wrapped/${year}/${encodeURIComponent(viewer.cfHandle)}`);
   }
 
-  const [member] = await db
-    .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
-    .from(users)
-    .where(and(eq(users.cfHandleLower, decoded.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
-    .limit(1);
+  const found = await resolveUserByHandle(decoded);
+  const eligible = found && !found.user.banned && !found.user.testExpiresAt ? found : null;
+  const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 
-  if (!member?.cfHandle) {
+  if (!eligible) {
+    redirect(`/wrapped/${year}/claim/${encodeURIComponent(decoded)}`);
+  }
+  if (eligible.viaAlias) {
+    if (!eligible.user.hidden || viewer?.id === eligible.user.id || isPrivileged) {
+      redirect(buildCanonicalHandleRedirect(`/wrapped/${year}`, eligible.user.cfHandle));
+    }
     redirect(`/wrapped/${year}/claim/${encodeURIComponent(decoded)}`);
   }
 
+  const member = eligible.user;
   const isOwner = viewer?.id === member.id;
-  const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 
   const privateView = (
     <Window title="PRIVATE_SAVE_FILE.LOCK">

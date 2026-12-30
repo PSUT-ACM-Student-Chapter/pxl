@@ -1,7 +1,8 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { db, quests, tleLegacy, users } from "@/db";
 import { bustTag } from "./cache";
+import { resolveUsersByHandles } from "./cf-handles";
 import { LEGACY_QUEST_KEY, type LegacyRow } from "./tle-legacy-rules";
 
 // GIT GUD points from the old TLE Discord bot. An admin uploads the export
@@ -81,12 +82,25 @@ export async function claimTleFor(userId: string) {
 /** Claim every unclaimed row that matches a real member. Returns how many were claimed. */
 export async function autoMatchTle() {
   const open = await db.select().from(tleLegacy).where(isNull(tleLegacy.claimedBy));
+  if (!open.length) return 0;
+
+  const allHandles = open.flatMap((r) => r.handles.map((h) => h.trim().toLowerCase()).filter(Boolean));
+  const resolvedByHandle = allHandles.length ? await resolveUsersByHandles(allHandles) : new Map();
+
   let claimed = 0;
   for (const r of open) {
-    const lower = r.handles.map((h) => h.toLowerCase());
+    const lower = r.handles.map((h) => h.trim().toLowerCase()).filter(Boolean);
     const [byDiscord] = await db.select({ id: users.id }).from(users).where(and(eq(users.discordId, r.discordId), isNull(users.testExpiresAt)));
-    const [byHandle] =
-      byDiscord || !lower.length ? [] : await db.select({ id: users.id }).from(users).where(and(inArray(users.cfHandleLower, lower), isNull(users.testExpiresAt)));
+    let byHandle: { id: string } | undefined;
+    if (!byDiscord && lower.length) {
+      for (const h of lower) {
+        const hit = resolvedByHandle.get(h);
+        if (hit && !hit.user.testExpiresAt) {
+          byHandle = { id: hit.user.id };
+          break;
+        }
+      }
+    }
     const who = byDiscord ?? byHandle;
     if (who && (await claimTle(r.discordId, who.id)) != null) claimed++;
   }

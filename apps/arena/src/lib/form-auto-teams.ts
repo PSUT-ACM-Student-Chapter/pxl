@@ -66,6 +66,7 @@ export type ArenaUserLookupRecord = {
   email: string;
   studentId: string | null;
   cfHandle: string | null;
+  cfHandleAliases?: readonly string[];
 };
 
 export type ResolvedTeamRoster = {
@@ -398,6 +399,13 @@ export function resolveRosterMembers(
     if (s) bySid.set(s, u);
     const h = normalizeCfHandle(u.cfHandle)?.toLowerCase();
     if (h) byHandle.set(h, u);
+  }
+  for (const u of knownUsers) {
+    if (!u.cfHandleAliases?.length) continue;
+    for (const alias of u.cfHandleAliases) {
+      const a = normalizeCfHandle(alias)?.toLowerCase();
+      if (a && !byHandle.has(a)) byHandle.set(a, u);
+    }
   }
 
   const arenaUserIds: string[] = [];
