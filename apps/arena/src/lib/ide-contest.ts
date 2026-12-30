@@ -1723,6 +1723,14 @@ export async function syncDueIcpcContests(): Promise<{ started: number; ended: n
     bustTag("icpc");
   }
 
+  // 5. Evaluate opt-in scheduled Contest Day Mode (15m before start / 15m after end, multi-contest guarded).
+  try {
+    const { syncScheduledContestDayMode } = await import("@/lib/icpc-day-mode-schedule-server");
+    await syncScheduledContestDayMode(now.getTime());
+  } catch (err) {
+    console.error("[cron] scheduled Contest Day Mode check failed:", err);
+  }
+
   return { started, ended };
 }
 

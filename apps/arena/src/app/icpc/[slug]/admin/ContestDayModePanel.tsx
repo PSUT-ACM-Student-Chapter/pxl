@@ -5,10 +5,16 @@ import { useEffect, useId, useRef, useState, useTransition } from "react";
 import {
   prewarmContestAllAction,
   setContestDayModeAction,
+  setContestDayModeScheduleAction,
   verifyAllContestModelsAction,
 } from "@/app/icpc/actions";
 import { Badge, Button, type BadgeTone } from "@/components/ui";
+import { Switch } from "@/components/ui/Switch";
 import type { ContestDayModeConfig } from "@/lib/contest-day-mode-core";
+import {
+  DEFAULT_CONTEST_DAY_MODE_SCHEDULE,
+  type ContestDayModeSchedule,
+} from "@/lib/icpc-day-mode-schedule";
 import type {
   ContestPreflightReport,
   ContestPrewarmReport,
@@ -42,6 +48,7 @@ export function ContestDayModePanel({
   canManageGlobal,
   canPauseProdDeploys = false,
   initialDayMode,
+  initialDayModeSchedule = DEFAULT_CONTEST_DAY_MODE_SCHEDULE,
   initialProdDeployPaused,
   initialContestLockdown,
   initialProtectionMode,
@@ -55,6 +62,7 @@ export function ContestDayModePanel({
   canManageGlobal: boolean;
   canPauseProdDeploys?: boolean;
   initialDayMode: ContestDayModeConfig;
+  initialDayModeSchedule?: ContestDayModeSchedule;
   initialProdDeployPaused: boolean;
   initialContestLockdown: boolean;
   initialProtectionMode: boolean;
@@ -70,28 +78,45 @@ export function ContestDayModePanel({
   const [, startTransition] = useTransition();
 
   const [dayMode, setDayMode] = useState<ContestDayModeConfig>(initialDayMode);
+  const [schedule, setSchedule] = useState<ContestDayModeSchedule>(initialDayModeSchedule);
+  const [savingSchedule, setSavingSchedule] = useState(false);
   const [prodPaused, setProdPaused] = useState(initialProdDeployPaused);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
   const [protectionOn, setProtectionOn] = useState(initialProtectionMode);
   const [prevProps, setPrevProps] = useState({
     initialDayMode,
+    scheduleEnabled: initialDayModeSchedule.enabled,
+    scheduleLeadMin: initialDayModeSchedule.leadMinutes,
+    scheduleTrailMin: initialDayModeSchedule.trailMinutes,
     initialProdDeployPaused,
     initialContestLockdown,
     initialProtectionMode,
   });
+  const schedulePropChanged =
+    !savingSchedule &&
+    (prevProps.scheduleEnabled !== initialDayModeSchedule.enabled ||
+      prevProps.scheduleLeadMin !== initialDayModeSchedule.leadMinutes ||
+      prevProps.scheduleTrailMin !== initialDayModeSchedule.trailMinutes);
   if (
     prevProps.initialDayMode !== initialDayMode ||
+    schedulePropChanged ||
     prevProps.initialProdDeployPaused !== initialProdDeployPaused ||
     prevProps.initialContestLockdown !== initialContestLockdown ||
     prevProps.initialProtectionMode !== initialProtectionMode
   ) {
     setPrevProps({
       initialDayMode,
+      scheduleEnabled: schedulePropChanged ? initialDayModeSchedule.enabled : prevProps.scheduleEnabled,
+      scheduleLeadMin: schedulePropChanged ? initialDayModeSchedule.leadMinutes : prevProps.scheduleLeadMin,
+      scheduleTrailMin: schedulePropChanged ? initialDayModeSchedule.trailMinutes : prevProps.scheduleTrailMin,
       initialProdDeployPaused,
       initialContestLockdown,
       initialProtectionMode,
     });
     if (prevProps.initialDayMode !== initialDayMode) setDayMode(initialDayMode);
+    if (schedulePropChanged) {
+      setSchedule(initialDayModeSchedule);
+    }
     if (prevProps.initialProdDeployPaused !== initialProdDeployPaused) setProdPaused(initialProdDeployPaused);
     if (prevProps.initialContestLockdown !== initialContestLockdown) setLockdownOn(initialContestLockdown);
     if (prevProps.initialProtectionMode !== initialProtectionMode) setProtectionOn(initialProtectionMode);
@@ -514,6 +539,45 @@ export function ContestDayModePanel({
           <Badge tone={protectionOn ? "success" : "neutral"}>
             Public IDE Shedding: {protectionOn ? "ON" : "OFF"}
           </Badge>
+        </div>
+
+        {/* Opt-in Scheduled Auto-Enable / Auto-Disable (multi-contest safety guarded) */}
+        <div className="rounded-[2px] border border-line-soft bg-surface/75 px-3.5 py-2.5">
+          <Switch
+            checked={schedule.enabled}
+            disabled={!canManageGlobal || savingSchedule}
+            saving={savingSchedule}
+            onChange={(nextEnabled) => {
+              if (!canManageGlobal || savingSchedule) return;
+              const prev = schedule;
+              setSchedule({ ...prev, enabled: nextEnabled });
+              setSavingSchedule(true);
+              startTransition(async () => {
+                try {
+                  const res = await setContestDayModeScheduleAction(slug, {
+                    enabled: nextEnabled,
+                    leadMinutes: prev.leadMinutes,
+                    trailMinutes: prev.trailMinutes,
+                  });
+                  onNotify?.(res);
+                  if (mountedRef.current) {
+                    if (res.ok && res.data?.schedule) {
+                      setSchedule(res.data.schedule);
+                    } else {
+                      setSchedule(prev);
+                    }
+                  }
+                } catch {
+                  if (mountedRef.current) setSchedule(prev);
+                  onNotify?.({ ok: false, error: "Could not update Contest Day Mode auto-schedule." });
+                } finally {
+                  if (mountedRef.current) setSavingSchedule(false);
+                }
+              });
+            }}
+            label={`Auto-enable ${schedule.leadMinutes}m before start & auto-disable ${schedule.trailMinutes}m after end`}
+            description="Multi-contest safety guard: auto-disable is skipped automatically if another contest is running or starting within 30 minutes."
+          />
         </div>
 
         {showSubToggles && (

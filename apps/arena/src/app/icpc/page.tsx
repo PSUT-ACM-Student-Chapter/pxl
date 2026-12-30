@@ -89,7 +89,42 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
             <ButtonLink href="/contests?tab=club&kind=icpc" variant="ghost" size="sm">
               ← All Contests
             </ButtonLink>
-            {canManage && tab === "contests" && <CreateContestForm seatMapTemplates={seatMapTemplates} />}
+            {canManage && tab === "contests" && (
+              <CreateContestForm
+                seatMapTemplates={seatMapTemplates}
+                pastContests={allContests.slice(0, 20).map((c) => ({
+                  id: c.id,
+                  slug: c.slug,
+                  title: c.title,
+                  participantMode: normalizeParticipantMode(c.participantMode),
+                  registrationMode: normalizeRegistrationMode(c.registrationMode),
+                  durationHours: Math.max(
+                    0.5,
+                    (c.endsAt.getTime() - c.startsAt.getTime()) / 3_600_000,
+                  ),
+                  freezeMinutesBeforeEnd: c.freezeMinutesBeforeEnd,
+                  idePolicy: c.idePolicy === "open_ide" ? "open_ide" : "strict_ide",
+                  judgingMode:
+                    c.judgingMode === "auto_manual" || c.judgingMode === "manual"
+                      ? c.judgingMode
+                      : "auto",
+                  judgeBackend:
+                    c.judgeBackend === "shadow" || c.judgeBackend === "domjudge"
+                      ? c.judgeBackend
+                      : "native",
+                  arenaRated: c.arenaRated,
+                  contestClass:
+                    c.contestClass === "socks" ||
+                    c.contestClass === "whiskers" ||
+                    c.contestClass === "luna" ||
+                    c.contestClass === "bo"
+                      ? c.contestClass
+                      : null,
+                  deliveryMode: c.deliveryMode,
+                  venue: c.venue ?? "",
+                }))}
+              />
+            )}
           </>
         }
       />
