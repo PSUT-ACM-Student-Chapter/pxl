@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Button } from "@/components/ui";
 import type { StudioFlowReport } from "@/lib/icpc-studio-flow";
 import { STATUS_BADGE_STYLE, type StudioContest } from "../_types";
 
@@ -15,6 +16,9 @@ export function StudioHeader({
   showFlowPreLaunch,
   systemToolsOpen,
   onToggleSystemTools,
+  workspacePresetLabel,
+  onOpenCustomize,
+  onOpenQuickJump,
   infraTone,
   lockdownOn,
   pending,
@@ -31,6 +35,9 @@ export function StudioHeader({
   showFlowPreLaunch: boolean;
   systemToolsOpen: boolean;
   onToggleSystemTools: () => void;
+  workspacePresetLabel?: string;
+  onOpenCustomize?: () => void;
+  onOpenQuickJump?: () => void;
   infraTone: "ok" | "warn" | "danger";
   lockdownOn: boolean;
   pending: boolean;
@@ -84,6 +91,38 @@ export function StudioHeader({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        {onOpenQuickJump && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            aria-haspopup="dialog"
+            onClick={onOpenQuickJump}
+            title="Quick Jump (⌘K / Ctrl+K)"
+            className="gap-1.5"
+          >
+            <span>Jump</span>
+            <kbd className="hidden rounded-[2px] border border-line-soft bg-panel px-1 py-0 text-[10px] text-ink/70 sm:inline-block pointer-coarse:hidden">
+              ⌘K
+            </kbd>
+          </Button>
+        )}
+
+        {onOpenCustomize && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            aria-haspopup="dialog"
+            onClick={onOpenCustomize}
+            title="Customize Studio workspace presets, widgets, and stations"
+            className="gap-1.5"
+          >
+            <span aria-hidden="true">⚙</span>
+            <span>{workspacePresetLabel ? `Customize · ${workspacePresetLabel}` : "Customize"}</span>
+          </Button>
+        )}
+
         {/* Dedicated Contest Flow & Runbook Link */}
         <Link
           href={flowHref}

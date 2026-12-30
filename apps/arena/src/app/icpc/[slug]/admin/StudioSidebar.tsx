@@ -4,6 +4,12 @@ import Link from "next/link";
 import { useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import type { StudioFlowReport, StudioTab } from "@/lib/icpc-studio-flow";
+import {
+  DEFAULT_STUDIO_WORKSPACE_PREFS,
+  isStudioStationVisible,
+  type StudioStationId,
+  type StudioWorkspacePrefs,
+} from "@/lib/icpc-studio-prefs";
 import type { AdminLiveTelemetry } from "./AdminLiveBar";
 
 export type StudioSidebarProps = {
@@ -31,6 +37,10 @@ export type StudioSidebarProps = {
   infraAlertTone?: "ok" | "warn" | "danger";
   contestDayModeActive?: boolean;
   isNonProd?: boolean;
+  workspacePrefs?: StudioWorkspacePrefs;
+  showLabTools?: boolean;
+  isSoloOnlineDefault?: boolean;
+  onToggleLabTools?: () => void;
 };
 
 type NavItem = {
@@ -80,6 +90,10 @@ export function StudioSidebar({
   infraAlertTone = "ok",
   contestDayModeActive = false,
   isNonProd = false,
+  workspacePrefs = DEFAULT_STUDIO_WORKSPACE_PREFS,
+  showLabTools = true,
+  isSoloOnlineDefault = false,
+  onToggleLabTools,
 }: StudioSidebarProps) {
   const [mobileLinksOpen, setMobileLinksOpen] = useState(false);
 
@@ -229,46 +243,54 @@ export function StudioSidebar({
   // Tuck DOMjudge Jury UI under Settings & Backups when running pure PXL Native judging.
   const showDomjudgeStation = canOpenDomjudge && judgeBackend !== "native";
 
-  const quickLinks: Array<{
+  const allQuickLinks: Array<{
+    stationId: StudioStationId;
     href: string;
     label: string;
     external?: boolean;
     badge?: string;
     highlight?: boolean;
   }> = [
-    { href: `/icpc/${encodedSlug}`, label: "Contest Hub" },
-    { href: `/c/${encodeURIComponent(shortCode)}`, label: `Lab Login (/c/${shortCode})`, external: true },
+    { stationId: "hub", href: `/icpc/${encodedSlug}`, label: "Contest Hub" },
+    { stationId: "lab_login", href: `/c/${encodeURIComponent(shortCode)}`, label: `Lab Login (/c/${shortCode})`, external: true },
     {
+      stationId: "judge",
       href: `/icpc/${encodedSlug}/judge`,
       label: "Judge Console",
       badge: unansweredClars > 0 ? `${unansweredClars}` : undefined,
       highlight: unansweredClars > 0,
     },
     {
+      stationId: "balloons",
       href: `/icpc/${encodedSlug}/balloons`,
       label: "Balloon Runner",
       badge: unclaimedBalloons > 0 ? `${unclaimedBalloons}` : undefined,
       highlight: unclaimedBalloons > 0,
     },
     {
+      stationId: "print_queue",
       href: `/icpc/${encodedSlug}/print-queue`,
       label: "Print Queue",
       badge: pendingPrints > 0 ? `${pendingPrints}` : undefined,
       highlight: pendingPrints > 0,
     },
-    { href: `/icpc/${encodedSlug}/print`, label: "Print Packets", external: true },
-    { href: `/icpc/${encodedSlug}/seat-map`, label: "Lab Seat Map" },
-    { href: `/icpc/${encodedSlug}/resolver`, label: "Ceremony Resolver" },
+    { stationId: "print_packets", href: `/icpc/${encodedSlug}/print`, label: "Print Packets", external: true },
+    { stationId: "seat_map", href: `/icpc/${encodedSlug}/seat-map`, label: "Lab Seat Map" },
+    { stationId: "resolver", href: `/icpc/${encodedSlug}/resolver`, label: "Ceremony Resolver" },
     ...(contestModeSessionId
-      ? [{ href: `/contest-mode/${encodeURIComponent(contestModeSessionId)}`, label: "Contest Mode Report", external: true }]
+      ? [{ stationId: "contest_mode" as const, href: `/contest-mode/${encodeURIComponent(contestModeSessionId)}`, label: "Contest Mode Report", external: true }]
       : []),
     ...(showDomjudgeStation
-      ? [{ href: "/api/judge-auth/login?next=/jury", label: "DOMjudge Jury UI", external: true }]
+      ? [{ stationId: "domjudge" as const, href: "/api/judge-auth/login?next=/jury", label: "DOMjudge Jury UI", external: true }]
       : []),
     ...(isNonProd
-      ? [{ href: `/icpc/${encodedSlug}/admin/load-test`, label: "Load-Test Studio", badge: "STAGE" }]
+      ? [{ stationId: "load_test" as const, href: `/icpc/${encodedSlug}/admin/load-test`, label: "Load-Test Studio", badge: "STAGE" }]
       : []),
   ];
+
+  const quickLinks = allQuickLinks.filter((link) =>
+    isStudioStationVisible(workspacePrefs, link.stationId, showLabTools),
+  );
 
   const focusRing = "focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber";
 
@@ -320,40 +342,59 @@ export function StudioSidebar({
         {mobileLinksOpen && (
           <div
             id="studio-mobile-stations"
-            className="grid grid-cols-2 gap-1.5 rounded-[2px] border-2 border-line-soft bg-panel p-2.5 sm:grid-cols-3"
+            className="space-y-2 rounded-[2px] border-2 border-line-soft bg-panel p-2.5"
           >
-            {quickLinks.map((link) =>
-              link.external ? (
-                <a
-                  key={link.href}
-                  href={link.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`flex min-h-9 items-center justify-between gap-1 rounded-[2px] border border-line-soft bg-surface px-2.5 py-1.5 font-mono text-xs text-ink hover:border-control pointer-coarse:min-h-11 ${focusRing}`}
-                >
-                  <span className="truncate">{link.label}</span>
-                  <span className="shrink-0 opacity-60">↗</span>
-                </a>
-              ) : (
-                <Link
-                  key={link.href}
-                  href={link.href}
-                  className={`flex min-h-9 items-center justify-between gap-1 rounded-[2px] border px-2.5 py-1.5 font-mono text-xs hover:border-control pointer-coarse:min-h-11 ${focusRing} ${
-                    link.highlight
-                      ? "border-amber-600/70 bg-amber-500/15 font-bold text-amber-950 dark:text-amber-200"
-                      : "border-line-soft bg-surface text-ink"
-                  }`}
-                >
-                  <span className="truncate">{link.label}</span>
-                  {link.badge ? (
-                    <span className="shrink-0 rounded-[2px] border border-amber-600 bg-amber-500/25 px-1 text-[10px] font-bold">
-                      {link.badge}
-                    </span>
+            {quickLinks.length === 0 ? (
+              <p className="px-2 py-1.5 font-mono text-xs text-ink/65">
+                All stations hidden — open Customize to pin stations.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                {quickLinks.map((link) =>
+                  link.external ? (
+                    <a
+                      key={link.href}
+                      href={link.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`flex min-h-9 items-center justify-between gap-1 rounded-[2px] border border-line-soft bg-surface px-2.5 py-1.5 font-mono text-xs text-ink hover:border-control pointer-coarse:min-h-11 ${focusRing}`}
+                    >
+                      <span className="truncate">{link.label}</span>
+                      <span className="shrink-0 opacity-60">↗</span>
+                    </a>
                   ) : (
-                    <span className="shrink-0 opacity-60">→</span>
-                  )}
-                </Link>
-              ),
+                    <Link
+                      key={link.href}
+                      href={link.href}
+                      className={`flex min-h-9 items-center justify-between gap-1 rounded-[2px] border px-2.5 py-1.5 font-mono text-xs hover:border-control pointer-coarse:min-h-11 ${focusRing} ${
+                        link.highlight
+                          ? "border-amber-600/70 bg-amber-500/15 font-bold text-amber-950 dark:text-amber-200"
+                          : "border-line-soft bg-surface text-ink"
+                      }`}
+                    >
+                      <span className="truncate">{link.label}</span>
+                      {link.badge ? (
+                        <span className="shrink-0 rounded-[2px] border border-amber-600 bg-amber-500/25 px-1 text-[10px] font-bold">
+                          {link.badge}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 opacity-60">→</span>
+                      )}
+                    </Link>
+                  ),
+                )}
+              </div>
+            )}
+            {(isSoloOnlineDefault || !showLabTools) && onToggleLabTools && (
+              <div className="border-t border-line-soft pt-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleLabTools}
+                  className={`flex w-full cursor-pointer items-center rounded-[2px] px-2 py-1 text-left font-mono text-xs text-ink/75 transition-colors hover:bg-surface hover:text-title pointer-coarse:min-h-11 ${focusRing}`}
+                >
+                  {showLabTools ? "Hide onsite lab tools" : "+ Show onsite lab tools"}
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -476,39 +517,56 @@ export function StudioSidebar({
             <p className="px-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-ink/75">
               Live Stations
             </p>
-            <div className="space-y-1">
-              {quickLinks.map((link) =>
-                link.external ? (
-                  <a
-                    key={link.href}
-                    href={link.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`flex items-center justify-between gap-2 rounded-[2px] px-2 py-1 font-mono text-xs text-ink/80 transition-colors hover:bg-surface hover:text-title ${focusRing}`}
-                  >
-                    <span className="truncate">{link.label}</span>
-                    <span className="shrink-0 text-[10px] opacity-60">↗</span>
-                  </a>
-                ) : (
-                  <Link
-                    key={link.href}
-                    href={link.href}
-                    className={`flex items-center justify-between gap-2 rounded-[2px] px-2 py-1 font-mono text-xs transition-colors hover:bg-surface hover:text-title ${focusRing} ${
-                      link.highlight ? "font-bold text-amber-950 dark:text-amber-200" : "text-ink/80"
-                    }`}
-                  >
-                    <span className="truncate">{link.label}</span>
-                    {link.badge ? (
-                      <span className="shrink-0 rounded-[2px] border border-amber-600/80 bg-amber-500/20 px-1.5 py-0 text-[10px] font-bold">
-                        {link.badge}
-                      </span>
-                    ) : (
-                      <span className="shrink-0 text-[10px] opacity-60">→</span>
-                    )}
-                  </Link>
-                ),
-              )}
-            </div>
+            {quickLinks.length === 0 ? (
+              <p className="px-2 py-1 font-mono text-[11px] text-ink/65">
+                All stations hidden — open Customize to pin stations.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {quickLinks.map((link) =>
+                  link.external ? (
+                    <a
+                      key={link.href}
+                      href={link.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`flex items-center justify-between gap-2 rounded-[2px] px-2 py-1 font-mono text-xs text-ink/80 transition-colors hover:bg-surface hover:text-title pointer-coarse:min-h-11 ${focusRing}`}
+                    >
+                      <span className="truncate">{link.label}</span>
+                      <span className="shrink-0 text-[10px] opacity-60">↗</span>
+                    </a>
+                  ) : (
+                    <Link
+                      key={link.href}
+                      href={link.href}
+                      className={`flex items-center justify-between gap-2 rounded-[2px] px-2 py-1 font-mono text-xs transition-colors hover:bg-surface hover:text-title pointer-coarse:min-h-11 ${focusRing} ${
+                        link.highlight ? "font-bold text-amber-950 dark:text-amber-200" : "text-ink/80"
+                      }`}
+                    >
+                      <span className="truncate">{link.label}</span>
+                      {link.badge ? (
+                        <span className="shrink-0 rounded-[2px] border border-amber-600/80 bg-amber-500/20 px-1.5 py-0 text-[10px] font-bold">
+                          {link.badge}
+                        </span>
+                      ) : (
+                        <span className="shrink-0 text-[10px] opacity-60">→</span>
+                      )}
+                    </Link>
+                  ),
+                )}
+              </div>
+            )}
+            {(isSoloOnlineDefault || !showLabTools) && onToggleLabTools && (
+              <div className="border-t border-line-soft pt-1.5">
+                <button
+                  type="button"
+                  onClick={onToggleLabTools}
+                  className={`flex w-full cursor-pointer items-center rounded-[2px] px-2 py-1 text-left font-mono text-[11px] text-ink/65 transition-colors hover:bg-surface hover:text-title pointer-coarse:min-h-11 ${focusRing}`}
+                >
+                  {showLabTools ? "Hide onsite lab tools" : "+ Show onsite lab tools"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </aside>
