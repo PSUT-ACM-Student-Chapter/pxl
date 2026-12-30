@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { and, eq, isNull } from "drizzle-orm";
-import { db, users, wrappedSnapshots } from "@/db";
+import { and, eq } from "drizzle-orm";
+import { db, wrappedSnapshots } from "@/db";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
-import { findMemberByHandleAlias } from "@/lib/cf-handles";
+import { resolveUserByHandle } from "@/lib/cf-handles";
 import { buildCanonicalHandleRedirect } from "@/lib/cf-handles-rules";
 import { SITE } from "@/lib/discord";
 import { checkFeature, currentPolicy } from "@/lib/policy";
@@ -60,25 +60,22 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
     redirect(`/wrapped/${year}/${encodeURIComponent(viewer.cfHandle)}`);
   }
 
-  const [member] = await db
-    .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
-    .from(users)
-    .where(and(eq(users.cfHandleLower, decoded.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
-    .limit(1);
+  const found = await resolveUserByHandle(decoded);
+  const eligible = found && !found.user.banned && !found.user.testExpiresAt ? found : null;
+  const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 
-  if (!member?.cfHandle) {
-    const alias = await findMemberByHandleAlias(decoded);
-    if (alias && !alias.banned && !alias.testExpiresAt) {
-      const isAliasPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
-      if (!alias.hidden || viewer?.id === alias.id || isAliasPrivileged) {
-        redirect(buildCanonicalHandleRedirect(`/wrapped/${year}`, alias.cfHandle));
-      }
+  if (!eligible) {
+    redirect(`/wrapped/${year}/claim/${encodeURIComponent(decoded)}`);
+  }
+  if (eligible.viaAlias) {
+    if (!eligible.user.hidden || viewer?.id === eligible.user.id || isPrivileged) {
+      redirect(buildCanonicalHandleRedirect(`/wrapped/${year}`, eligible.user.cfHandle));
     }
     redirect(`/wrapped/${year}/claim/${encodeURIComponent(decoded)}`);
   }
 
+  const member = eligible.user;
   const isOwner = viewer?.id === member.id;
-  const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
 
   const privateView = (
     <Window title="PRIVATE_SAVE_FILE.LOCK">

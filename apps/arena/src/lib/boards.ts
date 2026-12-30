@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, duels, kv, problems, quests, ratingChanges, semesters, solves, users } from "@/db";
 import { cached } from "./cache";
+import { findMemberByHandleAlias } from "./cf-handles";
 import { lastSyncAt } from "./sync";
 import { addDaysKey, ammanMidnight, currentStreak, dayKey, longestStreak, monthStart, nextMonthStart, paceCheck, TIME_ZONE, weekStart } from "./scoring";
 import { visibleMember } from "./filters";
@@ -451,11 +452,22 @@ async function profileDuels(memberId: string) {
 }
 
 /** Everything the profile page /u/<handle> shows. Hidden members are visible only to themselves. */
-export async function profile(handle: string, viewerId?: string) {
-  const [member] = await db
+export async function profile(handle: string, viewerId?: string, opts?: { allowAlias?: boolean }) {
+  const lower = handle.trim().toLowerCase();
+  if (!lower) return null;
+  let [member] = await db
     .select()
     .from(users)
-    .where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.banned, false)));
+    .where(and(eq(users.cfHandleLower, lower), eq(users.banned, false)));
+  if (!member && opts?.allowAlias !== false) {
+    const alias = await findMemberByHandleAlias(lower);
+    if (alias && !alias.banned && (!alias.hidden || alias.id === viewerId)) {
+      [member] = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.id, alias.id), eq(users.banned, false)));
+    }
+  }
   if (!member || !member.cfHandle) return null;
   if (member.hidden && member.id !== viewerId) return null;
 

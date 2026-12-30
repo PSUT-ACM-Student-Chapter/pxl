@@ -1,7 +1,5 @@
-import { and, eq } from "drizzle-orm";
-import { db, users } from "@/db";
 import { currentUser } from "@/lib/auth";
-import { findMemberByHandleAlias } from "@/lib/cf-handles";
+import { resolveUserByHandle } from "@/lib/cf-handles";
 import { refreshAge } from "@/lib/coaching";
 import { sameOrigin } from "@/lib/origin";
 import { tryLock, unlock } from "@/lib/kv";
@@ -24,16 +22,8 @@ export async function POST(request: Request, ctx: RouteContext<"/api/refresh/[ha
   } catch {
     return Response.json({ updated: false }, { status: 404 });
   }
-  let [m] = await db
-    .select({ id: users.id, hidden: users.hidden })
-    .from(users)
-    .where(and(eq(users.cfHandleLower, decoded.toLowerCase()), eq(users.banned, false)));
-  if (!m) {
-    const alias = await findMemberByHandleAlias(decoded);
-    if (alias && !alias.banned) {
-      m = { id: alias.id, hidden: alias.hidden };
-    }
-  }
+  const found = await resolveUserByHandle(decoded);
+  const m = found && !found.user.banned ? { id: found.user.id, hidden: found.user.hidden } : null;
   const soon = new URL(request.url).searchParams.get("soon") === "1";
   const me = m?.hidden || soon ? await currentUser() : null;
   // Hidden members look exactly like non-members to everyone but themselves.

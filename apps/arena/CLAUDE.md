@@ -58,6 +58,7 @@ README; this is the checklist. (`AGENTS.md` above is rewritten by `next dev`: pu
 - `.chip` lives in `@layer components` now, but still use `<Badge>` for colored non-interactive labels.
 - Raw `sql` can't take `Date` parameters: pass ISO strings with `::timestamptz`.
 - Times are Amman time (`dayKey`, `ammanMidnight` in `src/lib/scoring.ts`).
+- **Codeforces handle lookups (`src/lib/cf-handles.ts`)**: always use `resolveUserByHandle`, `resolveUsersByHandles`, or `findMemberByHandleAlias`/`findMembersByHandleAliases` instead of raw `users.cfHandleLower` queries so annual Codeforces renames resolve seamlessly; callers remain responsible for `hidden`/`banned`/`testExpiresAt` gates.
 - New or moved pages: update PXL's tour (`src/components/PxlTour.tsx`, `data-tour` anchors) and the README.
 
 ## The other apps in this repo (see the root CLAUDE.md)

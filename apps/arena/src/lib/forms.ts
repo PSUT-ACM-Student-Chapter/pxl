@@ -20,6 +20,7 @@ import {
   users,
 } from "@/db";
 import { requireUser, type User } from "./auth";
+import { findMembersByHandleAliases } from "./cf-handles";
 import { createPartySizeCounter } from "./form-analytics";
 import {
   buildCapacityTransitionNotice,
@@ -872,7 +873,7 @@ export async function listTeamSeekers(
     const rawEmail = readStr(r.answers, m2EmailKey, "q_m2_email");
     const m2Email = rawEmail && isValidEmailAddress(rawEmail) ? rawEmail.toLowerCase() : null;
     const rawHandle = readStr(r.answers, m2HandleKey, "q_m2_cf");
-    const m2Handle = rawHandle ? rawHandle.replace(/^@/, "") : null;
+    const m2Handle = rawHandle ? rawHandle.replace(/^@+/, "").trim() || null : null;
     rawEntries.push({ r, status, m2Name, m2Sid, m2Email, m2Handle });
   }
 
@@ -941,6 +942,24 @@ export async function listTeamSeekers(
       const sid = u.studentId ?? extractStudentIdFromEmail(u.email);
       if (sid && wantedSidSet.has(sid)) userBySid.set(sid, u);
       if (u.cfHandleLower && wantedHandleSet.has(u.cfHandleLower)) userByHandle.set(u.cfHandleLower, u);
+    }
+
+    const missedHandles = wantedHandles.filter((h) => !userByHandle.has(h));
+    if (missedHandles.length > 0) {
+      const aliased = await findMembersByHandleAliases(missedHandles);
+      for (const [aliasLower, u] of aliased) {
+        if (u.banned) continue;
+        // Don't let students resolve a hidden member's old handle to their new handle via Team Finder.
+        if (u.hidden && !includeTeammateContacts) continue;
+        userByHandle.set(aliasLower, {
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          cfHandle: u.cfHandle,
+          cfRating: u.cfRating,
+          discordId: u.discordId,
+        });
+      }
     }
   }
 

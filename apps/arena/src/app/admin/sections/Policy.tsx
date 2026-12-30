@@ -1,6 +1,7 @@
 import { eq, or, sql } from "drizzle-orm";
 import { db, users } from "@/db";
 import { memberKindsWithUsage } from "@/lib/admin";
+import { findMemberByHandleAlias } from "@/lib/cf-handles";
 import { buildExperimentSubject, getExperimentsStore } from "@/lib/experiments";
 import {
   CROSS_APP_CAPABILITIES,
@@ -197,7 +198,7 @@ export async function InspectorSection({
   } | null = null;
 
   if (who) {
-    const q = who.replace(/^@/, "").toLowerCase();
+    const q = who.replace(/^@+/, "").trim().toLowerCase();
     const userCols = {
       id: users.id,
       email: users.email,
@@ -213,6 +214,22 @@ export async function InspectorSection({
       ? eq(users.id, q)
       : or(eq(users.cfHandleLower, q), sql`lower(${users.email}) = ${q}`);
     let [found] = await db.select(userCols).from(users).where(primaryCond).limit(1);
+    if (!found && !UUID_RE.test(q) && !q.includes("@")) {
+      const aliased = await findMemberByHandleAlias(q);
+      if (aliased) {
+        found = {
+          id: aliased.id,
+          email: aliased.email,
+          name: aliased.name,
+          cfHandle: aliased.cfHandle,
+          kind: aliased.kind,
+          batch: aliased.batch,
+          isAdmin: aliased.isAdmin,
+          isDeveloper: aliased.isDeveloper,
+          isCommittee: aliased.isCommittee,
+        };
+      }
+    }
     if (!found && !UUID_RE.test(q)) {
       [found] = await db
         .select(userCols)

@@ -101,7 +101,7 @@ export default async function ProfilePage({ params, searchParams }: PageProps<"/
   const asked = sp.tab === "history" ? "progress" : sp.tab;
   const tab: ProfileTab = PROFILE_TABS.some((t) => t.id === asked) ? (asked as ProfileTab) : "overview";
   const viewer = await currentUser();
-  const p = await profile(decoded, viewer?.id);
+  const p = await profile(decoded, viewer?.id, { allowAlias: false });
 
   // External Codeforces handle (not registered in PSUT Arena): show live scout view instead of 404.
   if (!p) {

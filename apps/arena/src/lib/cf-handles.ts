@@ -5,13 +5,65 @@ import { collectAliasesToRecord } from "./cf-handles-rules";
 
 type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export type HandleAliasTarget = {
+export type ResolvedHandleUser = {
   id: string;
+  email: string;
+  name: string;
+  studentId: string | null;
   cfHandle: string;
+  cfHandleLower: string;
+  cfRating: number | null;
+  cfSyncedAt: Date | null;
+  discordId: string | null;
+  kind: string;
+  batch: number | null;
   hidden: boolean;
   banned: boolean;
+  isAdmin: boolean;
+  isDeveloper: boolean;
+  isCommittee: boolean;
   testExpiresAt: Date | null;
 };
+
+export type HandleLookupResult = {
+  user: ResolvedHandleUser;
+  /** True when matched via `user_cf_handle_aliases` rather than `users.cfHandleLower`. */
+  viaAlias: boolean;
+};
+
+const HANDLE_USER_COLS = {
+  id: users.id,
+  email: users.email,
+  name: users.name,
+  studentId: users.studentId,
+  cfHandle: users.cfHandle,
+  cfHandleLower: users.cfHandleLower,
+  cfRating: users.cfRating,
+  cfSyncedAt: users.cfSyncedAt,
+  discordId: users.discordId,
+  kind: users.kind,
+  batch: users.batch,
+  hidden: users.hidden,
+  banned: users.banned,
+  isAdmin: users.isAdmin,
+  isDeveloper: users.isDeveloper,
+  isCommittee: users.isCommittee,
+  testExpiresAt: users.testExpiresAt,
+} as const;
+
+type RawHandleUserRow = Omit<ResolvedHandleUser, "cfHandle" | "cfHandleLower"> & {
+  cfHandle: string | null;
+  cfHandleLower: string | null;
+};
+
+function toResolvedUser(row: RawHandleUserRow): ResolvedHandleUser | null {
+  if (!row.cfHandle) return null;
+  return {
+    ...row,
+    cfHandle: row.cfHandle,
+    cfHandleLower: row.cfHandleLower ?? row.cfHandle.toLowerCase(),
+  };
+}
 
 /** Detect Postgres unique_violation (`23505`) across direct postgres.js errors and Drizzle-wrapped causes. */
 export function isPgUniqueViolation(err: unknown): boolean {
@@ -23,34 +75,124 @@ export function isPgUniqueViolation(err: unknown): boolean {
 }
 
 /**
- * Look up a member by a previous Codeforces handle alias.
- * Intended to be called ONLY after a primary `users.cfHandleLower` lookup misses,
- * keeping zero DB overhead on normal requests.
+ * Look up a member by a previous Codeforces handle alias ONLY (after a primary `users.cfHandleLower` miss).
+ * Keeps zero DB overhead on normal requests when the caller already queried `users`.
  */
-export async function findMemberByHandleAlias(rawHandle: string): Promise<HandleAliasTarget | null> {
+export async function findMemberByHandleAlias(
+  rawHandle: string,
+  opts?: { db?: DbOrTx },
+): Promise<ResolvedHandleUser | null> {
   const lower = rawHandle.trim().toLowerCase();
   if (!lower) return null;
-  const [row] = await db
-    .select({
-      id: users.id,
-      cfHandle: users.cfHandle,
-      hidden: users.hidden,
-      banned: users.banned,
-      testExpiresAt: users.testExpiresAt,
-    })
+  const executor = opts?.db ?? db;
+  const [row] = await executor
+    .select(HANDLE_USER_COLS)
     .from(userCfHandleAliases)
     .innerJoin(users, eq(users.id, userCfHandleAliases.userId))
     .where(eq(userCfHandleAliases.handleLower, lower))
     .limit(1);
+  const user = row ? toResolvedUser(row) : null;
   // Guard against infinite self-redirect if a stale alias ever matched the user's active handle.
-  if (!row?.cfHandle || row.cfHandle.toLowerCase() === lower) return null;
-  return {
-    id: row.id,
-    cfHandle: row.cfHandle,
-    hidden: row.hidden,
-    banned: row.banned,
-    testExpiresAt: row.testExpiresAt,
-  };
+  if (!user || user.cfHandle.toLowerCase() === lower) return null;
+  return user;
+}
+
+/**
+ * Single source of truth for looking up an Arena member by Codeforces handle:
+ * checks `users.cfHandleLower` first (1 indexed lookup, zero alias overhead on hits)
+ * and falls back to `user_cf_handle_aliases` only on a miss.
+ *
+ * Callers MUST still enforce their own `banned` / `hidden` / `testExpiresAt` / access gates.
+ */
+export async function resolveUserByHandle(
+  rawHandle: string,
+  opts?: { db?: DbOrTx },
+): Promise<HandleLookupResult | null> {
+  const lower = rawHandle.trim().toLowerCase();
+  if (!lower) return null;
+  const executor = opts?.db ?? db;
+
+  const [direct] = await executor
+    .select(HANDLE_USER_COLS)
+    .from(users)
+    .where(eq(users.cfHandleLower, lower))
+    .limit(1);
+
+  const directUser = direct ? toResolvedUser(direct) : null;
+  if (directUser) {
+    return { user: directUser, viaAlias: false };
+  }
+
+  const aliased = await findMemberByHandleAlias(lower, { db: executor });
+  return aliased ? { user: aliased, viaAlias: true } : null;
+}
+
+/**
+ * Batch version of `findMemberByHandleAlias`: looks up previous Codeforces handle
+ * aliases ONLY (for handles that already missed a primary `users.cfHandleLower` query).
+ * Returns a Map keyed by queried lowercase alias.
+ */
+export async function findMembersByHandleAliases(
+  rawHandles: readonly string[],
+  opts?: { db?: DbOrTx },
+): Promise<Map<string, ResolvedHandleUser>> {
+  const lowers = [...new Set(rawHandles.map((h) => h.trim().toLowerCase()).filter(Boolean))];
+  const out = new Map<string, ResolvedHandleUser>();
+  if (lowers.length === 0) return out;
+  const executor = opts?.db ?? db;
+
+  const aliasRows = await executor
+    .select({ aliasLower: userCfHandleAliases.handleLower, ...HANDLE_USER_COLS })
+    .from(userCfHandleAliases)
+    .innerJoin(users, eq(users.id, userCfHandleAliases.userId))
+    .where(inArray(userCfHandleAliases.handleLower, lowers));
+
+  for (const row of aliasRows) {
+    const user = toResolvedUser(row);
+    if (!user || user.cfHandle.toLowerCase() === row.aliasLower) continue;
+    if (!out.has(row.aliasLower)) {
+      out.set(row.aliasLower, user);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Batch version of `resolveUserByHandle`: queries `users.cfHandleLower` in one `IN` batch,
+ * then queries `user_cf_handle_aliases` in a single `IN` batch ONLY for handles that missed.
+ * Returns a Map keyed by queried lowercase handle.
+ */
+export async function resolveUsersByHandles(
+  rawHandles: readonly string[],
+  opts?: { db?: DbOrTx },
+): Promise<Map<string, HandleLookupResult>> {
+  const lowers = [...new Set(rawHandles.map((h) => h.trim().toLowerCase()).filter(Boolean))];
+  const out = new Map<string, HandleLookupResult>();
+  if (lowers.length === 0) return out;
+  const executor = opts?.db ?? db;
+
+  const directRows = await executor
+    .select(HANDLE_USER_COLS)
+    .from(users)
+    .where(inArray(users.cfHandleLower, lowers));
+
+  for (const row of directRows) {
+    const user = toResolvedUser(row);
+    if (user) out.set(user.cfHandleLower, { user, viaAlias: false });
+  }
+
+  const missing = lowers.filter((h) => !out.has(h));
+  if (missing.length === 0) return out;
+
+  const aliased = await findMembersByHandleAliases(missing, { db: executor });
+  for (const [aliasLower, user] of aliased) {
+    if (!out.has(aliasLower)) {
+      out.set(aliasLower, { user, viaAlias: true });
+    }
+  }
+
+  return out;
 }
 
 /**

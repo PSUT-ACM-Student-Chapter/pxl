@@ -5,6 +5,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { coachAssignments, coachBlocks, coachHints, coaches, coachGoals, coachRules, coachingRenewals, coachings, coachNotes, coachOffers, coachPool, coachSessions, coachStars, coachSubmissions, coachTopics, contests, db, kv, problems, problemTries, ratingChanges, solves, teamCoaches, teamCoachOffers, teamCoachStars, teamMembers, teams, users } from "@/db";
 import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
+import { resolveUserByHandle } from "./cf-handles";
 import { resolveGoalInputMetadata } from "./coach-goals";
 import { type GoalInputRaw, validateUnifiedGoalInput } from "./coach-goals-rules";
 import type { GoalConfig, GoalKind, SoloItemSource } from "./coach-goals-types";
@@ -720,10 +721,11 @@ export const coachingMenu = cache(async function coachingMenu(userId: string) {
   };
 });
 
-/** A public member by Codeforces handle (any case). */
+/** A public member by Codeforces handle (any case, including prior handle aliases). */
 async function memberByHandle(tx: Tx, handle: string) {
-  const [row] = await tx.select({ id: users.id }).from(users).where(and(eq(users.cfHandleLower, handle.trim().toLowerCase()), visibleMember));
-  return row ?? null;
+  const resolved = await resolveUserByHandle(handle, { db: tx });
+  if (!resolved || resolved.user.hidden || resolved.user.banned || resolved.user.testExpiresAt) return null;
+  return { id: resolved.user.id, handle: resolved.user.cfHandle };
 }
 
 /** A manager pairs an approved coach with a member who has no coach. The cap doesn't apply; the no-loop rule does. */
@@ -736,7 +738,7 @@ export async function pairDirectly(manager: Who, coachHandle: string, traineeHan
     const why = await cantPair(tx, c.id, t.id, true);
     if (why) return { error: why };
     await startPair(tx, c.id, t.id);
-    return { ok: `Paired ${coachHandle.trim()} with ${traineeHandle.trim()}.` };
+    return { ok: `Paired ${c.handle} with ${t.handle}.` };
   });
 }
 
@@ -950,12 +952,6 @@ export async function coachingTree() {
 // ---------------------------------------------------------------------------
 
 type Pair = typeof coachings.$inferSelect;
-
-/** A member by Codeforces handle (any case), hidden or not: their coach keeps the page if they hide later. */
-export async function memberForPage(handle: string) {
-  const [row] = await db.select({ id: users.id, handle: users.cfHandle, rating: users.cfRating, hidden: users.hidden, syncedAt: users.cfSyncedAt }).from(users).where(eq(users.cfHandleLower, handle.toLowerCase()));
-  return row ? { ...row, handle: row.handle! } : null;
-}
 
 /**
  * Who `viewer` is to `traineeId`'s coaching, and the pairs they may see

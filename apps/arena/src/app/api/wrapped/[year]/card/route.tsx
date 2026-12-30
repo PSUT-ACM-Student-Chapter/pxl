@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import {
   defaultCostumeFor,
   getCardTheme,
@@ -7,9 +7,9 @@ import {
   isValidCostume,
   type PxlCostume,
 } from "@/app/wrapped/_components/WrappedPxl";
-import { db, users, wrappedSnapshots } from "@/db";
+import { db, wrappedSnapshots } from "@/db";
 import { currentUser } from "@/lib/auth";
-import { findMemberByHandleAlias } from "@/lib/cf-handles";
+import { resolveUserByHandle } from "@/lib/cf-handles";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { rankColor } from "@/lib/scoring";
 import { canViewEdition, getWrappedEdition } from "@/lib/wrapped";
@@ -52,18 +52,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ year: st
   }
 
   const isPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
-
-  let [member] = await db
-    .select({ id: users.id, cfHandle: users.cfHandle, hidden: users.hidden })
-    .from(users)
-    .where(and(eq(users.cfHandleLower, handle.toLowerCase()), eq(users.banned, false), isNull(users.testExpiresAt)))
-    .limit(1);
-  if (!member) {
-    const alias = await findMemberByHandleAlias(handle);
-    if (alias && !alias.banned && !alias.testExpiresAt && (!alias.hidden || viewer?.id === alias.id || isPrivileged)) {
-      member = { id: alias.id, cfHandle: alias.cfHandle, hidden: alias.hidden };
-    }
-  }
+  const found = await resolveUserByHandle(handle);
+  const member =
+    found &&
+    !found.user.banned &&
+    !found.user.testExpiresAt &&
+    (!found.viaAlias || !found.user.hidden || viewer?.id === found.user.id || isPrivileged)
+      ? found.user
+      : null;
   if (!member) return new Response("Not found", { status: 404 });
 
   const [snap] = await db

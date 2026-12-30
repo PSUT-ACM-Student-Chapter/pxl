@@ -344,5 +344,30 @@ describe("adversarial edge cases", () => {
       ["t-keep-multi"],
     );
   });
-});
 
+  it("matches members by prior cfHandleAliases while prioritizing active cfHandle", () => {
+    const roster = resolveRosterMembers(
+      [
+        { userId: null, name: "Renamed", email: null, studentId: null, cfHandle: "Old_Alice" },
+        { userId: null, name: "Reclaimed", email: null, studentId: null, cfHandle: "SharedHandle" },
+      ],
+      [
+        {
+          id: "u-alice",
+          email: "alice@std.psut.edu.jo",
+          studentId: null,
+          cfHandle: "New_Alice",
+          cfHandleAliases: ["old_alice", "sharedhandle"],
+        },
+        {
+          id: "u-bob",
+          email: "bob@std.psut.edu.jo",
+          studentId: null,
+          cfHandle: "SharedHandle",
+        },
+      ],
+    );
+    assert.deepEqual(roster.arenaUserIds, ["u-alice", "u-bob"]);
+    assert.equal(roster.externalMembers.length, 0);
+  });
+});

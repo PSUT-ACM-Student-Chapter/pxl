@@ -19,7 +19,7 @@ import { UserText } from "@/components/UserText";
 import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { problemUrl } from "@/lib/cf";
-import { findMemberByHandleAlias } from "@/lib/cf-handles";
+import { resolveUserByHandle } from "@/lib/cf-handles";
 import { buildCanonicalHandleRedirect } from "@/lib/cf-handles-rules";
 import { serverNow } from "@/lib/clock";
 import { chartData, charts } from "@/lib/coach-charts";
@@ -28,7 +28,7 @@ import { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { pairSessions, runningSession } from "@/lib/coach-sessions";
 import { activity, assignmentState, assignmentSummary, assignmentUrl, blockState, byBlock, type ChartBy, type ChartCount, type ChartItem, chartRows, CONTEST_TYPES, type Frame, FRAME_LABELS, FRAMES, frameNumbers, frameWindow, isLetterRule, isLink, roadmap, type RuleName, type RuleNumbers, type RuleResult, sessionTotal, solveTimeByRating, submissionUrl, type AssignmentState } from "@/lib/coach-stats";
 import { topics } from "@/lib/coach-topics";
-import { blocks, coachingAccess, goals, hintsFor, memberForPage, myTrainees, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
+import { blocks, coachingAccess, goals, hintsFor, myTrainees, notesFor, problemSet, ruleResults, trackerData, traineeHints, unsolvedTries } from "@/lib/coaching";
 import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
 import { getReminderRulesForScope } from "@/lib/reminders";
 import { dayKey } from "@/lib/scoring";
@@ -382,17 +382,20 @@ export default async function TraineePage({ params, searchParams }: PageProps<"/
   } catch {
     notFound();
   }
-  const trainee = await memberForPage(decodedHandle);
-  const query = await searchParams;
-  if (!trainee) {
-    const alias = await findMemberByHandleAlias(decodedHandle);
-    if (alias && (await coachingAccess(me, alias.id))) {
-      redirect(buildCanonicalHandleRedirect("/coach", alias.cfHandle, query));
-    }
-    notFound();
-  }
-  const access = await coachingAccess(me, trainee.id);
+  const [found, query] = await Promise.all([resolveUserByHandle(decodedHandle), searchParams]);
+  if (!found) notFound();
+  const access = await coachingAccess(me, found.user.id);
   if (!access) notFound();
+  if (found.viaAlias) {
+    redirect(buildCanonicalHandleRedirect("/coach", found.user.cfHandle, query));
+  }
+  const trainee = {
+    id: found.user.id,
+    handle: found.user.cfHandle,
+    rating: found.user.cfRating,
+    hidden: found.user.hidden,
+    syncedAt: found.user.cfSyncedAt,
+  };
   const pair = access.current;
   const isSelfCoach = access.role === "self_coach";
   const isHumanCoach = access.role === "coach";

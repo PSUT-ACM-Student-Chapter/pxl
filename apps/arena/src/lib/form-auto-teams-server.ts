@@ -1,6 +1,7 @@
 import "server-only";
 import { and, asc, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { db, formResponses, forms, formTeams, teams, users } from "@/db";
+import { findMembersByHandleAliases } from "./cf-handles";
 import {
   extractArenaTeamDraftsFromForm,
   filterActiveForArenaTeamSync,
@@ -159,6 +160,34 @@ export async function syncFormArenaTeams(
           })
           .from(users)
           .where(and(eq(users.banned, false), or(...matchConds)!));
+      }
+
+      if (candidateHandles.size > 0) {
+        const matchedHandles = new Set(
+          knownUsers.map((u) => u.cfHandle?.trim().toLowerCase()).filter((h): h is string => Boolean(h)),
+        );
+        const missedHandles = [...candidateHandles].filter((h) => !matchedHandles.has(h));
+        if (missedHandles.length > 0) {
+          const aliased = await findMembersByHandleAliases(missedHandles, { db: tx });
+          const byId = new Map<string, ArenaUserLookupRecord>(knownUsers.map((u) => [u.id, u]));
+          for (const [aliasLower, u] of aliased) {
+            if (u.banned) continue;
+            const existing = byId.get(u.id);
+            if (existing) {
+              existing.cfHandleAliases = [...(existing.cfHandleAliases ?? []), aliasLower];
+            } else {
+              const entry: ArenaUserLookupRecord = {
+                id: u.id,
+                email: u.email,
+                studentId: u.studentId,
+                cfHandle: u.cfHandle,
+                cfHandleAliases: [aliasLower],
+              };
+              byId.set(u.id, entry);
+              knownUsers.push(entry);
+            }
+          }
+        }
       }
     }
 

@@ -6,6 +6,7 @@ import { after } from "next/server";
 import { db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser } from "@/lib/auth";
+import { findMemberByHandleAlias } from "@/lib/cf-handles";
 import {
   deleteCustomRole,
   installMissingPresetRoles,
@@ -311,7 +312,7 @@ export async function setFeatureOverrideAction(form: FormData): Promise<PolicyAc
   if (isTestUser(admin)) return { ok: false, error: "Sandbox test accounts cannot modify overrides." };
   const featureKey = str(form, "featureKey");
   const rawWho = str(form, "who");
-  const query = rawWho.replace(/^@/, "").toLowerCase();
+  const query = rawWho.replace(/^@+/, "").trim().toLowerCase();
   const effectRaw = str(form, "effect");
   const note = str(form, "note").slice(0, 140) || null;
   if (!isCrossAppFeatureKey(featureKey) || featureKey === "reviews.submissions") {
@@ -324,11 +325,17 @@ export async function setFeatureOverrideAction(form: FormData): Promise<PolicyAc
     ? eq(users.id, query)
     : or(eq(users.cfHandleLower, query), sql`lower(${users.email}) = ${query}`);
 
-  const [target] = await db
+  let [target] = await db
     .select({ id: users.id, email: users.email, cfHandle: users.cfHandle, name: users.name })
     .from(users)
     .where(lookupCond)
     .limit(1);
+  if (!target && !UUID_RE.test(query) && !query.includes("@")) {
+    const aliased = await findMemberByHandleAlias(query);
+    if (aliased) {
+      target = { id: aliased.id, email: aliased.email, cfHandle: aliased.cfHandle, name: aliased.name };
+    }
+  }
   if (!target) {
     return { ok: false, error: `No member matched “${rawWho}”.` };
   }
