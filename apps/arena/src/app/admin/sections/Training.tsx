@@ -2,6 +2,7 @@ import Link from "next/link";
 import { fullDateFmt } from "@/components/format";
 import { Window } from "@/components/Window";
 import { discordConfigured, getDiscordConfig, guildTextChannels } from "@/lib/discord";
+import { HANDOVER_DOC_URL } from "@/lib/handover-core";
 import { allSemesters, currentSemester, headsOf, semesterQuery } from "@/lib/semesters";
 import { nextSemesterName } from "@/lib/track-input";
 import { trackOverview } from "@/lib/tracks";
@@ -12,7 +13,7 @@ import { ConfirmButton, HeadOfTrainingForm, NewSemesterForm, TrackSettingsForm, 
  * Training: semester KPIs, current semester & head(s) of training, and a
  * 2-column track card grid with collapsible trainer & Discord settings.
  */
-export async function Training() {
+export async function Training({ canOpenHandover = false }: { canOpenHandover?: boolean }) {
   const [config, semester] = await Promise.all([
     discordConfigured() ? getDiscordConfig() : Promise.resolve(null),
     currentSemester(),
@@ -82,13 +83,20 @@ export async function Training() {
                   ))}
               </div>
             )}
+            {canOpenHandover && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href="/admin?section=system&tab=handover" className="btn !text-[8px]">
+                  🎓 START NEW SEMESTER &amp; HANDOVER WIZARD →
+                </Link>
+              </div>
+            )}
             <details>
-              <summary className="chip cursor-pointer">START THE NEXT SEMESTER…</summary>
+              <summary className="chip cursor-pointer">QUICK ROLLOVER FORM…</summary>
               <div className="mt-3 space-y-3 border-t-2 border-ink/10 pt-3">
                 <p className="text-sm">
                   Semester handover checklist:{" "}
                   <a
-                    href="https://github.com/PSUT-ACM-Student-Chapter/pxl-arena/blob/main/HANDOVER.md"
+                    href={HANDOVER_DOC_URL}
                     target="_blank"
                     rel="noreferrer"
                     className="underline"
