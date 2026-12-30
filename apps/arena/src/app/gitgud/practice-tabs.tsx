@@ -6,6 +6,7 @@ import { LETTERS, MAX_POSITIONS, parsePositions, positionLabel } from "@/lib/git
 import { allTags, cachedRetryList, DIVISIONS, type DivisionId, gimme, type RetryRow, upsolveList } from "@/lib/practice";
 import { PROBLEM_RATINGS } from "@/lib/scoring";
 import { Empty } from "@/components/Empty";
+import { OpenInIdeLink } from "@/components/OpenInIdeLink";
 import { PickCard } from "./pick-card";
 
 // The TLE bot's ;gimme, ;upsolve and ;retry, as tabs of the GIT GUD page.
@@ -226,7 +227,20 @@ function ProblemTable({ rows }: { rows: { key: string; name: string; rating: num
           href={problemUrl(r.key)}
           rating={r.rating}
           meta={r.note}
-          actions={r.rating != null ? <QuestThis problemKey={r.key} compact /> : undefined}
+          actions={
+            <div className="flex flex-wrap items-center gap-1.5">
+              <OpenInIdeLink
+                problem={{
+                  source: "upsolve",
+                  key: r.key.replace("-", ""),
+                  label: r.name,
+                  url: problemUrl(r.key),
+                }}
+                sourcePage="upsolve"
+              />
+              {r.rating != null && <QuestThis problemKey={r.key} compact />}
+            </div>
+          }
         />
       ))}
     </ul>

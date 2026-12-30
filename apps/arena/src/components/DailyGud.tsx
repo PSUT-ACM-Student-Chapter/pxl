@@ -9,6 +9,7 @@ import { DAILY_TIER_NAMES, rankInk } from "@/lib/scoring";
 import { Flash } from "./Flash";
 import { Window } from "@pxl/ui/window";
 import { hms } from "./format";
+import { OpenInIdeLink, TrackedProblemLink } from "./OpenInIdeLink";
 import { triggerSolveCelebration } from "./SolveCelebration";
 
 function problemHref(key: string) {
@@ -89,9 +90,15 @@ export function DailyGud({
                     <span className="font-term text-lg text-ink/75">{t.rating}</span>
                   )}
                 </div>
-                <a href={problemHref(t.problemKey)} target="_blank" rel="noreferrer" className="font-semibold text-acm-dark underline">
+                <TrackedProblemLink
+                  href={problemHref(t.problemKey)}
+                  source="daily"
+                  problemKey={t.problemKey.replace("-", "")}
+                  rating={t.rating}
+                  className="font-semibold text-acm-dark underline"
+                >
                   {t.problemKey.replace("-", "")} · {t.problemName} ↗
-                </a>
+                </TrackedProblemLink>
                 {!focused && (
                   <>
                     <p className="font-term text-lg">
@@ -121,15 +128,17 @@ export function DailyGud({
                 <div className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t-2 border-ink/10 pt-2 font-term text-lg">
                   <div className="flex flex-wrap items-center gap-2">
                     <span>{t.solvers.length} solved</span>
-                    {signedIn && (
-                      <Link
-                        href={`/ide/open?problem=${encodeURIComponent(t.problemKey)}`}
-                        className="chip text-xs"
-                        title="Open this problem in PXL IDE"
-                      >
-                        PXL IDE ▶
-                      </Link>
-                    )}
+                    <OpenInIdeLink
+                      problem={{
+                        source: "daily",
+                        key: t.problemKey.replace("-", ""),
+                        label: t.problemName,
+                        url: problemHref(t.problemKey),
+                      }}
+                      sourcePage="daily"
+                      signedIn={signedIn}
+                      label="PXL IDE ▶"
+                    />
                   </div>
                   {t.mine && (
                     <button

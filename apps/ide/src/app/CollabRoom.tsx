@@ -15,6 +15,7 @@ import type { Jump, SearchSignal } from "@/components/Editor";
 import { ThemeMenu } from "@/components/FileMenu";
 import { OutputDiff } from "@/components/OutputDiff";
 import { captureIdeEvent } from "@/components/PostHogAnalytics";
+import { codeLinesBucket, createIdeSessionTracker, type IdeSessionTracker } from "@/lib/ide-telemetry";
 import { classifyIdeOutputMatched, classifyIdeRunOutcome, type IdeRunnerKind } from "@/lib/posthog";
 import { useVimMode } from "@/lib/vim-mode";
 import { syncTrashedRoomToCloud } from "@/lib/cloud-sync";
@@ -194,6 +195,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const arenaTokenRef = useRef<string | null>(null);
   const unsyncedOfflineRef = useRef<boolean>(false);
   const cachedRoleRef = useRef<CollabRole | null>(null);
+  const roomSessionTrackerRef = useRef<IdeSessionTracker | null>(null);
 
   const collabPolicy = idePolicy.features["ide.collab"];
   const runPolicy = idePolicy.features["ide.public_run"];
@@ -536,6 +538,32 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     };
     const onTrashChange = () => syncTrash();
 
+    const sessionTracker: IdeSessionTracker = createIdeSessionTracker();
+    roomSessionTrackerRef.current = sessionTracker;
+    let maxPeers = 1;
+    let reconnectCount = 0;
+    let summarySent = false;
+    const emitRoomSummary = () => {
+      if (summarySent) return;
+      const summary = sessionTracker.getSummary();
+      if (summary.total_duration_sec < 10 && summary.runs_count === 0) return;
+      summarySent = true;
+      captureIdeEvent("ide_room_session_summary", {
+        active_duration_sec: summary.active_duration_sec,
+        max_concurrent_peers: maxPeers,
+        runs_in_room: summary.runs_count,
+        reconnect_count: reconnectCount,
+        role: cachedRoleRef.current ?? "viewer",
+      });
+    };
+    const onTelemetryVisibility = () => {
+      const visible = document.visibilityState === "visible";
+      sessionTracker.setVisible(visible);
+    };
+    const onTelemetryPageHide = () => emitRoomSummary();
+    document.addEventListener("visibilitychange", onTelemetryVisibility);
+    window.addEventListener("pagehide", onTelemetryPageHide);
+
     let prevPhase: CollabState["phase"] | null = null;
     let joinedTracked = false;
     const unsub = client.subscribe((st) => {
@@ -545,15 +573,19 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         setCachedRole(st.role);
       }
       if (st.phase === "connected") {
+        const peerCount = Math.max(1, st.peers.length);
+        if (peerCount > maxPeers) maxPeers = peerCount;
+        sessionTracker.recordActivity();
         if (!joinedTracked && st.synced && st.role !== null) {
           joinedTracked = true;
           captureIdeEvent("ide_room_joined", {
-            peer_count: Math.max(1, st.peers.length),
+            peer_count: peerCount,
             role: st.role,
           });
         } else if (joinedTracked && prevPhase && prevPhase !== "connected") {
+          reconnectCount += 1;
           captureIdeEvent("ide_room_reconnected", {
-            peer_count: Math.max(1, st.peers.length),
+            peer_count: peerCount,
           });
         }
         admittedOnce = true;
@@ -682,6 +714,10 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       window.removeEventListener("online", onOnline);
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onTelemetryPageHide);
+      document.removeEventListener("visibilitychange", onTelemetryVisibility);
+      emitRoomSummary();
+      roomSessionTrackerRef.current = null;
       window.removeEventListener("beforeunload", onBeforeUnload);
       unsub();
       client.doc.off("update", onDocUpdate);
@@ -819,13 +855,19 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const publish = (data: RunResult, runnerKind?: IdeRunnerKind) => {
       setFileRunResultInDoc(doc, file.id, { by: runnerName, at: Date.now(), language: file.language, data });
       if (runnerKind) {
+        const outcome = classifyIdeRunOutcome(data);
+        const timing = roomSessionTrackerRef.current?.recordRun(Date.now(), outcome);
         captureIdeEvent("ide_room_run", {
           language: file.language,
           runner_kind: runnerKind,
-          outcome: classifyIdeRunOutcome(data),
+          outcome,
           duration_ms: Math.max(0, Math.round(performance.now() - startedAt)),
           has_expected: expected !== undefined,
           output_matched: classifyIdeOutputMatched(data, expected !== undefined),
+          ...(timing ?? {}),
+          code_lines_bucket: codeLinesBucket(liveCode),
+          offline: typeof navigator !== "undefined" && navigator.onLine === false,
+          fallback_used: runnerKind === "backup_url",
         });
       }
     };

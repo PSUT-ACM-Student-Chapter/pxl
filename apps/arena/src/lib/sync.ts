@@ -2,7 +2,24 @@ import "server-only";
 import { cache } from "react";
 import { and, asc, eq, inArray, isNotNull, isNull, like, lt, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { coachings, coachSubmissions, codeRuns, contests, db, kv, liveEvents, problems, problemTries, ratingChanges, solves, users } from "@/db";
+import {
+  coachings,
+  coachSubmissions,
+  codeRuns,
+  contests,
+  dailyProblems,
+  db,
+  duels,
+  kv,
+  liveEvents,
+  problems,
+  problemTries,
+  quests,
+  ratingChanges,
+  solves,
+  trackProblems,
+  users,
+} from "@/db";
 import * as cf from "./cf";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
@@ -10,6 +27,9 @@ import { decrypt } from "./crypto";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { isFreeVerdict, solvePoints } from "./scoring";
+import { computeRatingDelta, shouldEmitCfSolveEvent } from "./analytics-context";
+import { getContestDayMode } from "./contest-lockdown";
+import { isServerAnalyticsEnabled, trackServer } from "./posthog-server";
 
 // How Codeforces data gets into the Arena (see README "Syncing"):
 //  - Light sync (≤ every 15 min, triggered by page views or the external
@@ -78,6 +98,7 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
     });
   }
   let added = 0;
+  const insertedKeys = new Set<string>();
   let maxSolvedAt: Date | null = null;
   for (const r of rows) {
     if (!maxSolvedAt || r.solvedAt.getTime() > maxSolvedAt.getTime()) maxSolvedAt = r.solvedAt;
@@ -89,6 +110,7 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
       .onConflictDoNothing()
       .returning({ k: solves.problemKey });
     added += res.length;
+    for (const item of res) insertedKeys.add(item.k);
   }
   if (maxSolvedAt) {
     const iso = maxSolvedAt.toISOString();
@@ -96,6 +118,94 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
       .update(users)
       .set({ lastSolvedAt: sql`greatest(coalesce(${users.lastSolvedAt}, '-infinity'::timestamptz), ${iso}::timestamptz)` })
       .where(eq(users.id, member.id));
+  }
+  // Emit backdated `cf_problem_solved` for newly synced solves after verification (no historical backfill flood).
+  if (insertedKeys.size > 0 && !member.testExpiresAt && isServerAnalyticsEnabled()) {
+    const nowMs = Date.now();
+    const eligible = rows.filter(
+      (r) => insertedKeys.has(r.problemKey) && shouldEmitCfSolveEvent(r.solvedAt, member.cfVerifiedAt, nowMs),
+    );
+    if (eligible.length > 0) {
+      try {
+        const dayMode = await getContestDayMode().catch(() => null);
+        if (dayMode?.enabled && dayMode.pausePostHog) {
+          return added;
+        }
+        const eligibleKeys = [...new Set(eligible.map((r) => r.problemKey))];
+        const sevenDaysAgoIso = new Date(nowMs - 8 * 86_400_000).toISOString().slice(0, 10);
+        const questSet = new Set<string>();
+        const dailySet = new Set<string>();
+        const duelSet = new Set<string>();
+        const trackSet = new Set<string>();
+
+        // Bound `daily_problems` by its PK prefix (`day`) to scan at most ~32 rows instead of full table scan.
+        const dailyRows = await db
+          .select({ k: dailyProblems.problemKey })
+          .from(dailyProblems)
+          .where(sql`${dailyProblems.day} >= ${sevenDaysAgoIso}`);
+        for (const x of dailyRows) dailySet.add(x.k);
+
+        for (let i = 0; i < eligibleKeys.length; i += 500) {
+          const chunk = eligibleKeys.slice(i, i + 500);
+          const [questRows, duelRows, trackRows] = await Promise.all([
+            db
+              .select({ k: quests.problemKey })
+              .from(quests)
+              .where(
+                and(
+                  eq(quests.userId, member.id),
+                  inArray(quests.status, ["active", "solved"]),
+                  inArray(quests.problemKey, chunk),
+                ),
+              ),
+            db
+              .select({ k: duels.problemKey })
+              .from(duels)
+              .where(
+                and(
+                  or(eq(duels.challengerId, member.id), eq(duels.opponentId, member.id)),
+                  inArray(duels.problemKey, chunk),
+                ),
+              ),
+            db
+              .select({ k: trackProblems.problemKey })
+              .from(trackProblems)
+              .where(inArray(trackProblems.problemKey, chunk)),
+          ]);
+          for (const x of questRows) questSet.add(x.k);
+          for (const x of duelRows) if (x.k) duelSet.add(x.k);
+          for (const x of trackRows) if (x.k) trackSet.add(x.k);
+        }
+
+        for (const r of eligible) {
+          const source = questSet.has(r.problemKey)
+            ? "gitgud"
+            : duelSet.has(r.problemKey)
+              ? "duel"
+              : dailySet.has(r.problemKey)
+                ? "daily"
+                : trackSet.has(r.problemKey)
+                  ? "training"
+                  : "organic";
+          const ratingDelta = computeRatingDelta(r.problemRating, member.cfRating);
+          trackServer(
+            member.id,
+            "cf_problem_solved",
+            {
+              problem_key: r.private ? "private" : r.problemKey.replace("-", ""),
+              ...(r.problemRating != null ? { problem_rating: r.problemRating } : {}),
+              ...(ratingDelta != null ? { rating_delta: ratingDelta } : {}),
+              source,
+              helped_by_hint: Boolean(r.help),
+              points: r.points,
+            },
+            { timestamp: r.solvedAt },
+          );
+        }
+      } catch {
+        // Never break Codeforces sync on analytics attribution errors.
+      }
+    }
   }
   return added;
 }

@@ -1211,6 +1211,21 @@ export function IcpcCockpit({
           : "pdf";
 
   const problemViewVisible = sideView === "problem";
+  const activeProblemLetter = activeProblem?.letter ?? null;
+  const hasLoadedContestState = Boolean(state);
+  const lastStmtViewKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!problemViewVisible || !activeProblemLetter || !hasLoadedContestState) return;
+    const key = `${creds.slug}:${activeProblemLetter}:${effectiveStmtFormat}`;
+    if (lastStmtViewKeyRef.current === key) return;
+    lastStmtViewKeyRef.current = key;
+    captureIdeEvent("ide_icpc_statement_viewed", {
+      contest_slug: creds.slug,
+      problem_letter: activeProblemLetter,
+      format: effectiveStmtFormat === "pdf" ? "pdf" : "html",
+      dock: statementDock,
+    });
+  }, [problemViewVisible, activeProblemLetter, hasLoadedContestState, creds.slug, effectiveStmtFormat, statementDock]);
 
   // Load structured statement JSON with instant in-memory LRU + bounded localStorage cache
   useEffect(() => {
@@ -2066,6 +2081,7 @@ export function IcpcCockpit({
             language: currentLanguage,
             queued: true,
             upsolving: upsolvingActive,
+            samples_passed_before_submit: activeSampleSummary?.status === "passed",
           });
         }
         setSubmitBanner({
@@ -2097,6 +2113,7 @@ export function IcpcCockpit({
               language: currentLanguage,
               queued: false,
               upsolving: upsolvingActive,
+              samples_passed_before_submit: activeSampleSummary?.status === "passed",
             });
           }
           if (existingQueued) {

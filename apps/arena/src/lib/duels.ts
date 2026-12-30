@@ -1341,13 +1341,14 @@ async function notifyTournamentHook(duelId: string) {
 
 /** Finish an active duel exactly once, applying Elo if it was rated. */
 async function finish(duelId: string, winnerId: string | null, resignedBy: string | null) {
-  await db.transaction(async (tx) => {
+  const finishedInfo = await db.transaction(async (tx) => {
+    const finishedAt = new Date();
     const [duel] = await tx
       .update(duels)
-      .set({ status: "finished", winnerId, resignedBy, finishedAt: new Date() })
+      .set({ status: "finished", winnerId, resignedBy, finishedAt })
       .where(and(eq(duels.id, duelId), eq(duels.status, "active")))
       .returning();
-    if (!duel) return;
+    if (!duel) return null;
 
     const [ca] = await tx.select().from(users).where(eq(users.id, duel.challengerId));
     const [cb] = await tx.select().from(users).where(eq(users.id, duel.opponentId));
@@ -1367,7 +1368,43 @@ async function finish(duelId: string, winnerId: string | null, resignedBy: strin
       .set({ duelRating: sql`${users.duelRating} + ${delta.b}`, ...tally(1 - score) })
       .where(eq(users.id, cb.id));
     await tx.update(duels).set({ challengerDelta: delta.a, opponentDelta: delta.b }).where(eq(duels.id, duelId));
+    return {
+      duel,
+      finishedAt,
+      challengerIsTest: Boolean(ca.testExpiresAt),
+      opponentIsTest: Boolean(cb.testExpiresAt),
+    };
   });
+  if (finishedInfo) {
+    try {
+      const { duel, finishedAt, challengerIsTest, opponentIsTest } = finishedInfo;
+      const outcome = resignedBy ? "forfeit" : winnerId ? "decided" : "draw";
+      const solvesTotal = (duel.challengerSolvedAt ? 1 : 0) + (duel.opponentSolvedAt ? 1 : 0);
+      const startedMs = (duel.startsAt ?? duel.createdAt).getTime();
+      const durationSec = Math.max(0, Math.round((finishedAt.getTime() - startedMs) / 1000));
+      const { trackServer } = await import("./posthog-server");
+      const commonProps = {
+        outcome,
+        rated: duel.rated,
+        solves_total: solvesTotal,
+        duration_sec: durationSec,
+      };
+      trackServer(
+        duel.challengerId,
+        "duel_finished",
+        { ...commonProps, did_win: winnerId === duel.challengerId },
+        { isTestAccount: challengerIsTest },
+      );
+      trackServer(
+        duel.opponentId,
+        "duel_finished",
+        { ...commonProps, did_win: winnerId === duel.opponentId },
+        { isTestAccount: opponentIsTest },
+      );
+    } catch {
+      // Analytics must never interrupt duel teardown or tournament hooks.
+    }
+  }
   const { endContestSessionForTarget } = await import("./ide-contest");
   await endContestSessionForTarget({ duelId }).catch(() => {});
 }

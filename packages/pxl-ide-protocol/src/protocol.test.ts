@@ -103,10 +103,86 @@ test("@pxl/ide-protocol maintains zero-dependency, sideEffects-free purity", () 
       assert.ok(spec.startsWith("./"), `${file} must only import local relative modules, found "${spec}"`);
     }
     const codeOnly = content.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
-    assert.equal(
+  assert.equal(
       /\b(localStorage|sessionStorage|window|document|process|Buffer)\b/.test(codeOnly),
       false,
       `${file} must stay runtime-agnostic`,
     );
   }
+});
+
+import {
+  analyticsProblemKey,
+  buildArenaIdeLaunchPath,
+  buildIdeProblemHashParams,
+  IDE_PROBLEM_SOURCES,
+  ideProblemFilename,
+  isPrivateCodeforcesContestId,
+  normalizeIdeProblemContext,
+  parseIdeProblemHashParams,
+  sanitizeIdeProblemUrl,
+} from "./problem";
+
+test("problem handoff context round-trips through launch query and hash params cleanly", () => {
+  const ctx = normalizeIdeProblemContext({
+    source: "gitgud",
+    key: "1950C",
+    label: "Clock Conversion",
+    url: "https://codeforces.com/problemset/problem/1950/C",
+  });
+  assert.ok(ctx);
+  assert.equal(ctx.source, "gitgud");
+  assert.equal(ctx.key, "1950C");
+  assert.equal(ideProblemFilename(ctx), "1950C");
+  assert.equal(analyticsProblemKey(ctx), "1950C");
+
+  const launchPath = buildArenaIdeLaunchPath(ctx);
+  assert.ok(launchPath.startsWith("/api/ide/launch?"));
+  assert.ok(launchPath.includes("from=gitgud"));
+  assert.ok(launchPath.includes("problem=1950C"));
+
+  const hash = `#arena-auth=tok123&${buildIdeProblemHashParams(ctx).join("&")}&arena=default`;
+  const parsed = parseIdeProblemHashParams(hash);
+  assert.deepEqual(parsed, ctx);
+});
+
+test("problem handoff redacts private problems and rejects unsafe or unknown URLs", () => {
+  assert.equal(isPrivateCodeforcesContestId(100000), true);
+  assert.equal(isPrivateCodeforcesContestId(1950), false);
+  assert.equal(sanitizeIdeProblemUrl("javascript:alert(1)"), undefined);
+  assert.equal(sanitizeIdeProblemUrl("https://evil.example.com/p/1"), undefined);
+  assert.equal(sanitizeIdeProblemUrl("http://127.0.0.1:8080/internal"), undefined);
+  assert.equal(
+    sanitizeIdeProblemUrl("http://127.0.0.1:3100/p", { allowLocalhost: true }),
+    "http://127.0.0.1:3100/p",
+  );
+  assert.equal(sanitizeIdeProblemUrl("https://user:pass@codeforces.com/problemset/problem/1/A"), undefined);
+  assert.equal(
+    sanitizeIdeProblemUrl("https://codeforces.com/problemset/problem/1/A"),
+    "https://codeforces.com/problemset/problem/1/A",
+  );
+
+  // Auto-inferred privacy for coach source, CF gym/group contest IDs >= 100000, and /group/ URLs
+  const autoCoach = normalizeIdeProblemContext({
+    source: "coach",
+    key: "coach-42",
+    label: "Secret Sheet #3",
+    url: "https://codeforces.com/group/abc/contest/105000/problem/A",
+  });
+  assert.ok(autoCoach);
+  assert.equal(autoCoach.isPrivate, true);
+  assert.equal(analyticsProblemKey(autoCoach), "private");
+  assert.equal(parseIdeProblemHashParams(`#${buildIdeProblemHashParams(autoCoach).join("&")}`)?.isPrivate, true);
+  const privLaunch = buildArenaIdeLaunchPath(autoCoach);
+  assert.equal(privLaunch.includes("Secret"), false);
+  assert.equal(privLaunch.includes("group"), false);
+  assert.equal(privLaunch.includes("private=1"), true);
+
+  const autoGym = normalizeIdeProblemContext({ source: "training", key: "104500A" });
+  assert.equal(autoGym?.isPrivate, true);
+  assert.equal(analyticsProblemKey(autoGym), "private");
+
+  assert.equal(normalizeIdeProblemContext({ source: "invalid", key: "1950C" }), null);
+  assert.equal(normalizeIdeProblemContext({ source: "gitgud", key: "   " }), null);
+  assert.equal(new Set(IDE_PROBLEM_SOURCES).size, IDE_PROBLEM_SOURCES.length);
 });

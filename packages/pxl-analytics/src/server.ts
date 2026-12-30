@@ -19,6 +19,7 @@ export type PostHogNodeClientLike = {
     distinctId: string;
     event: string;
     properties?: Record<string, unknown>;
+    timestamp?: Date;
   }) => void;
 };
 
@@ -51,11 +52,14 @@ export type ServerAnalyticsOptions = {
   app: AnalyticsApp;
   createClient: PostHogNodeClientFactory;
   isDevEnvironment?: () => boolean;
+  /** Hard kill switch (e.g. air-gapped LAN contest profile) that cannot be overridden by `POSTHOG_ALLOW_DEV=1`. */
+  isDisabled?: () => boolean;
 };
 
 export type TrackServerOptions = {
   isTestAccount?: boolean;
   app?: AnalyticsApp;
+  timestamp?: Date;
   $set?: Record<string, unknown>;
   $setOnce?: Record<string, unknown>;
 };
@@ -71,9 +75,11 @@ function readPersonalApiKey(): string | undefined {
  */
 export function createPostHogServerClient(options: ServerAnalyticsOptions) {
   const isDev = options.isDevEnvironment ?? (() => process.env.NODE_ENV !== "production");
+  const isHardDisabled = options.isDisabled ?? (() => false);
   const registryKey = options.app;
 
   function getEntry() {
+    if (isHardDisabled()) return null;
     if (isDev() && process.env.POSTHOG_ALLOW_DEV !== "1") return null;
     const config = readPostHogConfig();
     if (!config) return null;
@@ -99,10 +105,17 @@ export function createPostHogServerClient(options: ServerAnalyticsOptions) {
     return entry;
   }
 
+  /** True when server-side PostHog capture is active (not hard-disabled, not dev-suppressed, and configured). */
+  function isServerAnalyticsEnabled(): boolean {
+    if (isHardDisabled()) return false;
+    if (isDev() && process.env.POSTHOG_ALLOW_DEV !== "1") return false;
+    return Boolean(readPostHogConfig());
+  }
+
   /** True when PostHog server-side local feature-flag evaluation is active in this environment. */
   function isPostHogLocalEvalConfigured(): boolean {
-    if (isDev() && process.env.POSTHOG_ALLOW_DEV !== "1") return false;
-    return Boolean(readPostHogConfig() && readPersonalApiKey());
+    if (!isServerAnalyticsEnabled()) return false;
+    return Boolean(readPersonalApiKey());
   }
 
   /**
@@ -165,9 +178,14 @@ export function createPostHogServerClient(options: ServerAnalyticsOptions) {
     try {
       const entry = getEntry();
       if (!entry) return;
+      const validTimestamp =
+        opts?.timestamp instanceof Date && Number.isFinite(opts.timestamp.getTime())
+          ? opts.timestamp
+          : undefined;
       entry.client.capture({
         distinctId,
         event,
+        ...(validTimestamp ? { timestamp: validTimestamp } : {}),
         properties: {
           app: opts?.app ?? options.app,
           ...properties,
@@ -182,6 +200,7 @@ export function createPostHogServerClient(options: ServerAnalyticsOptions) {
   }
 
   return {
+    isServerAnalyticsEnabled,
     isPostHogLocalEvalConfigured,
     evaluatePostHogFlagsLocally,
     trackServer,

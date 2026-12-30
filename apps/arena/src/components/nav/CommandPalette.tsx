@@ -11,6 +11,8 @@ import {
   type StoredNavPrefs,
 } from "@/lib/nav-quick-access";
 import { matchesBoSecretQuery, PANDA_SUMMON_EVENT } from "@/lib/panda";
+import { captureArenaEvent } from "@/components/PostHogAnalytics";
+import { queryLenBucket } from "@/lib/analytics-context";
 
 // Ctrl/⌘+K (or the search button): jump to any page or tab you can open
 // (lib/nav.ts), member or problem by typing. Arrow keys move, Enter opens, Escape closes.
@@ -129,15 +131,25 @@ export function CommandPalette({
     };
   }, []);
 
+  const lastZeroQueryRef = useRef<string | null>(null);
+  const [fetchedQuery, setFetchedQuery] = useState<string>("");
+
   // Ask the server for problems & IDE files once typing pauses (members are filtered locally).
   useEffect(() => {
-    if (q.trim().length < 2) return;
+    const trimmed = q.trim();
+    if (trimmed.length < 2) {
+      lastZeroQueryRef.current = null;
+      return;
+    }
     const ctl = new AbortController();
     const membersParam = directory ? "&members=0" : "";
     const t = setTimeout(() => {
       fetch(`/api/search?q=${encodeURIComponent(q)}${membersParam}`, { signal: ctl.signal })
         .then((r) => r.json())
-        .then((d: Found) => setFound(d))
+        .then((d: Found) => {
+          setFound(d);
+          setFetchedQuery(trimmed);
+        })
         .catch(() => {});
     }, 350);
     return () => {
@@ -185,6 +197,18 @@ export function CommandPalette({
     ];
   }, [q, found, pages, directory, navPrefs]);
 
+  useEffect(() => {
+    const trimmed = q.trim();
+    if (trimmed.length < 2 || fetchedQuery !== trimmed || results.length > 0) return;
+    if (lastZeroQueryRef.current === trimmed) return;
+    lastZeroQueryRef.current = trimmed;
+    captureArenaEvent("arena_search_used", {
+      query_len_bucket: queryLenBucket(trimmed.length),
+      results_count: 0,
+      result_clicked_kind: "none",
+    });
+  }, [q, fetchedQuery, results.length]);
+
   const safeActive = Math.min(active, Math.max(0, results.length - 1));
 
   useEffect(() => {
@@ -194,6 +218,22 @@ export function CommandPalette({
 
   const go = (r: Result | undefined) => {
     if (!r) return;
+    const trimmed = q.trim();
+    if (trimmed.length >= 1) {
+      const kind =
+        r.group === "Members" || r.group === "Codeforces"
+          ? "user"
+          : r.group === "Problems"
+            ? "problem"
+            : r.group === "Apps & Portals"
+              ? "app"
+              : "page";
+      captureArenaEvent("arena_search_used", {
+        query_len_bucket: queryLenBucket(trimmed.length),
+        results_count: results.length,
+        result_clicked_kind: kind,
+      });
+    }
     dialog.current?.close();
     // "#tour" starts PXL's tour instead of opening a page; "#bo" secretly summons Bo.
     if (r.href === "#tour") document.dispatchEvent(new Event("pxl:tour"));

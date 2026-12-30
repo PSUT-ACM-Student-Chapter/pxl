@@ -10,6 +10,7 @@ import { ConfirmModal } from "./ConfirmButton";
 import { Flash } from "./Flash";
 import { Window } from "@pxl/ui/window";
 import { hms } from "./format";
+import { OpenInIdeLink, TrackedProblemLink } from "./OpenInIdeLink";
 import { triggerSolveCelebration } from "./SolveCelebration";
 
 export type QuestProps = {
@@ -295,9 +296,15 @@ export function GitGud({
             <span className="text-amber">⏱ {hms(elapsed)}</span>
           </p>
           <p className="mt-1">
-            <a href={problemHref(active.problemKey)} target="_blank" rel="noreferrer" className="text-paper underline hover:text-phosphor">
+            <TrackedProblemLink
+              href={problemHref(active.problemKey)}
+              source="gitgud"
+              problemKey={active.problemKey.replace("-", "")}
+              rating={active.problemRating}
+              className="text-paper underline hover:text-phosphor"
+            >
               {active.problemKey.replace("-", "")} · {active.problemName} ↗
-            </a>{" "}
+            </TrackedProblemLink>{" "}
             {/* Blind Solve or BY LETTER / ranges hide the rating so practice feels like a real contest. */}
             {blindSolve ? (
               <span className="text-glow">· rating &amp; tags hidden</span>
@@ -346,9 +353,17 @@ export function GitGud({
           <button type="button" disabled={pending} aria-busy={pending} className="btn" onClick={() => run(solvedIt)}>
             {pending ? "CHECKING…" : "✔ I SOLVED IT"}
           </button>
-          <Link href={`/ide/open?problem=${encodeURIComponent(active.problemKey)}`} className="btn btn-ghost">
-            PXL IDE ▶
-          </Link>
+          <OpenInIdeLink
+            problem={{
+              source: "gitgud",
+              key: active.problemKey.replace("-", ""),
+              label: active.problemName,
+              url: problemHref(active.problemKey),
+            }}
+            sourcePage="gitgud"
+            variant="ghost"
+            label="PXL IDE ▶"
+          />
           <button
             type="button"
             disabled={pending}

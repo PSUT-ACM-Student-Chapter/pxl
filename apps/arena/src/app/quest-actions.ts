@@ -10,7 +10,8 @@ import { discordTick } from "@/lib/discord";
 import { GIT_GUD_TAGS, MAX_POSITIONS, parsePositions, positionsTag, ratingRange } from "@/lib/gitgud";
 import { checkFeature } from "@/lib/policy";
 import { trackServer } from "@/lib/posthog-server";
-import { abandonQuest, checkQuest, harderVersion, rerollQuest, rollHarderVersion, rollQuest, switchVersion } from "@/lib/quests";
+import { computeRatingDelta, daysSinceSignupBucket } from "@/lib/analytics-context";
+import { abandonQuest, activeQuest, checkQuest, harderVersion, rerollQuest, rollHarderVersion, rollQuest, switchVersion } from "@/lib/quests";
 import { serverNow } from "@/lib/clock";
 import { ownedItems, shopCatalog, wallet } from "@/lib/shop";
 import { buildPostSolveShopNudge, GP_BONUS_RATES, type PostSolveShopNudge } from "@/lib/shop-catalog";
@@ -57,7 +58,21 @@ export async function questThis(form: FormData): Promise<ActionResult> {
   const to = rating.safeParse(form.get("to"));
   const res = from.success && to.success ? await rollQuest(me, from.data, null, { fixedKey: key.data, ratingTo: to.data }) : await rollQuest(me, 800, null, { fixedKey: key.data });
   if (res.ok) {
-    trackServer(me.id, "gitgud_rolled", { mode: "picked", has_tag: false, source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    const rolled = await activeQuest(me.id).catch(() => null);
+    const delta = computeRatingDelta(rolled?.problemRating, me.cfRating);
+    const signupBucket = daysSinceSignupBucket(me.createdAt);
+    trackServer(
+      me.id,
+      "gitgud_rolled",
+      {
+        mode: "picked",
+        has_tag: false,
+        source: "web",
+        ...(delta != null ? { rating_delta: delta } : {}),
+        ...(signupBucket ? { days_since_signup_bucket: signupBucket } : {}),
+      },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
   }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true, message: "It's your gitgud now. The clock is running!" } : res;
@@ -78,10 +93,19 @@ export async function roll(form: FormData): Promise<ActionResult> {
   const { from, to } = ratingRange(parsed.data.rating, parsed.data.ratingTo);
   const res = await rollQuest(me, from, parsed.data.tag || null, { ratingTo: to });
   if (res.ok) {
+    const targetRating = to && to > from ? Math.round((from + to) / 2) : from;
+    const delta = computeRatingDelta(targetRating, me.cfRating);
+    const signupBucket = daysSinceSignupBucket(me.createdAt);
     trackServer(
       me.id,
       "gitgud_rolled",
-      { mode: to && to > from ? "range" : "rating", has_tag: Boolean(parsed.data.tag), source: "web" },
+      {
+        mode: to && to > from ? "range" : "rating",
+        has_tag: Boolean(parsed.data.tag),
+        source: "web",
+        ...(delta != null ? { rating_delta: delta } : {}),
+        ...(signupBucket ? { days_since_signup_bucket: signupBucket } : {}),
+      },
       { isTestAccount: Boolean(me.testExpiresAt) },
     );
   }
@@ -101,7 +125,18 @@ export async function rollByLetter(form: FormData): Promise<ActionResult> {
   if (!raw.length || !picks) return { ok: false, error: "Add at least one division and letter." };
   const res = await rollQuest(me, 800, positionsTag(picks));
   if (res.ok) {
-    trackServer(me.id, "gitgud_rolled", { mode: "letter", has_tag: false, source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    const signupBucket = daysSinceSignupBucket(me.createdAt);
+    trackServer(
+      me.id,
+      "gitgud_rolled",
+      {
+        mode: "letter",
+        has_tag: false,
+        source: "web",
+        ...(signupBucket ? { days_since_signup_bucket: signupBucket } : {}),
+      },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
   }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
@@ -121,9 +156,22 @@ export async function reroll(): Promise<ActionResult> {
 export async function abandon(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
+  const current = await activeQuest(me.id).catch(() => null);
   const res = await abandonQuest(me.id);
   if (res.ok) {
-    trackServer(me.id, "gitgud_completed", { outcome: "abandoned", source: "web" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    const delta = computeRatingDelta(current?.problemRating, current?.ratingAtRoll ?? me.cfRating);
+    const timeToCompleteMin = current ? Math.max(0, Math.round((Date.now() - current.rolledAt.getTime()) / 60_000)) : undefined;
+    trackServer(
+      me.id,
+      "gitgud_completed",
+      {
+        outcome: "abandoned",
+        source: "web",
+        ...(delta != null ? { rating_delta: delta } : {}),
+        ...(timeToCompleteMin != null ? { time_to_complete_min: timeToCompleteMin } : {}),
+      },
+      { isTestAccount: Boolean(me.testExpiresAt) },
+    );
   }
   revalidatePath("/gitgud");
   return res.ok ? { ok: true } : res;
@@ -132,14 +180,23 @@ export async function abandon(): Promise<ActionResult> {
 export async function solvedIt(): Promise<ActionResult> {
   const me = await member();
   if (!me) return { ok: false, error: "Sign in first." };
+  const current = await activeQuest(me.id).catch(() => null);
   const res = await checkQuest(me);
   if (!res.ok) return { ok: false, error: res.error };
   revalidatePath("/gitgud");
   revalidatePath("/");
+  const delta = computeRatingDelta(current?.problemRating, current?.ratingAtRoll ?? me.cfRating);
+  const timeToCompleteMin = current ? Math.max(0, Math.round((Date.now() - current.rolledAt.getTime()) / 60_000)) : undefined;
   trackServer(
     me.id,
     "gitgud_completed",
-    { outcome: "solved", gp_earned: res.gp, source: "web" },
+    {
+      outcome: "solved",
+      gp_earned: res.gp,
+      source: "web",
+      ...(delta != null ? { rating_delta: delta } : {}),
+      ...(timeToCompleteMin != null ? { time_to_complete_min: timeToCompleteMin } : {}),
+    },
     { isTestAccount: Boolean(me.testExpiresAt) },
   );
   await evaluateBadges([me.id]).catch(() => {});

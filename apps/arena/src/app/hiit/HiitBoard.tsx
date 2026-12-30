@@ -4,6 +4,7 @@ import { startTransition, useActionState, useState } from "react";
 import Link from "next/link";
 import { FormResult } from "@/components/Flash";
 import { Markdown } from "@/components/Markdown";
+import { OpenInIdeLink } from "@/components/OpenInIdeLink";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Window } from "@pxl/ui/window";
 import { FocusModeShell } from "@/components/ui";
@@ -147,10 +148,20 @@ export function HiitBoard({
                 <a href={selected.url} target="_blank" rel="noreferrer noopener" className="btn">
                   OPEN PROBLEM ↗
                 </a>
-                {selected.problemKey && !selected.groupCode && signedIn && (
-                  <Link href={`/ide/open?problem=${encodeURIComponent(selected.problemKey)}`} className="btn btn-ghost">
-                    PXL IDE ▶
-                  </Link>
+                {selected.problemKey && !selected.groupCode && (
+                  <OpenInIdeLink
+                    problem={{
+                      key: selected.problemKey,
+                      source: "hiit",
+                      label: selected.title,
+                      url: selected.url,
+                      isPrivate: Boolean(selected.contestId && selected.contestId >= 100000),
+                    }}
+                    sourcePage="hiit"
+                    signedIn={signedIn}
+                    variant="ghost"
+                    label="PXL IDE ▶"
+                  />
                 )}
                 {signedIn && hasCfHandle && (
                   <form onSubmit={onSync}>

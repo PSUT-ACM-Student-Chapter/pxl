@@ -584,6 +584,84 @@ test("every emitted Arena/IDE/Site analytics event and dashboard query event is 
   assert.ok(!duelDef?.commonProperties?.includes("resolution"));
 });
 
+test("createPostHogServerClient trackServer forwards valid backdated timestamps and skips invalid ones", async () => {
+  const { createPostHogServerClient } = await import("./server");
+  const prevKey = process.env.POSTHOG_KEY;
+  const prevAllow = process.env.POSTHOG_ALLOW_DEV;
+  process.env.POSTHOG_KEY = "phc_test_timestamp_key";
+  process.env.POSTHOG_ALLOW_DEV = "1";
+
+  const captured: Array<{ distinctId: string; event: string; timestamp?: Date; properties?: Record<string, unknown> }> = [];
+  const server = createPostHogServerClient({
+    app: "site",
+    isDevEnvironment: () => false,
+    createClient: () => ({
+      getAllFlags: async () => ({}),
+      capture: (msg) => {
+        captured.push(msg);
+      },
+    }),
+  });
+
+  try {
+    const solvedAt = new Date("2026-12-20T14:30:00.000Z");
+    server.trackServer("user-1", "cf_problem_solved", { source: "gitgud" }, { timestamp: solvedAt });
+    server.trackServer("user-1", "cf_problem_solved", { source: "organic" }, { timestamp: new Date("invalid") });
+    server.trackServer("user-1", "cf_problem_solved", { source: "daily" }, { isTestAccount: true, timestamp: solvedAt });
+
+    assert.equal(captured.length, 2);
+    assert.equal(captured[0].timestamp?.toISOString(), "2026-12-20T14:30:00.000Z");
+    assert.equal("timestamp" in captured[1], false);
+  } finally {
+    if (prevKey === undefined) delete process.env.POSTHOG_KEY;
+    else process.env.POSTHOG_KEY = prevKey;
+    if (prevAllow === undefined) delete process.env.POSTHOG_ALLOW_DEV;
+    else process.env.POSTHOG_ALLOW_DEV = prevAllow;
+  }
+});
+
+test("createPostHogServerClient isDisabled hard kill-switch suppresses capture and local eval even with POSTHOG_ALLOW_DEV=1", async () => {
+  const { createPostHogServerClient } = await import("./server");
+  const prevKey = process.env.POSTHOG_KEY;
+  const prevPersonal = process.env.POSTHOG_PERSONAL_API_KEY;
+  const prevAllow = process.env.POSTHOG_ALLOW_DEV;
+  process.env.POSTHOG_KEY = "phc_test_disabled_key";
+  process.env.POSTHOG_PERSONAL_API_KEY = "phx_test_personal_api_key_123456";
+  process.env.POSTHOG_ALLOW_DEV = "1";
+
+  let createCalls = 0;
+  const captured: unknown[] = [];
+  const server = createPostHogServerClient({
+    app: "discord",
+    isDevEnvironment: () => false,
+    isDisabled: () => true,
+    createClient: () => {
+      createCalls++;
+      return {
+        getAllFlags: async () => ({}),
+        capture: (msg) => {
+          captured.push(msg);
+        },
+      };
+    },
+  });
+
+  try {
+    assert.equal(server.isServerAnalyticsEnabled(), false);
+    assert.equal(server.isPostHogLocalEvalConfigured(), false);
+    server.trackServer("user-1", "icpc_submission_judged", { verdict: "AC" });
+    assert.equal(createCalls, 0);
+    assert.equal(captured.length, 0);
+  } finally {
+    if (prevKey === undefined) delete process.env.POSTHOG_KEY;
+    else process.env.POSTHOG_KEY = prevKey;
+    if (prevPersonal === undefined) delete process.env.POSTHOG_PERSONAL_API_KEY;
+    else process.env.POSTHOG_PERSONAL_API_KEY = prevPersonal;
+    if (prevAllow === undefined) delete process.env.POSTHOG_ALLOW_DEV;
+    else process.env.POSTHOG_ALLOW_DEV = prevAllow;
+  }
+});
+
 test("apps/reviews strictly contains zero PostHog or @pxl/analytics references (student anonymity invariant)", async () => {
   const fs = await import("node:fs");
   const path = await import("node:path");

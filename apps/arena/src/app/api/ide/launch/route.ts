@@ -16,17 +16,24 @@ import {
   findSessionForTarget,
   mintIdeToken,
 } from "@/lib/ide-contest";
-import { isAllowedIdeOrigin } from "@/lib/ide-cors";
+import { resolveAllowedIdeOrigin } from "@/lib/ide-cors";
+import { getContestDayMode } from "@/lib/contest-lockdown";
 import { evaluateIdePolicyForUser } from "@/lib/ide-policy";
 import { checkFeature } from "@/lib/policy";
+import {
+  analyticsProblemKey,
+  buildIdeProblemHashParams,
+  normalizeIdeProblemContext,
+} from "@pxl/ide-protocol/problem";
 import { trackServer } from "@/lib/posthog-server";
 import { normalizeIdeRoomId } from "@/lib/team-rules";
 import { resolveTeamIdeRoomForLaunch } from "@/lib/teams";
 
 // GET /api/ide/launch — seamless, verified Arena -> PXL IDE handoff.
-// Supports standard Arena users (`#arena-auth=<token>`), shared team rooms
-// (`?room=<roomId>` -> `/r/<roomId>#arena-auth=<token>`), and ICPC contests
-// (`?icpc=<slug>` -> `#icpc=<slug>&icpc-token=<token>`), including standalone
+// Supports standard Arena users (`#arena-auth=<token>`), practice problem handoff
+// (`?from=gitgud&problem=1950C`, including anonymous pass-through on public pages),
+// shared team rooms (`?room=<roomId>` -> `/r/<roomId>#arena-auth=<token>`), and ICPC
+// contests (`?icpc=<slug>` -> `#icpc=<slug>&icpc-token=<token>`), including standalone
 // lab-PC team sessions with zero Google OAuth required.
 
 const IDE_URL = (process.env.NEXT_PUBLIC_IDE_URL?.trim() || "https://ide.psutacm.com").replace(/\/+$/, "");
@@ -46,7 +53,7 @@ function resolveIdeOrigin(raw: string | null): string | null {
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return isAllowedIdeOrigin(parsed.origin) ? parsed.origin : null;
+    return resolveAllowedIdeOrigin(parsed.origin);
   } catch {
     return null;
   }
@@ -59,6 +66,16 @@ export async function GET(request: Request) {
   const icpcProblem =
     url.searchParams.get("problem")?.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8) ?? "";
   const room = normalizeIdeRoomId(url.searchParams.get("room"));
+  const problemCtx = !icpcSlug
+    ? normalizeIdeProblemContext({
+        source: url.searchParams.get("from"),
+        key: url.searchParams.get("problem"),
+        label: url.searchParams.get("label"),
+        url: url.searchParams.get("url"),
+        track: url.searchParams.get("track"),
+        isPrivate: url.searchParams.get("private"),
+      })
+    : null;
   const returnOrigin = resolveIdeOrigin(url.searchParams.get("return_to"));
   const targetOrigin = returnOrigin ?? IDE_URL;
   const origin = await baseUrl();
@@ -146,12 +163,15 @@ export async function GET(request: Request) {
         ];
         if (icpcProblem) hashParts.push(`icpc-problem=${encodeURIComponent(icpcProblem)}`);
         if (contestModeCode && !isStaff) hashParts.push(`contest=${encodeURIComponent(contestModeCode)}`);
-        trackServer(
-          user.id,
-          "ide_launched_from_arena",
-          { target: "icpc", contest_slug: contest.slug, is_staff: isStaff },
-          { isTestAccount: Boolean(user.testExpiresAt) },
-        );
+        const dayMode = await getContestDayMode().catch(() => null);
+        if (!dayMode?.enabled || !dayMode.pausePostHog) {
+          trackServer(
+            user.id,
+            "ide_launched_from_arena",
+            { target: "icpc", contest_slug: contest.slug, is_staff: isStaff, signed_in: true },
+            { isTestAccount: Boolean(user.testExpiresAt) },
+          );
+        }
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }
     }
@@ -160,9 +180,21 @@ export async function GET(request: Request) {
   }
 
   if (!user) {
+    // Allow anonymous visitors on public Arena pages (/training, /contests/vault, /daily)
+    // to launch directly into PXL IDE with problem context (no auth token minted).
+    if (problemCtx && !code && !room) {
+      const anonHashParts = [...buildIdeProblemHashParams(problemCtx), arenaFlag];
+      return NextResponse.redirect(`${targetOrigin}/#${anonHashParts.join("&")}`, { headers: NO_STORE });
+    }
     const nextParams = new URLSearchParams();
     if (code) nextParams.set("code", code);
     if (room) nextParams.set("room", room);
+    if (problemCtx) {
+      nextParams.set("from", problemCtx.source);
+      nextParams.set("problem", problemCtx.key);
+      if (problemCtx.track) nextParams.set("track", problemCtx.track);
+      if (problemCtx.isPrivate) nextParams.set("private", "1");
+    }
     if (returnOrigin) nextParams.set("return_to", returnOrigin);
     const qs = nextParams.toString();
     const next = `/api/ide/launch${qs ? `?${qs}` : ""}`;
@@ -191,13 +223,25 @@ export async function GET(request: Request) {
   const hashParts = [`arena-auth=${encodeURIComponent(token)}`];
   if (code) hashParts.push(`contest=${encodeURIComponent(code)}`);
   if (roomSecret) hashParts.push(`room-key=${encodeURIComponent(roomSecret)}`);
+  if (problemCtx && !resolvedRoom) {
+    hashParts.push(...buildIdeProblemHashParams(problemCtx));
+  }
   hashParts.push(arenaFlag);
   const targetPath = resolvedRoom ? `/r/${encodeURIComponent(resolvedRoom)}` : "/";
-  trackServer(
-    user.id,
-    "ide_launched_from_arena",
-    { target: resolvedRoom ? "team_room" : code ? "contest_mode" : "standalone" },
-    { isTestAccount: Boolean(user.testExpiresAt) },
-  );
+  const problemKey = analyticsProblemKey(problemCtx);
+  const dayMode = await getContestDayMode().catch(() => null);
+  if (!dayMode?.enabled || !dayMode.pausePostHog) {
+    trackServer(
+      user.id,
+      "ide_launched_from_arena",
+      {
+        target: resolvedRoom ? "team_room" : code ? "contest_mode" : problemCtx ? "problem" : "standalone",
+        signed_in: true,
+        ...(problemCtx ? { problem_source: problemCtx.source } : {}),
+        ...(problemKey ? { problem_key: problemKey } : {}),
+      },
+      { isTestAccount: Boolean(user.testExpiresAt) },
+    );
+  }
   return NextResponse.redirect(`${targetOrigin}${targetPath}#${hashParts.join("&")}`, { headers: NO_STORE });
 }

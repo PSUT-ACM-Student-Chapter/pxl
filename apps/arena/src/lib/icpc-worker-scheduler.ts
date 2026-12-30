@@ -17,6 +17,7 @@ import {
   minidivSubmissions,
   problemVault,
   tournamentMatchSubmissions,
+  users,
   type NativeJudgementRunSummary,
 } from "@/db";
 import type { CasPrincipal } from "./cas-auth";
@@ -2717,17 +2718,22 @@ export async function completeJudgeJob(
           id: icpcSubmissions.id,
           teamId: icpcSubmissions.teamId,
           userId: icpcSubmissions.userId,
+          language: icpcSubmissions.language,
           submittedAt: icpcSubmissions.submittedAt,
           effectiveVerdict: icpcSubmissions.effectiveVerdict,
           manualVerdict: icpcSubmissions.manualVerdict,
           verdictSource: icpcSubmissions.verdictSource,
+          userTestExpiresAt: users.testExpiresAt,
         })
         .from(icpcSubmissions)
+        .leftJoin(users, eq(icpcSubmissions.userId, users.id))
         .where(eq(icpcSubmissions.id, job.submissionId!))
         .limit(1)
         .then((r) => r[0] ?? null),
       tx
         .select({
+          slug: icpcContests.slug,
+          endsAt: icpcContests.endsAt,
           judgingMode: icpcContests.judgingMode,
           balloonRules: icpcContests.balloonRules,
         })
@@ -2877,6 +2883,8 @@ export async function completeJudgeJob(
       stale: false as const,
       escalated: false as const,
       subRow,
+      contestSlug: contestRow.slug,
+      isUpsolving: subRow.submittedAt.getTime() > contestRow.endsAt.getTime(),
       probLetter: probRow.letter,
       effectiveVerdict,
       balloonChanged,
@@ -2976,6 +2984,35 @@ export async function completeJudgeJob(
     verdict: txResult.effectiveVerdict,
     maxRunTimeMs: homogeneity.normalizedCpuMs,
   });
+
+  const isInitialJudgement =
+    !txResult.subRow.effectiveVerdict || txResult.subRow.effectiveVerdict === "PENDING";
+  if (txResult.subRow.userId && isInitialJudgement && !txResult.subRow.userTestExpiresAt) {
+    void (async () => {
+      try {
+        const [{ getContestDayMode }, { trackServer }] = await Promise.all([
+          import("./contest-lockdown"),
+          import("./posthog-server"),
+        ]);
+        const dayMode = await getContestDayMode();
+        if (dayMode.enabled && dayMode.pausePostHog) return;
+        trackServer(
+          txResult.subRow.userId!,
+          "icpc_submission_judged",
+          {
+            contest_slug: txResult.contestSlug,
+            problem_letter: txResult.probLetter,
+            language: txResult.subRow.language,
+            verdict: txResult.effectiveVerdict,
+            is_upsolving: txResult.isUpsolving,
+          },
+          { isTestAccount: Boolean(txResult.subRow.userTestExpiresAt) },
+        );
+      } catch {
+        // Never interfere with judgement completion.
+      }
+    })();
+  }
 
   return { ok: true, status: "committed" };
 }
