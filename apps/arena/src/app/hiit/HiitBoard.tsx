@@ -12,6 +12,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import type { HiitDayView, HiitTodaySolver } from "@/lib/hiit";
 import { buildHiitCalendarSlots, buildHiitShareSummary } from "@/lib/hiit-rules";
 import { rankInk } from "@/lib/scoring";
+import { GP_BONUS_RATES } from "@/lib/shop-catalog";
 import { joinHiitEdition, syncHiitSolves, toggleHiitCheck, type HiitState } from "./actions";
 import { InviteFriendDialog } from "./InviteFriendDialog";
 
@@ -280,6 +281,25 @@ export function HiitBoard({
                       {isActiveEdition && (
                         <span className="font-semibold text-title">
                           · ⏱ <HiitCountdown key={selected.id} deadlineAtIso={selected.deadlineAtIso} initialNowMs={initialNowMs} />
+                        </span>
+                      )}
+                      {signedIn && editionStatus !== "draft" && (
+                        <span data-focus-hide="true">
+                          ·{" "}
+                          <Link
+                            href="/shop"
+                            className="text-ink/75 underline decoration-dotted hover:text-title focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
+                            title="HIIT solves grant bonus spendable GP for PXL Shop cosmetics"
+                          >
+                            🪙{" "}
+                            {selected.mine.state === "on_time"
+                              ? `+${GP_BONUS_RATES.hiit + GP_BONUS_RATES.hiitOnTime} GP earned`
+                              : selected.mine.state === "upsolved"
+                                ? `+${GP_BONUS_RATES.hiit} GP earned`
+                                : isActiveEdition && new Date(selected.deadlineAtIso).getTime() > initialNowMs
+                                  ? `+${GP_BONUS_RATES.hiit + GP_BONUS_RATES.hiitOnTime} GP on-time`
+                                  : `+${GP_BONUS_RATES.hiit} GP upsolve`}
+                          </Link>
                         </span>
                       )}
                     </div>

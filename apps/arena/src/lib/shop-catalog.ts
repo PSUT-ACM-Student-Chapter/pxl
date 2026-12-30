@@ -11,14 +11,21 @@ import { LOOK_FX, type Look } from "@pxl/ui/look-fx";
 export type Slot = "frame" | "skin" | "name" | "effect" | "icon" | "title" | "banner" | "backdrop" | "badge" | "celebration";
 export type Equipped = Partial<Record<Slot, string>>;
 export type Rarity = "common" | "rare" | "epic" | "legendary";
-export type GoalKind = "gitguds" | "streak" | "solved" | "daily" | "rating" | "level" | "duels";
+export type GoalKind = "gitguds" | "streak" | "solved" | "daily" | "rating" | "level" | "duels" | "hiit" | "hiit_streak";
 export type Goal = { kind: GoalKind; n: number };
 export type ShopPrefs = { pinnedItemId?: string | null; packagePity?: number };
 
 /** Multi-source spendable GP bonuses (never alters Gitgud leaderboard rankings). */
 export const GP_BONUS_RATES = {
   daily: 15,
+  /** Base GP per solved HIIT problem (upsolve or on-time). */
   hiit: 20,
+  /** Extra bonus GP on top of base `hiit` when solved within the 24h on-time window (35 GP total). */
+  hiitOnTime: 15,
+  /** Milestone bonus GP per edition where the member reaches a 7-day HIIT streak. */
+  hiitStreak7: 50,
+  /** Milestone bonus GP per completed HIIT campaign (all scheduled days, >= 7 days). */
+  hiitFinisher: 100,
   duelWin: 25,
   contest: 30,
 } as const;
@@ -31,15 +38,33 @@ export type GpBonusBreakdown = {
 };
 
 /** Compute total bonus spendable GP from non-Gitgud Arena activity counts. */
-export function computeBonusGp(counts: { daily: number; hiit: number; duels: number; contests: number }): {
+export function computeBonusGp(counts: {
+  daily: number;
+  hiit: number;
+  hiitOnTime?: number;
+  hiitStreak7?: number;
+  hiitFinished?: number;
+  duels: number;
+  contests: number;
+}): {
   total: number;
   breakdown: GpBonusBreakdown;
 } {
+  const clamp = (n: number | undefined) => Math.max(0, Math.floor(n ?? 0));
+  const hiitBase = clamp(counts.hiit);
+  // On-time count cannot exceed total HIIT solves.
+  const hiitOnTime = Math.min(hiitBase, clamp(counts.hiitOnTime));
+  const hiitStreak7 = clamp(counts.hiitStreak7);
+  const hiitFinished = clamp(counts.hiitFinished);
   const breakdown: GpBonusBreakdown = {
-    daily: Math.max(0, Math.floor(counts.daily)) * GP_BONUS_RATES.daily,
-    hiit: Math.max(0, Math.floor(counts.hiit)) * GP_BONUS_RATES.hiit,
-    duels: Math.max(0, Math.floor(counts.duels)) * GP_BONUS_RATES.duelWin,
-    contests: Math.max(0, Math.floor(counts.contests)) * GP_BONUS_RATES.contest,
+    daily: clamp(counts.daily) * GP_BONUS_RATES.daily,
+    hiit:
+      hiitBase * GP_BONUS_RATES.hiit +
+      hiitOnTime * GP_BONUS_RATES.hiitOnTime +
+      hiitStreak7 * GP_BONUS_RATES.hiitStreak7 +
+      hiitFinished * GP_BONUS_RATES.hiitFinisher,
+    duels: clamp(counts.duels) * GP_BONUS_RATES.duelWin,
+    contests: clamp(counts.contests) * GP_BONUS_RATES.contest,
   };
   return {
     total: breakdown.daily + breakdown.hiit + breakdown.duels + breakdown.contests,
@@ -90,6 +115,8 @@ export const GOALS: Record<GoalKind, (n: number) => string> = {
   rating: (n) => `Reach ${n} Codeforces rating`,
   level: (n) => `Reach level ${n}`,
   duels: (n) => `Win ${n} duels`,
+  hiit: (n) => `Solve ${n} HIIT daily problems`,
+  hiit_streak: (n) => `Reach a ${n}-day HIIT streak`,
 };
 
 const RAINBOW = "conic-gradient(#808080, #008000, #03a89e, #0000ff, #aa00aa, #ff8c00, #ff0000, #808080)";
@@ -100,6 +127,13 @@ export const SHOP_ITEMS: ShopItem[] = [
   { slot: "title", id: "title-freshman", rarity: "common", price: 50, name: "Fresh Compiler", description: "Zero warnings, pure vibes.", title: "Fresh Compiler" },
   { slot: "badge", id: "badge-first-ac", rarity: "common", price: 60, name: "Green Verdict", description: "That first Accepted hits different.", glyph: "✓", color: "#dcfce7" },
   { slot: "frame", id: "frame-starter", rarity: "common", price: 75, name: "Pixel Blue", description: "Clean retro border for Day 1.", ring: "linear-gradient(135deg, #7fd3ff, #0085ca 55%, #0b1f4b)" },
+
+  // ── Exclusive HIIT milestone cosmetics (earned via HIIT daily consistency) ──
+  { slot: "badge", id: "badge-hiit-moon", rarity: "rare", price: 180, name: "Lunar Crescent", description: "A question a day keeps the moon away.", glyph: "🌒", color: "#1e1b4b", goal: { kind: "hiit", n: 3 } },
+  { slot: "frame", id: "frame-lunar", rarity: "rare", price: 250, name: "Crescent Halo", description: "Soft moonlight around your avatar, forged in HIIT.", ring: "linear-gradient(135deg, #e0e7ff, #6366f1 50%, #1e1b4b)", glow: "0 0 12px rgba(99,102,241,0.7)", goal: { kind: "hiit", n: 5 } },
+  { slot: "title", id: "title-moon-dodger", rarity: "rare", price: 200, name: "Moon Dodger", description: "Consistent daily HIIT solver.", title: "Moon Dodger", goal: { kind: "hiit", n: 7 } },
+  { slot: "banner", id: "banner-lunar-eclipse", rarity: "epic", price: 450, name: "Lunar Eclipse", description: "Midnight indigo horizon for 7-day HIIT streakers.", background: "linear-gradient(120deg, #0f172a 0%, #312e81 48%, #6366f1 78%, #f59e0b 100%)", goal: { kind: "hiit_streak", n: 7 } },
+  { slot: "backdrop", id: "backdrop-moonlit-grid", rarity: "epic", price: 500, name: "Moonlit Grid", description: "Faint indigo starlight grid for dedicated HIIT regulars.", pattern: "radial-gradient(circle at 12px 12px, #6366f1 1.5px, transparent 1.5px) 0 0 / 24px 24px, linear-gradient(90deg, #818cf8 1px, transparent 1px) 0 0 / 24px 24px, linear-gradient(0deg, #818cf8 1px, transparent 1px) 0 0 / 24px 24px", goal: { kind: "hiit_streak", n: 14 } },
 
   // ── Solve celebration effects (played on Gitgud / Daily solves) ──────────
   { slot: "celebration", id: "celeb-confetti", rarity: "common", price: 65, name: "Pixel Confetti", description: "A crisp retro burst of ACM confetti on every AC.", effect: "confetti", glyph: "🎊", accent: "#0085ca" },

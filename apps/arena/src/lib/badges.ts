@@ -6,6 +6,7 @@ import { EVENT_DAY_BADGES, EVENT_PER_YEAR, EVENT_SOLVE_BADGES, EVENTS_FROM, FAMI
 import { holidaysOn } from "./looks";
 import { gitGudBoard, seasonStart } from "./boards";
 import { completeDailyFromSolves, dailyStats } from "./daily";
+import { hiitStatsForUser } from "./hiit";
 import { completeQuestsFromSolves, expireOldQuests } from "./quests";
 import { bestTraining } from "./training";
 import { dayKey, isDoubleWeek, longestStreak, longestWeekendRun, monthStart, PENALTY_SEC, weekStart } from "./scoring";
@@ -205,6 +206,12 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   const d: Details = {};
 
   const mine = await db.select().from(solves).where(eq(solves.userId, userId));
+  const mineByKey = new Map<string, Date>();
+  for (const s of mine) {
+    const prev = mineByKey.get(s.problemKey);
+    if (!prev || s.solvedAt.getTime() < prev.getTime()) mineByKey.set(s.problemKey, s.solvedAt);
+  }
+  const hiitStats = await hiitStatsForUser(userId, { cfSolves: mineByKey });
   const times = mine.map((s) => s.solvedAt.getTime()).sort((a, b) => a - b);
   const days = mine.map((s) => dayKey(s.solvedAt));
   const rc = ctx.rc.filter((r) => r.userId === userId).sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -238,6 +245,10 @@ async function measure(userId: string, ctx: Ctx): Promise<{ values: Values; deta
   const tagCount = new Map<string, number>();
   for (const s of mine) for (const t of s.tags) if (t !== "*special") tagCount.set(t, (tagCount.get(t) ?? 0) + 1);
   v["well-rounded"] = [...tagCount.values()].filter((n) => n >= 5).length;
+  v["hiit-solver"] = hiitStats.totalSolved;
+  v["hiit-streak"] = hiitStats.bestStreak;
+  v["hiit-on-time"] = hiitStats.onTimeSolved;
+  v["hiit-finisher"] = hiitStats.editionsFinished;
 
   // Topics
   for (const [family, tags] of Object.entries(TOPIC_TAGS)) {

@@ -61,14 +61,23 @@ export async function markAllRead() {
 
 export type ReminderFormState = { error?: string; ok?: string } | undefined;
 
-const ruleInput = z.object({
-  kind: z.string().refine(isReminderKind, "Unknown reminder type."),
-  scopeId: z.string().trim().min(1).max(80),
-  enabled: z.boolean(),
-  threshold: z.coerce.number().int().min(1).max(90),
-  cooldownHours: z.coerce.number().int().min(6).max(336),
-  customNote: z.string().trim().max(300).optional(),
-});
+const ruleInput = z
+  .object({
+    kind: z.string().refine(isReminderKind, "Unknown reminder type."),
+    scopeId: z.string().trim().min(1).max(80),
+    enabled: z.boolean(),
+    threshold: z.coerce.number().int().min(0).max(168),
+    cooldownHours: z.coerce.number().int().min(6).max(336),
+    customNote: z.string().trim().max(300).optional(),
+  })
+  .refine(
+    (d) => {
+      const min = d.kind === "hiit_streak_risk" ? 0 : 1;
+      const max = d.kind === "form_deadline_nudge" ? 168 : 90;
+      return d.threshold >= min && d.threshold <= max;
+    },
+    { message: "Threshold is out of range for this reminder type." },
+  );
 
 const UUID_SCOPED_KINDS = new Set<ReminderKind>([
   "coach_block_unsolved",

@@ -6,8 +6,6 @@ import {
   coaches,
   dailyProblems,
   db,
-  hiitDays,
-  hiitEditions,
   kv,
   notificationBatches,
   notificationEvents,
@@ -828,58 +826,36 @@ export async function recentNotificationBatches(limit = 25) {
 
 /**
  * From the sync cron: once per Amman day, notify users subscribed to `daily`
- * when today's Daily Gud problems and/or today's active HIIT question drop.
+ * when today's Daily Gud problems drop.
+ *
+ * HIIT daily drops intentionally go ONLY to the global Discord channel + Arena
+ * Home card / Nav dot (zero personal daily-drop spam; personal HIIT pings are
+ * reserved for launch broadcasts, direct invites, and enrolled evening nudges).
  */
 export async function notifyDailyDrops() {
   const today = dayKey(new Date());
-  const [todaysDaily, todaysHiit] = await Promise.all([
-    db.select({ problemName: dailyProblems.problemName, tier: dailyProblems.tier }).from(dailyProblems).where(eq(dailyProblems.day, today)),
-    db
-      .select({
-        id: hiitDays.id,
-        dayNumber: hiitDays.dayNumber,
-        title: hiitDays.title,
-        editionName: hiitEditions.name,
-      })
-      .from(hiitDays)
-      .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
-      .where(and(eq(hiitEditions.status, "active"), isNull(hiitEditions.deletedAt), isNull(hiitDays.deletedAt), eq(hiitDays.day, today))),
-  ]);
+  const todaysDaily = await db
+    .select({ problemName: dailyProblems.problemName, tier: dailyProblems.tier })
+    .from(dailyProblems)
+    .where(eq(dailyProblems.day, today));
 
-  if (!todaysDaily.length && !todaysHiit.length) return;
-  let allIds: string[] | null = null;
-  const getAllIds = async () => (allIds ??= await resolveAudienceIds("all"));
+  if (!todaysDaily.length) return;
 
-  if (todaysDaily.length) {
-    const key = `notify:daily-gud:${today}`;
-    const [done] = await db.select({ key: kv.key }).from(kv).where(eq(kv.key, key));
-    if (!done) {
-      const ids = await getAllIds();
-      const res = await notifyMany(ids, {
-        category: "daily",
-        title: `Daily Gud is live (${today})`,
-        body: `Today's ${todaysDaily.length} Daily Gud problems are ready on PXL Arena. Race for first blood!`,
-        url: "/daily",
-        dedupeKey: `daily-gud:${today}`,
-      });
-      if (res.failed === 0) await claimOnceBatch([key]);
-    }
-  }
+  // Claim the once-per-day lock atomically before sending so a single failed DM/email
+  // delivery never triggers repeated cron re-blasts.
+  const key = `notify:daily-gud:${today}`;
+  const claimed = await claimOnceBatch([key]);
+  if (!claimed.has(key)) return;
 
-  for (const h of todaysHiit) {
-    const key = `notify:hiit-day:${h.id}`;
-    const [done] = await db.select({ key: kv.key }).from(kv).where(eq(kv.key, key));
-    if (done) continue;
-    const ids = await getAllIds();
-    const res = await notifyMany(ids, {
-      category: "daily",
-      title: `${h.editionName} · Day ${h.dayNumber}: ${h.title}`,
-      body: `Today's HIIT question just unlocked! Solve it before Amman midnight to keep your streak alive.`,
-      url: "/hiit",
-      dedupeKey: `hiit-day:${h.id}`,
-    });
-    if (res.failed === 0) await claimOnceBatch([key]);
-  }
+  const ids = await resolveAudienceIds("all");
+  if (!ids.length) return;
+  await notifyMany(ids, {
+    category: "daily",
+    title: `Daily Gud is live (${today})`,
+    body: `Today's ${todaysDaily.length} Daily Gud problems are ready on PXL Arena. Race for first blood!`,
+    url: "/daily",
+    dedupeKey: `daily-gud:${today}`,
+  });
 }
 
 /**

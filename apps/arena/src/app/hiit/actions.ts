@@ -18,8 +18,10 @@ import {
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
+import { evaluateBadges } from "@/lib/badges";
 import { bustTag } from "@/lib/cache";
 import { resolveUserByHandle } from "@/lib/cf-handles";
+import { postHiitLaunch } from "@/lib/discord";
 import { createBoundedRateLimiter } from "@/lib/duel-problems";
 import {
   hasGlobalHiitManage,
@@ -141,20 +143,25 @@ export async function createEdition(_prev: HiitState, form: FormData): Promise<H
   const rawStatus = String(form.get("status") ?? "draft");
   const status = (HIIT_STATUSES as readonly string[]).includes(rawStatus) ? (rawStatus as (typeof HIIT_STATUSES)[number]) : "draft";
 
+  let createdId: string;
   try {
-    await db.insert(hiitEditions).values({
-      slug,
-      name,
-      subtitle,
-      description,
-      startsOn,
-      endsOn,
-      unlockTime,
-      dailyRecapEnabled,
-      discordChannelId,
-      status,
-      createdBy: user.id,
-    });
+    const [inserted] = await db
+      .insert(hiitEditions)
+      .values({
+        slug,
+        name,
+        subtitle,
+        description,
+        startsOn,
+        endsOn,
+        unlockTime,
+        dailyRecapEnabled,
+        discordChannelId,
+        status,
+        createdBy: user.id,
+      })
+      .returning({ id: hiitEditions.id });
+    createdId = inserted.id;
   } catch (err) {
     if (isPgUniqueViolation(err)) {
       return { error: `An edition with slug "${slug}" already exists.` };
@@ -164,22 +171,38 @@ export async function createEdition(_prev: HiitState, form: FormData): Promise<H
 
   await logAdmin(user, "hiit.edition.create", slug, name);
   const overrides = readNotifyOverrides(form);
-  if (status === "active" && form.get("notifyMembers") === "on") {
+  if (status === "active") {
+    const shouldNotifyMembers = form.get("notifyMembers") === "on";
+    const actorId = user.id;
     after(async () => {
-      const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== user.id);
-      if (!ids.length) return;
-      await notifyMany(ids, {
-        category: "events",
-        title: overrides.title ?? `New HIIT Campaign: ${name}`,
-        body: overrides.body ?? (description || `${subtitle} (${startsOn} → ${endsOn}). Join on PXL Arena!`),
-        discordText: overrides.discordText,
-        emailTemplate: overrides.emailTemplate,
-        emailBannerLabel: overrides.emailBannerLabel,
-        emailCtaLabel: overrides.emailCtaLabel,
-        url: "/hiit",
-        actorId: user.id,
-        dedupeKey: `hiit:edition:${slug}`,
-      });
+      await postHiitLaunch({
+        id: createdId,
+        slug,
+        name,
+        subtitle,
+        description,
+        startsOn,
+        endsOn,
+        unlockTime,
+        discordChannelId,
+      }).catch((e) => console.error("[hiit] discord launch failed:", e));
+
+      if (shouldNotifyMembers) {
+        const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actorId);
+        if (!ids.length) return;
+        await notifyMany(ids, {
+          category: "events",
+          title: overrides.title ?? `New HIIT Campaign: ${name}`,
+          body: overrides.body ?? (description || `${subtitle} (${startsOn} → ${endsOn}). Join on PXL Arena!`),
+          discordText: overrides.discordText,
+          emailTemplate: overrides.emailTemplate,
+          emailBannerLabel: overrides.emailBannerLabel,
+          emailCtaLabel: overrides.emailCtaLabel,
+          url: `/hiit?edition=${encodeURIComponent(slug)}`,
+          actorId,
+          dedupeKey: `hiit:edition:${slug}`,
+        });
+      }
     });
   }
   refreshHiit();
@@ -248,7 +271,7 @@ export async function updateEdition(_prev: HiitState, form: FormData): Promise<H
   return { ok: "Edition settings saved." };
 }
 
-/** Change an edition's status (draft / active / finished), with optional member launch broadcast on draft → active. Co-Lead only. */
+/** Change an edition's status (draft / active / finished), posting to Discord & optional member broadcast on draft → active. Co-Lead only. */
 export async function setEditionStatus(form: FormData) {
   const fg = await guardFeatureWrite("hiit");
   if (!fg.ok) return;
@@ -267,19 +290,34 @@ export async function setEditionStatus(form: FormData) {
   await db.update(hiitEditions).set({ status: status.data }).where(eq(hiitEditions.id, id.data));
   await logAdmin(access.user, "hiit.edition.status", id.data, status.data);
 
-  if (prev.status === "draft" && status.data === "active" && form.get("notifyMembers") === "on") {
+  if (prev.status === "draft" && status.data === "active") {
+    const shouldNotifyMembers = form.get("notifyMembers") === "on";
     const actorId = access.user.id;
     after(async () => {
-      const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actorId);
-      if (!ids.length) return;
-      await notifyMany(ids, {
-        category: "events",
-        title: `New HIIT Campaign: ${prev.name}`,
-        body: prev.description || `${prev.subtitle} (${prev.startsOn} → ${prev.endsOn}). Join on PXL Arena!`,
-        url: "/hiit",
-        actorId,
-        dedupeKey: `hiit:edition:${prev.slug}`,
-      });
+      await postHiitLaunch({
+        id: prev.id,
+        slug: prev.slug,
+        name: prev.name,
+        subtitle: prev.subtitle,
+        description: prev.description,
+        startsOn: prev.startsOn,
+        endsOn: prev.endsOn,
+        unlockTime: prev.unlockTime,
+        discordChannelId: prev.discordChannelId,
+      }).catch((e) => console.error("[hiit] discord launch failed:", e));
+
+      if (shouldNotifyMembers) {
+        const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actorId);
+        if (!ids.length) return;
+        await notifyMany(ids, {
+          category: "events",
+          title: `New HIIT Campaign: ${prev.name}`,
+          body: prev.description || `${prev.subtitle} (${prev.startsOn} → ${prev.endsOn}). Join on PXL Arena!`,
+          url: `/hiit?edition=${encodeURIComponent(prev.slug)}`,
+          actorId,
+          dedupeKey: `hiit:edition:${prev.slug}`,
+        });
+      }
     });
   }
   refreshHiit();
@@ -952,6 +990,12 @@ export async function toggleHiitCheck(form: FormData) {
       .returning({ id: hiitChecks.hiitDayId });
     if (inserted.length > 0) {
       trackServer(user.id, "hiit_checked_in", { source: "manual" }, { isTestAccount: Boolean(user.testExpiresAt) });
+      if (!isTestUser(user) && user.cfHandle) {
+        const uid = user.id;
+        after(async () => {
+          await evaluateBadges([uid], { recent: true }).catch((e) => console.error("[hiit] badge eval failed:", e));
+        });
+      }
     }
   }
   refreshHiit();
@@ -1086,6 +1130,12 @@ export async function syncHiitSolves(_prev: HiitState, form: FormData): Promise<
   if (!ran) return { ok: "Already checked moments ago." };
   const parsedEd = uuid.safeParse(form.get("editionId"));
   const gymAdded = await syncHiitGymSolvesForUser(user.id, parsedEd.success ? parsedEd.data : null).catch(() => 0);
+  if (gymAdded > 0 && !isTestUser(user)) {
+    const uid = user.id;
+    after(async () => {
+      await evaluateBadges([uid], { recent: true }).catch((e) => console.error("[hiit] gym badge eval failed:", e));
+    });
+  }
   refreshHiit();
   if (gymAdded > 0) return { ok: `Synced latest Codeforces & Gym solves (+${gymAdded} new).` };
   return { ok: "Synced latest Codeforces solves." };

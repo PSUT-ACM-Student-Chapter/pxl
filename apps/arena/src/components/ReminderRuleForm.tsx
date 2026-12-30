@@ -45,8 +45,8 @@ export function ReminderRuleForm({
           <input
             name="threshold"
             type="number"
-            min={1}
-            max={90}
+            min={kind === "hiit_streak_risk" ? 0 : 1}
+            max={kind === "form_deadline_nudge" ? 168 : 90}
             required
             defaultValue={initial?.threshold ?? meta.defaultThreshold}
             className="field mt-1 w-24"

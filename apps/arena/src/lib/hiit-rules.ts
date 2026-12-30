@@ -294,3 +294,132 @@ export function sanitizeRefHandle(raw: string | null | undefined): string | null
   const clean = raw.trim().replace(/^@/, "");
   return REF_HANDLE_RE.test(clean) ? clean : null;
 }
+
+/** Minimum scheduled days an edition must have to qualify for Campaign Finisher milestones & badges. */
+export const HIIT_FINISHER_MIN_DAYS = 7;
+
+/**
+ * Clamp an upper time-window bound (e.g. Wrapped `year + 1` Jan 1) against `now`
+ * so mid-campaign current-year queries never prematurely credit locked future HIIT days.
+ */
+export function effectiveHiitWindowUpper(to: Date, now = new Date()): Date {
+  return to.getTime() < now.getTime() ? to : now;
+}
+
+/**
+ * Anti-farming invariant: a manual `hiit_checks` row only counts when the day is
+ * an external/non-CF link, a private CF Group problem, or explicitly marked `allowManualCheck`.
+ */
+export function isHiitManualCheckEligible(day: {
+  problemKey: string | null;
+  groupCode: string | null;
+  allowManualCheck: boolean;
+}): boolean {
+  return !day.problemKey || Boolean(day.groupCode) || Boolean(day.allowManualCheck);
+}
+
+export type HiitDayRuleInput = {
+  id: string;
+  editionId: string;
+  editionStatus: "draft" | "active" | "finished";
+  dayNumber: number;
+  day: string;
+  unlockTime: string | null | undefined;
+  unlockAtOverride: Date | null | undefined;
+};
+
+export type UserHiitSummary = {
+  totalSolved: number;
+  onTimeSolved: number;
+  upsolved: number;
+  bestStreak: number;
+  bestOnTimeStreak: number;
+  editionsSolved: number;
+  editionsFinished: number;
+  streak7Milestones: number;
+};
+
+/**
+ * Single source of truth for computing a member's HIIT solve totals, on-time counts,
+ * consecutive streaks, 7-day streak milestones, and completed campaigns across all
+ * non-draft editions. Shared by Shop GP/goals, Badges, and Wrapped.
+ */
+export function summarizeUserHiitSolves(
+  days: readonly HiitDayRuleInput[],
+  solvedAtByDayId: ReadonlyMap<string, Date>,
+  opts?: { now?: Date },
+): UserHiitSummary {
+  const now = opts?.now ?? new Date();
+  let totalSolved = 0;
+  let onTimeSolved = 0;
+
+  const byEdition = new Map<
+    string,
+    {
+      totalDays: number;
+      unlockedDays: number;
+      editionStatus: "draft" | "active" | "finished";
+      solvedDayNums: number[];
+      onTimeDayNums: number[];
+    }
+  >();
+
+  for (const d of days) {
+    if (d.editionStatus === "draft") continue;
+    const unlocked = d.editionStatus === "finished" || isHiitDayUnlockedAt(now, d.day, d.unlockTime, d.unlockAtOverride);
+    let ed = byEdition.get(d.editionId);
+    if (!ed) {
+      ed = { totalDays: 0, unlockedDays: 0, editionStatus: d.editionStatus, solvedDayNums: [], onTimeDayNums: [] };
+      byEdition.set(d.editionId, ed);
+    }
+    ed.totalDays++;
+    if (!unlocked) continue;
+    ed.unlockedDays++;
+
+    const solvedAt = solvedAtByDayId.get(d.id);
+    if (!solvedAt) continue;
+
+    totalSolved++;
+    ed.solvedDayNums.push(d.dayNumber);
+    if (isHiitOnTimeAt(solvedAt, d.day, d.unlockTime, d.unlockAtOverride)) {
+      onTimeSolved++;
+      ed.onTimeDayNums.push(d.dayNumber);
+    }
+  }
+
+  let bestStreak = 0;
+  let bestOnTimeStreak = 0;
+  let editionsSolved = 0;
+  let editionsFinished = 0;
+  let streak7Milestones = 0;
+
+  for (const ed of byEdition.values()) {
+    if (ed.solvedDayNums.length > 0) editionsSolved++;
+    const st = bestDayStreak(ed.solvedDayNums);
+    const otSt = bestDayStreak(ed.onTimeDayNums);
+    if (st > bestStreak) bestStreak = st;
+    if (otSt > bestOnTimeStreak) bestOnTimeStreak = otSt;
+    if (st >= 7) streak7Milestones++;
+    // Campaign Finisher: finished edition with >= 7 scheduled days where member solved every day.
+    if (
+      ed.editionStatus === "finished" &&
+      ed.totalDays >= HIIT_FINISHER_MIN_DAYS &&
+      ed.unlockedDays === ed.totalDays &&
+      ed.solvedDayNums.length === ed.totalDays
+    ) {
+      editionsFinished++;
+    }
+  }
+
+  return {
+    totalSolved,
+    onTimeSolved,
+    upsolved: totalSolved - onTimeSolved,
+    bestStreak,
+    bestOnTimeStreak,
+    editionsSolved,
+    editionsFinished,
+    streak7Milestones,
+  };
+}
+

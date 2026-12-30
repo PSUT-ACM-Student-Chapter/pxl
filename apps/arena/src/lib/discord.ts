@@ -2,7 +2,7 @@ import "server-only";
 import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { after } from "next/server";
-import { dailyProblems, dailySolves, db, duels, kv, minidivs, users, weeklyResults } from "@/db";
+import { dailyProblems, dailySolves, db, duels, hiitChecks, hiitDays, hiitEditions, kv, minidivs, solves, users, weeklyResults } from "@/db";
 import { atcoderUpcoming } from "./atcoder";
 import { ammanClock, DIGEST_HOUR, length, newRounds, reminderCopy, reminderPlan, type Round, roundEvent, todaysRounds } from "./contest-reminders";
 import { contestsState } from "./live";
@@ -11,9 +11,17 @@ import { addDaysKey, ammanMidnight, DAILY_TIER_NAMES, dailyNumber, dailyWindow, 
 import { gitGudBoard } from "./boards";
 import type { RoundResult } from "./rated-rounds";
 import { type RankMove, signed } from "./rating-moves";
-import { notHidden } from "./filters";
+import { notHidden, visibleMember } from "./filters";
 import { md } from "./discord-md";
 import { buildArenaRatingPublishMessage, type ArenaRatingPublishNotice } from "./arena-rating-rules";
+import {
+  hiitDayDeadlineAt,
+  hiitDayUnlockAt,
+  isHiitDayUnlockedAt,
+  isHiitEditorialUnlockedAt,
+  isHiitManualCheckEligible,
+} from "./hiit-rules";
+import { policyForUser } from "./policy";
 
 export { md };
 
@@ -685,16 +693,196 @@ const hms = (s: number) => [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s
 export async function discordTick() {
   if (!discordConfigured()) return;
   const config = await getDiscordConfig();
-  if (!config.arenaChannelId) return;
-  const on = config.events;
-  const jobs: Promise<unknown>[] = [];
-  if (on.daily || on.firstBlood) jobs.push(dailyEvents(on.daily, on.firstBlood));
-  if (on.results) jobs.push(resultEvents(), dailyGitgudders());
-  if (on.duels) jobs.push(duelEvents());
-  if (on.minidivs) jobs.push(minidivEvents());
-  if (on.contests) jobs.push(contestEvents(config.guildId));
+  const jobs: Promise<unknown>[] = [checkHiitDiscordDrops()];
+  if (config.arenaChannelId) {
+    const on = config.events;
+    if (on.daily || on.firstBlood) jobs.push(dailyEvents(on.daily, on.firstBlood));
+    if (on.results) jobs.push(resultEvents(), dailyGitgudders());
+    if (on.duels) jobs.push(duelEvents());
+    if (on.minidivs) jobs.push(minidivEvents());
+    if (on.contests) jobs.push(contestEvents(config.guildId));
+  }
   const results = await Promise.allSettled(jobs);
   for (const r of results) if (r.status === "rejected") console.error("[discord] tick", r.reason);
+}
+
+/**
+ * Post a one-time HIIT campaign launch embed to the edition's explicitly configured
+ * `discord_channel_id`. Atomic `claim()` guarantees it fires at most once per edition
+ * across create & draft→active transitions.
+ */
+export async function postHiitLaunch(edition: {
+  id: string;
+  slug: string;
+  name: string;
+  subtitle: string;
+  description: string | null;
+  startsOn: string;
+  endsOn: string;
+  unlockTime: string;
+  discordChannelId: string | null;
+}): Promise<boolean> {
+  if (!discordConfigured()) return false;
+  const targetChannelId = edition.discordChannelId;
+  if (!targetChannelId || !SNOWFLAKE.test(targetChannelId)) return false;
+  if (!(await policyForUser(null)).feature("hiit").visible) return false;
+  if (!(await claim(`hiit:launch:${edition.id}`))) return false;
+
+  const url = `${SITE}/hiit?edition=${encodeURIComponent(edition.slug)}`;
+  const embed: Embed = {
+    title: `🌙 ${md(edition.name)} is LIVE!`.slice(0, 256),
+    url,
+    color: COLOR.acm,
+    description: [
+      edition.description ? edition.description.slice(0, 1200) : md(edition.subtitle),
+      `📅 **Schedule:** ${edition.startsOn} → ${edition.endsOn} · Daily unlock at **${edition.unlockTime} Amman**`,
+      "Solve each day within its 24-hour on-time window to build your streak and earn bonus Shop GP!",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    footer: { text: "PSUT ACM · HIIT Question a Day · Open on PXL Arena" },
+  };
+
+  try {
+    await api(`/channels/${targetChannelId}/messages`, {
+      method: "POST",
+      body: withArenaButton({
+        embeds: [embed],
+        components: [{ type: 1, components: [linkButton("Open HIIT", url, "🌙")] }],
+        allowed_mentions: { parse: [] },
+      }),
+    });
+    return true;
+  } catch (e) {
+    console.error("[discord] hiit launch post failed", (e as Error).message);
+    return false;
+  }
+}
+
+const HIIT_DROP_MAX_AGE_MS = 36 * 3_600_000;
+
+/**
+ * Automatic HIIT daily drop (and optional yesterday recap) to each active edition's
+ * explicitly configured `discord_channel_id`.
+ * Called by both the 5-minute `/api/cron/reminders` scheduler (for custom unlock times)
+ * and `/api/cron/sync`; read-only `kv` precheck + atomic `claim()` prevents write churn & duplicates.
+ */
+export async function checkHiitDiscordDrops(now = new Date()): Promise<number> {
+  if (!discordConfigured()) return 0;
+  if (!(await policyForUser(null)).feature("hiit").visible) return 0;
+
+  const editions = await db
+    .select()
+    .from(hiitEditions)
+    .where(and(eq(hiitEditions.status, "active"), isNull(hiitEditions.deletedAt), isNotNull(hiitEditions.discordChannelId)));
+
+  const eligible = editions.filter((ed) => Boolean(ed.discordChannelId && SNOWFLAKE.test(ed.discordChannelId)));
+  if (!eligible.length) return 0;
+
+  const edIds = eligible.map((ed) => ed.id);
+  const allDays = await db
+    .select()
+    .from(hiitDays)
+    .where(and(inArray(hiitDays.editionId, edIds), isNull(hiitDays.deletedAt)))
+    .orderBy(asc(hiitDays.dayNumber));
+
+  const daysByEdition = new Map<string, (typeof allDays)[number][]>();
+  for (const d of allDays) {
+    const arr = daysByEdition.get(d.editionId) ?? [];
+    arr.push(d);
+    daysByEdition.set(d.editionId, arr);
+  }
+
+  // Pick fresh candidate drops (unlocked within the last 36h) first, then batch-check kv read-only.
+  const candidates: Array<{ ed: (typeof eligible)[number]; days: (typeof allDays)[number][]; current: (typeof allDays)[number] }> = [];
+  for (const ed of eligible) {
+    const days = daysByEdition.get(ed.id) ?? [];
+    const unlocked = days.filter((d) => isHiitDayUnlockedAt(now, d.day, ed.unlockTime, d.unlockAtOverride));
+    const current = unlocked.at(-1);
+    if (!current) continue;
+    const unlockAt = hiitDayUnlockAt(current.day, ed.unlockTime, current.unlockAtOverride);
+    if (now.getTime() - unlockAt.getTime() > HIIT_DROP_MAX_AGE_MS) continue;
+    candidates.push({ ed, days, current });
+  }
+  if (!candidates.length) return 0;
+
+  const doneKeys = candidates.map((c) => `discord:done:hiit:day:${c.current.id}`);
+  const existingDone = await db.select({ key: kv.key }).from(kv).where(inArray(kv.key, doneKeys));
+  const doneSet = new Set(existingDone.map((r) => r.key));
+
+  let posted = 0;
+  for (const { ed, days, current } of candidates) {
+    const channelId = ed.discordChannelId!;
+    if (doneSet.has(`discord:done:hiit:day:${current.id}`)) continue;
+
+    // Build yesterday recap BEFORE claiming so a transient DB error never silently burns the post.
+    const fields: NonNullable<Embed["fields"]> = [];
+    if (ed.dailyRecapEnabled && current.dayNumber > 1) {
+      const prevDay = days.find((d) => d.dayNumber === current.dayNumber - 1);
+      if (prevDay) {
+        const allowCheck = isHiitManualCheckEligible(prevDay);
+        const countRes = await db.execute<{ n: number }>(sql`
+          select count(distinct uid)::int as n from (
+            ${prevDay.problemKey ? sql`select ${solves.userId} as uid from ${solves} inner join ${users} on ${users.id} = ${solves.userId} where ${solves.problemKey} = ${prevDay.problemKey} and ${visibleMember}` : sql`select null::uuid as uid where false`}
+            ${allowCheck ? sql`union select ${hiitChecks.userId} as uid from ${hiitChecks} inner join ${users} on ${users.id} = ${hiitChecks.userId} where ${hiitChecks.hiitDayId} = ${prevDay.id} and ${visibleMember}` : sql``}
+          ) t
+        `);
+        const prevSolvers = Number(countRes[0]?.n ?? 0);
+        const edUnlocked = isHiitEditorialUnlockedAt(now, prevDay.day, ed.unlockTime, prevDay.unlockAtOverride);
+        const recapParts = [
+          `**${prevSolvers}** member${prevSolvers === 1 ? "" : "s"} solved **${md(prevDay.title)}**`,
+          edUnlocked && prevDay.editorial ? "Editorial is now unlocked on `/hiit`!" : null,
+        ].filter(Boolean);
+        fields.push({
+          name: `Yesterday · Day #${prevDay.dayNumber}`,
+          value: recapParts.join(" · "),
+        });
+      }
+    }
+
+    if (!(await claim(`hiit:day:${current.id}`))) continue;
+
+    const deadlineAt = hiitDayDeadlineAt(current.day, ed.unlockTime, current.unlockAtOverride);
+    const metaBits = [
+      current.rating
+        ? current.groupCode || (current.contestId && current.contestId >= 100_000)
+          ? `Rating ~${current.rating}`
+          : `Rating ${current.rating}`
+        : null,
+      // Spoiler-tag topic so members using Blind Solve aren't spoiled in Discord.
+      current.topic ? `Topic: ||#${md(current.topic)}||` : null,
+    ].filter(Boolean);
+
+    const url = `${SITE}/hiit?edition=${encodeURIComponent(ed.slug)}`;
+    const embed: Embed = {
+      title: `🌙 ${md(ed.name)} · Day #${current.dayNumber}: ${md(current.title)}`.slice(0, 256),
+      url,
+      color: COLOR.acm,
+      description: [
+        metaBits.length ? metaBits.join(" · ") : null,
+        `Today's HIIT question just unlocked! Solve before ${stamp(deadlineAt.getTime(), "f")} (${stamp(deadlineAt.getTime(), "R")}) for the **on-time streak & bonus GP**.`,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      fields: fields.length ? fields : undefined,
+      footer: { text: "Hints stay hidden until you open them · Open in PXL Arena or PXL IDE" },
+    };
+
+    try {
+      await api(`/channels/${channelId}/messages`, {
+        method: "POST",
+        body: withArenaButton({
+          embeds: [embed],
+          components: [{ type: 1, components: [linkButton("Open HIIT", url, "🌙")] }],
+          allowed_mentions: { parse: [] },
+        }),
+      });
+      posted++;
+    } catch (e) {
+      console.error("[discord] hiit daily drop failed", (e as Error).message);
+    }
+  }
+  return posted;
 }
 
 /** Upcoming Codeforces and AtCoder rounds, as the reminders see them. */
