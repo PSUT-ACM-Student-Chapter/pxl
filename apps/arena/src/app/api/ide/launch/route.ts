@@ -19,6 +19,7 @@ import {
 import { isAllowedIdeOrigin } from "@/lib/ide-cors";
 import { evaluateIdePolicyForUser } from "@/lib/ide-policy";
 import { checkFeature } from "@/lib/policy";
+import { trackServer } from "@/lib/posthog-server";
 import { normalizeIdeRoomId } from "@/lib/team-rules";
 import { resolveTeamIdeRoomForLaunch } from "@/lib/teams";
 
@@ -145,6 +146,12 @@ export async function GET(request: Request) {
         ];
         if (icpcProblem) hashParts.push(`icpc-problem=${encodeURIComponent(icpcProblem)}`);
         if (contestModeCode && !isStaff) hashParts.push(`contest=${encodeURIComponent(contestModeCode)}`);
+        trackServer(
+          user.id,
+          "ide_launched_from_arena",
+          { target: "icpc", contest_slug: contest.slug, is_staff: isStaff },
+          { isTestAccount: Boolean(user.testExpiresAt) },
+        );
         return NextResponse.redirect(`${targetOrigin}/#${hashParts.join("&")}`, { headers: NO_STORE });
       }
     }
@@ -186,5 +193,11 @@ export async function GET(request: Request) {
   if (roomSecret) hashParts.push(`room-key=${encodeURIComponent(roomSecret)}`);
   hashParts.push(arenaFlag);
   const targetPath = resolvedRoom ? `/r/${encodeURIComponent(resolvedRoom)}` : "/";
+  trackServer(
+    user.id,
+    "ide_launched_from_arena",
+    { target: resolvedRoom ? "team_room" : code ? "contest_mode" : "standalone" },
+    { isTestAccount: Boolean(user.testExpiresAt) },
+  );
   return NextResponse.redirect(`${targetOrigin}${targetPath}#${hashParts.join("&")}`, { headers: NO_STORE });
 }

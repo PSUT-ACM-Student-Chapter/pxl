@@ -64,6 +64,8 @@ export const ADMIN_TAB_CAPABILITY: Record<string, Record<string, ArenaCapability
     inspector: "policy.manage",
   },
   system: {
+    setup: "admin.data",
+    handover: "admin.data",
     data: "admin.data",
     ide: "admin.ide",
     "test-accounts": "admin.test_accounts",

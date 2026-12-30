@@ -15,6 +15,7 @@ import { Data } from "./sections/Data";
 import { Discord } from "./sections/Discord";
 import { Feedback } from "./sections/Feedback";
 import { Growth } from "./sections/Growth";
+import { Handover } from "./sections/Handover";
 import { Ide } from "./sections/Ide";
 import { Links } from "./sections/Links";
 import { Log } from "./sections/Log";
@@ -23,6 +24,7 @@ import { Notifications } from "./sections/Notifications";
 import { Overview } from "./sections/Overview";
 import { ExperimentsSection } from "./sections/Experiments";
 import { FeaturesSection, InspectorSection, RolesSection } from "./sections/Policy";
+import { SystemSetup } from "./sections/SystemSetup";
 import { TestAccounts } from "./sections/TestAccounts";
 import { TlePoints } from "./sections/TlePoints";
 import { Training } from "./sections/Training";
@@ -151,7 +153,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
               />
             )
           ) : section === "training" ? (
-            <Training />
+            <Training canOpenHandover={policy.can("admin.data")} />
           ) : section === "wrapped" ? (
             <Wrapped year={Number(str(sp.year)) || undefined} />
           ) : section === "feedback" ? (
@@ -181,14 +183,23 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
               <Notifications />
             )
           ) : section === "system" ? (
-            tab === "ide" ? (
+            tab === "handover" ? (
+              <Handover
+                actorId={me.id}
+                isSuper={policy.isSuper}
+                canManageRoles={policy.can("admin.members.roles")}
+                canManageTraining={policy.can("training.manage_all")}
+              />
+            ) : tab === "data" ? (
+              <Data admin={policy.isSuper} />
+            ) : tab === "ide" ? (
               <Ide />
             ) : tab === "test-accounts" ? (
               <TestAccounts />
             ) : tab === "log" ? (
               <Log action={str(sp.action)} page={page} />
             ) : (
-              <Data admin={policy.isSuper} />
+              <SystemSetup isSuper={policy.isSuper} />
             )
           ) : tab === "growth" ? (
             <Growth range={range} />

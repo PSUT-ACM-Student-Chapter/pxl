@@ -21,6 +21,7 @@ import { supportsSoloSelfRegister } from "@/lib/icpc-registration";
 import { resolveIcpcContestStatus } from "@/lib/icpc-rules";
 import { invalidateIncrementalScoreboard } from "@/lib/icpc-scoreboard-delta";
 import { guardFeatureWrite } from "@/lib/policy";
+import { trackServer } from "@/lib/posthog-server";
 
 export type SoloRegisterResult =
   | { ok: true; category: "official" | "unofficial"; message: string }
@@ -242,9 +243,17 @@ export async function selfRegisterSoloIcpcAction(
     };
   }
 
+  trackServer(
+    user.id,
+    "contest_registered",
+    { mode: "solo_1click", contest_slug: contest.slug, category },
+    { isTestAccount: Boolean(user.testExpiresAt) },
+  );
   invalidateIcpcCache();
   invalidateIncrementalScoreboard(contest.id);
-  revalidatePath("/", "layout");
+  if (contest.promoteInBanner) {
+    revalidatePath("/", "layout");
+  }
   revalidatePath(`/icpc/${contest.slug}`);
   revalidatePath("/icpc");
   revalidatePath("/contests");
@@ -336,7 +345,9 @@ export async function withdrawSoloIcpcAction(
 
   invalidateIcpcCache();
   invalidateIncrementalScoreboard(contest.id);
-  revalidatePath("/", "layout");
+  if (contest.promoteInBanner) {
+    revalidatePath("/", "layout");
+  }
   revalidatePath(`/icpc/${contest.slug}`);
   revalidatePath("/icpc");
   revalidatePath("/contests");

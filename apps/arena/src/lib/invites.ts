@@ -176,7 +176,8 @@ export async function redeemInviteForEmail(rawCode: string, emailRaw: string): P
   if (!email) return { ok: false, reason: "invite_invalid" };
 
   // Open PSUT students already have access; never burn a guest seat or pollute allowlist.
-  if (email.endsWith(`@${STUDENT_DOMAIN}`) && process.env.ALLOWLIST_ONLY !== "1") {
+  const { isAllowlistOnlyEnabled } = await import("./runtime-settings");
+  if (email.endsWith(`@${STUDENT_DOMAIN}`) && !(await isAllowlistOnlyEnabled())) {
     return { ok: true, inviteId: null, kind: "student", alreadyRedeemed: true };
   }
 

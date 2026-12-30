@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { captureIdeEvent, redactIdePath } from "@/components/PostHogAnalytics";
 import { THEMES, type ThemeId, applyTheme, currentTheme } from "@/lib/themes";
 import { useVimMode } from "@/lib/vim-mode";
 
@@ -292,8 +293,26 @@ export function ThemeMenu({
           role="menuitemradio"
           aria-checked={theme === t.id}
           onClick={() => {
+            const prevTheme = currentTheme();
+            const prevDark = THEMES.find((item) => item.id === prevTheme)?.dark ?? false;
             applyTheme(t.id);
             setTheme(t.id);
+            if (prevTheme !== t.id) {
+              const resolved = t.dark ? "dark" : "light";
+              captureIdeEvent("ide_theme_changed", {
+                from_theme: prevTheme,
+                to_theme: t.id,
+                resolved_theme: resolved,
+              });
+              if (prevDark !== t.dark) {
+                captureIdeEvent("theme_toggled", {
+                  from_preference: prevDark ? "dark" : "light",
+                  to_preference: resolved,
+                  resolved_theme: resolved,
+                  pathname: redactIdePath(window.location.pathname),
+                });
+              }
+            }
           }}
           className={ITEM}
         >

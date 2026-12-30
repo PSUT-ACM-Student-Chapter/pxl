@@ -159,6 +159,8 @@ export const ADMIN_TABS: Record<string, readonly AdminTabDef[]> = {
     { id: "inspector", label: "CHECK ACCESS", icon: "⌕", hint: "see what any member or role can access" },
   ],
   system: [
+    { id: "setup", label: "SETUP & HEALTH", icon: "🩺", hint: "integrations health, runtime knobs and encrypted keys" },
+    { id: "handover", label: "NEW SEMESTER", icon: "🎓", hint: "guided semester rollover & committee handover wizard" },
     { id: "data", label: "SYNC & DATA", icon: "↻", hint: "sync, season, backups, CSV export" },
     { id: "ide", label: "PXL IDE", icon: "⌨", hint: "the code runner and usage" },
     { id: "test-accounts", label: "TEST ACCOUNTS", icon: "🧪", hint: "ephemeral sandbox accounts & data" },
@@ -182,6 +184,8 @@ export const ADMIN_LEGACY_SECTION: Record<string, { section: string; tab?: strin
   features: { section: "policy", tab: "features" },
   roles: { section: "policy", tab: "roles" },
   inspector: { section: "policy", tab: "inspector" },
+  setup: { section: "system", tab: "setup" },
+  handover: { section: "system", tab: "handover" },
   data: { section: "system", tab: "data" },
   ide: { section: "system", tab: "ide" },
   "test-accounts": { section: "system", tab: "test-accounts" },

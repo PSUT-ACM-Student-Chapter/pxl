@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { manageIcpcWorkerAction, toggleContestProtectionModeAction } from "@/app/icpc/actions";
+import type { LoadTestTelemetrySnapshot } from "@/lib/icpc-loadtest-core";
 import {
   classifyLatencyTone,
   classifyLoadTone,
@@ -14,6 +16,8 @@ import {
   type TopologyWorkerNode,
 } from "@/lib/icpc-topology-rules";
 import { buildWorkerJoinCommands } from "@/lib/icpc-worker-policy";
+import { resolveTopologyPollIntervalMs } from "@/lib/icpc-smart-poll";
+import { useSmartPoll } from "./_hooks/useSmartPoll";
 
 type InspectorSelection =
   | { kind: "node"; id: string }
@@ -21,8 +25,8 @@ type InspectorSelection =
 
 type CanvasNode = {
   id: string;
-  zone: "traffic" | "core" | "lan" | "workers";
-  icon: "traffic" | "arena" | "db" | "queue" | "cas" | "lan" | "worker";
+  zone: "loadgen" | "traffic" | "core" | "lan" | "workers";
+  icon: "loadgen" | "traffic" | "arena" | "db" | "queue" | "cas" | "lan" | "worker";
   pool?: TopologyWorkerNode["pool"];
   title: string;
   subtitle: string;
@@ -58,7 +62,6 @@ type SiteBox = {
   count: number;
 };
 
-const POLL_INTERVAL_MS = 2_500;
 const NODE_W = 192;
 const NODE_H = 74;
 
@@ -111,6 +114,12 @@ function NodeIcon({
   color: string;
 }) {
   switch (icon) {
+    case "loadgen":
+      return (
+        <g stroke={color} strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10.2 2.2 4.5 10h4.3l-.9 5.8 5.6-7.8H9.2z" />
+        </g>
+      );
     case "traffic":
       return (
         <g stroke={color} strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -233,12 +242,15 @@ function Sparkline({
 function buildGraph(
   snapshot: TopologySnapshot,
   lens: TopologyLens,
+  loadTelemetry: LoadTestTelemetrySnapshot | null = null,
+  showLoadGenerator = false,
 ): {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   siteBoxes: SiteBox[];
   worldW: number;
   worldH: number;
+  shiftX: number;
   hiddenPeerCount: number;
   hiddenWorkerCount: number;
 } {
@@ -641,34 +653,146 @@ function buildGraph(
     }
   }
 
+  const shiftX = showLoadGenerator ? 256 : 0;
+  if (shiftX > 0) {
+    for (const n of nodes) n.x += shiftX;
+    for (const b of siteBoxes) b.x += shiftX;
+
+    const hasLive = Boolean(loadTelemetry && loadTelemetry.totalRequests > 0);
+    const loadTone: TopologyTone = !loadTelemetry
+      ? "ok"
+      : loadTelemetry.errorRatePct > 1 || loadTelemetry.sseDrops > 3
+        ? "danger"
+        : loadTelemetry.totalErrors > 0 || (hasLive && loadTelemetry.cacheHitRatioPct < 90)
+          ? "warn"
+          : "ok";
+    const worstPollP95 = loadTelemetry
+      ? Math.max(loadTelemetry.stateP95Ms, loadTelemetry.scoreboardP95Ms)
+      : 0;
+    const loadMetric = !loadTelemetry
+      ? { label: "Standby", pct: 0 }
+      : lens === "latency"
+        ? {
+            label: worstPollP95 > 0 ? formatMs(worstPollP95) : formatMs(loadTelemetry.submitP95Ms),
+            pct: Math.min(100, Math.round(worstPollP95 / 3)),
+          }
+        : lens === "bandwidth"
+          ? {
+              label: `${loadTelemetry.cacheHitRatioPct.toFixed(0)}% 304`,
+              pct: Math.min(100, Math.round(loadTelemetry.cacheHitRatioPct)),
+            }
+          : {
+              label: loadTelemetry.running
+                ? `${Math.round(loadTelemetry.subsPerMinActual || loadTelemetry.subsPerMinTarget)}/m`
+                : loadTelemetry.source === "imported"
+                  ? "IMPORT"
+                  : "DONE",
+              pct: Math.min(
+                100,
+                Math.round(
+                  (Math.max(loadTelemetry.teams, loadTelemetry.sseConnected) / 350) * 100,
+                ),
+              ),
+            };
+
+    const sourceLabel =
+      loadTelemetry?.source === "icpc-lab"
+        ? "icpc-lab"
+        : loadTelemetry?.source === "pxl-worker"
+          ? "pxl-worker"
+          : loadTelemetry?.source === "imported"
+            ? "Imported JSON"
+            : "External Runner";
+
+    nodes.unshift({
+      id: "loadgen",
+      zone: "loadgen",
+      icon: "loadgen",
+      title: "Load Generator",
+      subtitle: loadTelemetry
+        ? `${sourceLabel} · ${loadTelemetry.teams} teams`
+        : "Standby · launch runner below",
+      metricLabel: loadMetric.label,
+      barPct: loadMetric.pct,
+      tone: loadTone,
+      x: 36,
+      y: 120,
+      w: NODE_W,
+      h: NODE_H,
+    });
+
+    const edgeLabel = !loadTelemetry
+      ? "Waiting"
+      : loadTelemetry.totalErrors > 0
+        ? `${loadTelemetry.totalErrors} err`
+        : loadTelemetry.running
+          ? `${loadTelemetry.sseConnected} SSE`
+          : loadTelemetry.totalRequests >= 1000
+            ? `${(loadTelemetry.totalRequests / 1000).toFixed(1)}k req`
+            : `${loadTelemetry.totalRequests} req`;
+
+    edges.unshift({
+      id: "link:loadgen-traffic",
+      from: "loadgen",
+      to: "traffic",
+      label: edgeLabel,
+      tone: loadTone,
+      active: Boolean(loadTelemetry?.running),
+      speedSec: loadTelemetry && loadTelemetry.subsPerMinActual >= 60 ? 0.85 : 1.7,
+      weight: loadTelemetry?.running ? 2.6 : 1.6,
+    });
+  }
+
   const worldH = Math.max(396, curY + 32, casY + NODE_H + 32);
-  return { nodes, edges, siteBoxes, worldW: 1052, worldH, hiddenPeerCount, hiddenWorkerCount };
+  return {
+    nodes,
+    edges,
+    siteBoxes,
+    worldW: 1052 + shiftX,
+    worldH,
+    shiftX,
+    hiddenPeerCount,
+    hiddenWorkerCount,
+  };
 }
 
 export function TopologyCanvasPanel({
   slug,
   origin,
+  contestStatus = "running",
   canManageGlobal,
+  defaultExpanded = false,
+  loadTelemetry = null,
+  showLoadGenerator = false,
+  hideLoadTestLink = false,
+  onSnapshotChange,
   onNotify,
   onJumpToWorkers,
 }: {
   slug: string;
   origin: string;
+  contestStatus?: string;
   canManageGlobal: boolean;
+  defaultExpanded?: boolean;
+  loadTelemetry?: LoadTestTelemetrySnapshot | null;
+  showLoadGenerator?: boolean;
+  hideLoadTestLink?: boolean;
+  onSnapshotChange?: (snapshot: TopologySnapshot) => void;
   onNotify?: (res: { ok: boolean; message?: string; error?: string }) => void;
   onJumpToWorkers?: () => void;
 }) {
   const router = useRouter();
   const [, startTransition] = useTransition();
 
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [inViewport, setInViewport] = useState(true);
   const [snapshot, setSnapshot] = useState<TopologySnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lens, setLens] = useState<TopologyLens>("load");
   const [frozen, setFrozen] = useState(false);
+  const [isActiveLoad, setIsActiveLoad] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
-  const [suggestionsOpen, setSuggestionsOpen] = useState(true);
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [selection, setSelection] = useState<InspectorSelection | null>(null);
   const [hoveredTargetId, setHoveredTargetId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -697,39 +821,60 @@ export function TopologyCanvasPanel({
   const sectionRef = useRef<HTMLElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isActiveLoadRef = useRef(false);
+  const onSnapshotChangeRef = useRef(onSnapshotChange);
+  useEffect(() => {
+    onSnapshotChangeRef.current = onSnapshotChange;
+  }, [onSnapshotChange]);
 
   const fetchTopology = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, etag: string | null = null) => {
       try {
+        const headers: Record<string, string> = {};
+        if (etag) headers["If-None-Match"] = etag;
         const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/topology`, {
           cache: "no-store",
+          headers,
           signal,
         });
-        if (signal?.aborted) return;
+        if (signal?.aborted) return { ok: true, unchanged: true, etag };
+        const nextEtag = res.headers.get("etag") ?? etag;
+        if (res.status === 304) {
+          setLoadError(null);
+          return { ok: true, unchanged: true, etag: nextEtag };
+        }
+        if (res.status === 401 || res.status === 403) {
+          setLoadError(`Telemetry unavailable (HTTP ${res.status})`);
+          return { ok: false, stop: true, etag: nextEtag };
+        }
         if (!res.ok) {
           setLoadError(`Telemetry unavailable (HTTP ${res.status})`);
-          return;
+          return { ok: false, etag: nextEtag };
         }
         const body = (await res.json()) as {
           ok?: boolean;
           snapshot?: TopologySnapshot;
           error?: string;
         };
-        if (signal?.aborted) return;
+        if (signal?.aborted) return { ok: true, unchanged: true, etag: nextEtag };
         if (!body.ok || !body.snapshot) {
           setLoadError(body.error ?? "Invalid topology response.");
-          return;
+          return { ok: false, etag: nextEtag };
         }
-        isActiveLoadRef.current =
+        setIsActiveLoad(
           body.snapshot.queue.pendingTotal > 0 ||
-          body.snapshot.queue.running > 0 ||
-          body.snapshot.traffic.subsPerMin > 0;
+            body.snapshot.queue.running > 0 ||
+            body.snapshot.traffic.subsPerMin > 0,
+        );
         setSnapshot(body.snapshot);
+        onSnapshotChangeRef.current?.(body.snapshot);
         setLoadError(null);
+        return { ok: true, etag: nextEtag };
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError" || signal?.aborted) return;
+        if ((err as { name?: string })?.name === "AbortError" || signal?.aborted) {
+          return { ok: true, unchanged: true, etag };
+        }
         setLoadError("Network error while fetching topology telemetry.");
+        return { ok: false, etag };
       }
     },
     [slug],
@@ -750,58 +895,21 @@ export function TopologyCanvasPanel({
     return () => observer.disconnect();
   }, []);
 
-  // Poll every 2.5s when active (4.5s when idle), ONLY when expanded, on-screen, not frozen, and tab is visible.
-  useEffect(() => {
-    if (!expanded || frozen || !inViewport) return;
+  const pollIntervalMs = resolveTopologyPollIntervalMs(contestStatus, isActiveLoad);
+  const handleTopologyPoll = useCallback(
+    ({ signal, etag }: { signal: AbortSignal; etag: string | null }) =>
+      fetchTopology(signal, etag),
+    [fetchTopology],
+  );
 
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let activeAbort: AbortController | null = null;
-
-    const clearPending = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (activeAbort) {
-        activeAbort.abort();
-        activeAbort = null;
-      }
-    };
-
-    const pollOnce = () => {
-      if (cancelled) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      clearPending();
-      const ctrl = new AbortController();
-      activeAbort = ctrl;
-      void fetchTopology(ctrl.signal).finally(() => {
-        if (cancelled || ctrl.signal.aborted) return;
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-        const delayMs = isActiveLoadRef.current ? POLL_INTERVAL_MS : 4_500;
-        timer = setTimeout(pollOnce, delayMs);
-      });
-    };
-
-    const initTimer = setTimeout(pollOnce, 0);
-
-    const onVisibility = () => {
-      if (cancelled) return;
-      if (document.visibilityState === "hidden") {
-        clearPending();
-      } else {
-        pollOnce();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(initTimer);
-      clearPending();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [expanded, frozen, inViewport, fetchTopology]);
+  // Poll ONLY when expanded, on-screen, not frozen, and browser tab is visible; uses ETag/304.
+  const topologyPoll = useSmartPoll({
+    resetKey: slug,
+    enabled: expanded && inViewport,
+    paused: frozen,
+    intervalMs: pollIntervalMs,
+    onPoll: handleTopologyPoll,
+  });
 
   useEffect(() => {
     return () => {
@@ -840,8 +948,8 @@ export function TopologyCanvasPanel({
 
   const graph = useMemo(() => {
     if (!snapshot) return null;
-    return buildGraph(snapshot, lens);
-  }, [snapshot, lens]);
+    return buildGraph(snapshot, lens, loadTelemetry, showLoadGenerator || loadTelemetry !== null);
+  }, [snapshot, lens, loadTelemetry, showLoadGenerator]);
 
   const getSvgScale = useCallback(() => {
     const svg = svgRef.current;
@@ -876,7 +984,7 @@ export function TopologyCanvasPanel({
         const res = await manageIcpcWorkerAction(slug, workerId, action);
         onNotify?.(res);
         if (res.ok) {
-          await fetchTopology();
+          topologyPoll.refreshNow();
           router.refresh();
         }
       } catch {
@@ -896,7 +1004,7 @@ export function TopologyCanvasPanel({
         const res = await toggleContestProtectionModeAction(slug, next);
         onNotify?.(res);
         if (res.ok) {
-          await fetchTopology();
+          topologyPoll.refreshNow();
           router.refresh();
         }
       } catch {
@@ -996,16 +1104,14 @@ export function TopologyCanvasPanel({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {snapshot?.isNonProd && (
-            <a
-              href="http://127.0.0.1:7070"
-              target="_blank"
-              rel="noreferrer"
-              className="border border-line/40 bg-panel px-2.5 py-1 font-mono text-[11px] text-ink/80 hover:border-acm hover:text-acm"
-              title="Open local tools/icpc-lab UI for load & Toxiproxy chaos drills"
+          {snapshot?.isNonProd && !hideLoadTestLink && (
+            <Link
+              href={`/icpc/${encodeURIComponent(slug)}/admin/load-test`}
+              className="border border-acm/50 bg-acm/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-acm-dark hover:border-acm hover:bg-acm/15 dark:text-acm"
+              title="Open Staging Load-Test Studio (manifest export, 300-team presets & live telemetry bridge)"
             >
-              Open icpc-lab ↗
-            </a>
+              Load-Test Studio →
+            </Link>
           )}
           <button
             type="button"
@@ -1258,16 +1364,21 @@ export function TopologyCanvasPanel({
 
                 <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
                   {/* Zone labels */}
-                  <text x="36" y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
+                  {graph.shiftX > 0 && (
+                    <text x="36" y="30" fill="var(--color-acm)" opacity="0.85" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
+                      LOAD GENERATOR
+                    </text>
+                  )}
+                  <text x={36 + graph.shiftX} y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
                     TRAFFIC
                   </text>
-                  <text x="298" y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
+                  <text x={298 + graph.shiftX} y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
                     CLOUD CORE + DB
                   </text>
-                  <text x="554" y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
+                  <text x={554 + graph.shiftX} y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
                     LAN FAILOVER &amp; CACHE{graph.hiddenPeerCount > 0 ? ` (+${graph.hiddenPeerCount})` : ""}
                   </text>
-                  <text x="816" y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
+                  <text x={816 + graph.shiftX} y="30" fill="var(--color-ink)" opacity="0.55" fontSize="11" fontFamily="var(--font-mono)" fontWeight="700">
                     WORKERS FLEET{graph.hiddenWorkerCount > 0 ? ` (+${graph.hiddenWorkerCount} more)` : ""}
                   </text>
 
@@ -1754,18 +1865,86 @@ export function TopologyCanvasPanel({
                             ? "Disable Contest Protection Mode"
                             : "Enable Contest Protection Mode"}
                         </button>
-                        {snapshot.isNonProd && (
-                          <a
-                            href="http://127.0.0.1:7070"
-                            target="_blank"
-                            rel="noreferrer"
+                        {snapshot.isNonProd && !hideLoadTestLink && (
+                          <Link
+                            href={`/icpc/${encodeURIComponent(slug)}/admin/load-test`}
                             className="block w-full border border-line/45 bg-surface px-2.5 py-1.5 text-center text-[11px] font-bold text-ink hover:border-acm"
                           >
-                            Open Local icpc-lab (127.0.0.1:7070) ↗
-                          </a>
+                            Open Staging Load-Test Studio →
+                          </Link>
                         )}
                       </div>
                     </>
+                  )}
+
+                  {selectedNode?.id === "loadgen" && (
+                    <div className="space-y-2">
+                      {!loadTelemetry ? (
+                        <p className="border border-dashed border-line/40 bg-surface p-2.5 text-[11px] leading-relaxed text-ink/75">
+                          No live traffic streaming yet. Launch <strong>icpc-lab</strong> (with the exported manifest) or <strong>pxl-worker loadtest --report-url</strong>, or import a saved JSON report below.
+                        </p>
+                      ) : (
+                        <>
+                          <dl className="grid grid-cols-2 gap-2 border border-line/25 bg-surface p-2.5 text-[11px]">
+                            <div>
+                              <dt className="text-ink/60">Runner</dt>
+                              <dd className="font-bold uppercase text-title">{loadTelemetry.source}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">Status</dt>
+                              <dd className="font-bold uppercase text-title">
+                                {loadTelemetry.running ? "LIVE" : "FINISHED"}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">Teams / SSE</dt>
+                              <dd className="font-bold text-title">
+                                {loadTelemetry.teams} / {loadTelemetry.sseConnected} ({loadTelemetry.sseDrops} drops)
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">ETag 304</dt>
+                              <dd className="font-bold text-title">{loadTelemetry.cacheHitRatioPct.toFixed(1)}%</dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">Requests / Err</dt>
+                              <dd className="font-bold text-title">
+                                {loadTelemetry.totalRequests.toLocaleString()} / {loadTelemetry.totalErrors}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">Submits OK</dt>
+                              <dd className="font-bold text-title">
+                                {loadTelemetry.submittedOk} ({Math.round(loadTelemetry.subsPerMinActual)}/m)
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">/state p95</dt>
+                              <dd className="font-bold text-title">{formatMs(loadTelemetry.stateP95Ms)}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">/board p95</dt>
+                              <dd className="font-bold text-title">{formatMs(loadTelemetry.scoreboardP95Ms)}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">/submit p95</dt>
+                              <dd className="font-bold text-title">{formatMs(loadTelemetry.submitP95Ms)}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-ink/60">IDE OK / 503</dt>
+                              <dd className="font-bold text-title">
+                                {loadTelemetry.ideOk} / {loadTelemetry.ideShed503}
+                              </dd>
+                            </div>
+                          </dl>
+                          {loadTelemetry.verdictAccuracyPct !== null && (
+                            <div className="border border-line/25 bg-surface px-2.5 py-1.5 text-[11px]">
+                              Verdict accuracy: <strong className="text-title">{loadTelemetry.verdictAccuracyPct.toFixed(1)}%</strong>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
 
                   {selectedNode?.id === "queue" && (

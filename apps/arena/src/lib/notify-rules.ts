@@ -152,6 +152,8 @@ export type NotifyGlobalConfig = {
   socialLinks?: ClubSocialLinks;
   /** Reply-To email address configured in admin settings for outbound emails (defaults to acm-club@std.psut.edu.jo). */
   replyToEmail?: string | null;
+  /** Optional custom tagline included in the shared footer of all outbound emails. */
+  emailFooterNote?: string | null;
 };
 
 export function defaultGlobalConfig(): NotifyGlobalConfig {
@@ -163,6 +165,7 @@ export function defaultGlobalConfig(): NotifyGlobalConfig {
     discordInviteUrl: null,
     socialLinks: { instagram: null, linkedin: null, website: null },
     replyToEmail: DEFAULT_REPLY_TO_EMAIL,
+    emailFooterNote: null,
   };
 }
 
@@ -377,14 +380,53 @@ export type AudienceReach = {
   emailBackup: number;
 };
 
+/** Sanitize optional global email footer tagline (single line, max 240 chars). */
+export function sanitizeEmailFooterNote(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return null;
+  return s.slice(0, 240);
+}
+
+export const EMAIL_TEMPLATE_IDS = [
+  "announcement",
+  "contest",
+  "training",
+  "event",
+  "reminder",
+  "welcome",
+  "custom",
+] as const;
+
+export type EmailTemplateId = (typeof EMAIL_TEMPLATE_IDS)[number];
+
+const EMAIL_TEMPLATE_SET = new Set<string>(EMAIL_TEMPLATE_IDS);
+
+export function isEmailTemplateId(v: unknown): v is EmailTemplateId {
+  return typeof v === "string" && EMAIL_TEMPLATE_SET.has(v);
+}
+
+function stringFormField(form: FormData, key: string): string {
+  const raw = form.get(key);
+  return typeof raw === "string" ? raw : "";
+}
+
 /** Read optional sender-edited notification overrides submitted from NotificationComposerPreview. */
 export function readNotifyOverrides(form: FormData): {
   title?: string;
   body?: string;
   discordText?: string;
+  emailTemplate?: EmailTemplateId;
+  emailBannerLabel?: string;
+  emailCtaLabel?: string;
 } {
-  const title = String(form.get("notifyTitle") ?? "").trim().slice(0, 200) || undefined;
-  const body = String(form.get("notifyBody") ?? "").trim().slice(0, 2000) || undefined;
-  const discordText = String(form.get("notifyDiscordText") ?? "").trim().slice(0, 1900) || undefined;
-  return { title, body, discordText };
+  const title = stringFormField(form, "notifyTitle").trim().slice(0, 200) || undefined;
+  const body = stringFormField(form, "notifyBody").trim().slice(0, 2000) || undefined;
+  const discordText = stringFormField(form, "notifyDiscordText").trim().slice(0, 1900) || undefined;
+  const rawTemplate = stringFormField(form, "notifyEmailTemplate").trim().slice(0, 32);
+  const emailTemplate = isEmailTemplateId(rawTemplate) ? rawTemplate : undefined;
+  const emailBannerLabel =
+    stringFormField(form, "notifyEmailBanner").replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").trim().slice(0, 60) || undefined;
+  const emailCtaLabel =
+    stringFormField(form, "notifyEmailCta").replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").trim().slice(0, 48) || undefined;
+  return { title, body, discordText, emailTemplate, emailBannerLabel, emailCtaLabel };
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { summarizeTeamAttendance, type AttendanceTeamInput } from "@/lib/icpc-admin-attendance";
 import { ContestAnalyticsPanel } from "../_components/ContestAnalyticsPanel";
 import type { AdminLiveTelemetry } from "./AdminLiveBar";
@@ -18,6 +18,7 @@ export function LiveOpsTelemetrySection({
     slug: string;
     status: "draft" | "scheduled" | "running" | "ended" | "archived";
     domjudgeContestId?: string | null;
+    judgeBackend?: "native" | "domjudge" | "shadow";
   };
   teams: AttendanceTeamInput[];
   initialBalloonSummary: { unclaimed: number; claimed: number; delivered: number };
@@ -32,15 +33,86 @@ export function LiveOpsTelemetrySection({
 }) {
   const [showMissingTeams, setShowMissingTeams] = useState(contest.status === "scheduled");
   const [missingLabFilter, setMissingLabFilter] = useState<string>("ALL");
+  const [onDemandSeenState, setOnDemandSeenState] = useState<{
+    slug: string;
+    ids: string[];
+  } | null>(null);
+  const [missingLoading, setMissingLoading] = useState(false);
+  const fetchedSlugRef = useRef<string | null>(null);
+  const lastRequestedSignedInRef = useRef<number | null>(null);
 
-  const liveSeenSet = useMemo(
-    () => (liveTelemetry?.seenTeamIds ? new Set(liveTelemetry.seenTeamIds) : null),
-    [liveTelemetry],
-  );
+  const onDemandSeenIds =
+    onDemandSeenState?.slug === contest.slug ? onDemandSeenState.ids : null;
+
+  const liveSeenSet = useMemo(() => {
+    const ids = onDemandSeenIds ?? liveTelemetry?.seenTeamIds;
+    return ids ? new Set(ids) : null;
+  }, [onDemandSeenIds, liveTelemetry?.seenTeamIds]);
+
   const attendance = useMemo(
     () => summarizeTeamAttendance(teams, liveSeenSet),
     [teams, liveSeenSet],
   );
+
+  const liveSignedInCount = liveTelemetry?.signedInCount ?? null;
+  const displayTotalTeams = liveTelemetry?.totalTeams ?? attendance.total;
+  const displaySignedInCount =
+    liveSignedInCount !== null
+      ? Math.max(attendance.signedInCount, Math.min(displayTotalTeams, liveSignedInCount))
+      : attendance.signedInCount;
+  const displayMissingCount = Math.max(0, displayTotalTeams - displaySignedInCount);
+  const displayPctSignedIn =
+    displayTotalTeams > 0 ? Math.round((displaySignedInCount / displayTotalTeams) * 100) : 0;
+
+  const needsSeenIdsSync =
+    showMissingTeams || (displayMissingCount === 0 && attendance.missingCount > 0);
+
+  // Fetch seenTeamIds on demand ONLY when Missing Teams is expanded (or once all teams
+  // have signed in to clear stale SSR lab badges). Records the response signedInCount
+  // so an initial scheduled-contest load never double-fetches 500ms later.
+  useEffect(() => {
+    if (!needsSeenIdsSync) return;
+    const sameSlug = fetchedSlugRef.current === contest.slug;
+    if (
+      sameSlug &&
+      (liveSignedInCount === null || lastRequestedSignedInRef.current === liveSignedInCount)
+    ) {
+      return;
+    }
+
+    const requestedCount = liveSignedInCount;
+    const ctrl = new AbortController();
+    const t = setTimeout(async () => {
+      setMissingLoading(true);
+      try {
+        const res = await fetch(
+          `/api/icpc/${encodeURIComponent(contest.slug)}/admin/live?includeSeenTeamIds=1`,
+          { cache: "no-store", signal: ctrl.signal },
+        );
+        if (!res.ok || ctrl.signal.aborted) return;
+        const body = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          seenTeamIds?: string[];
+          signedInCount?: number;
+        } | null;
+        if (!ctrl.signal.aborted && body?.ok && Array.isArray(body.seenTeamIds)) {
+          fetchedSlugRef.current = contest.slug;
+          lastRequestedSignedInRef.current =
+            typeof body.signedInCount === "number" ? body.signedInCount : requestedCount;
+          setOnDemandSeenState({ slug: contest.slug, ids: body.seenTeamIds });
+        }
+      } catch {
+        // Ignore transient network/abort errors; SSR attendance remains visible.
+      } finally {
+        if (!ctrl.signal.aborted) setMissingLoading(false);
+      }
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      ctrl.abort();
+    };
+  }, [needsSeenIdsSync, contest.slug, liveSignedInCount]);
+
   const visibleMissingTeams = useMemo(
     () =>
       missingLabFilter === "ALL"
@@ -61,7 +133,11 @@ export function LiveOpsTelemetrySection({
   const pendingSubs = liveTelemetry?.domjudge.pendingSubmissions ?? initialDomjudge.pendingSubmissions;
   const teamsOnline = liveTelemetry?.teamsOnlineCount ?? null;
   const isLiveOrScheduled = contest.status === "running" || contest.status === "scheduled";
-  const hostsCritical = isLiveOrScheduled && Boolean(contest.domjudgeContestId) && activeHosts === 0;
+  const hostsCritical =
+    contest.judgeBackend !== "native" &&
+    isLiveOrScheduled &&
+    Boolean(contest.domjudgeContestId) &&
+    activeHosts === 0;
 
   return (
     <div className="space-y-5">
@@ -173,18 +249,18 @@ export function LiveOpsTelemetrySection({
               </h2>
               <p className="font-term text-base text-ink/85">
                 <strong>
-                  {attendance.signedInCount} / {attendance.total}
+                  {displaySignedInCount} / {displayTotalTeams}
                 </strong>{" "}
-                teams signed in ({attendance.pctSignedIn}%)
+                teams signed in ({displayPctSignedIn}%)
                 {" · "}
                 <span
                   className={
-                    attendance.missingCount > 0
+                    displayMissingCount > 0
                       ? "font-bold text-amber-800 dark:text-amber-300"
                       : "font-bold text-emerald-700 dark:text-emerald-300"
                   }
                 >
-                  {attendance.missingCount} not seen yet
+                  {displayMissingCount} not seen yet
                 </span>
                 {teamsOnline !== null && (
                   <span className="text-ink/70"> · {teamsOnline} active right now</span>
@@ -192,7 +268,7 @@ export function LiveOpsTelemetrySection({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {attendance.missingCount > 0 && (
+              {displayMissingCount > 0 && (
                 <button
                   type="button"
                   aria-expanded={showMissingTeams}
@@ -200,7 +276,7 @@ export function LiveOpsTelemetrySection({
                   onClick={() => setShowMissingTeams((v) => !v)}
                   className="inline-flex items-center border-2 border-line/60 bg-surface px-3 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line"
                 >
-                  {showMissingTeams ? "Hide Missing Teams ▲" : `Show Missing (${attendance.missingCount}) ▼`}
+                  {showMissingTeams ? "Hide Missing Teams ▲" : `Show Missing (${displayMissingCount}) ▼`}
                 </button>
               )}
               <Link
@@ -216,7 +292,7 @@ export function LiveOpsTelemetrySection({
           <div className="h-2.5 w-full overflow-hidden border border-line/50 bg-surface">
             <div
               className="h-full bg-acm transition-all duration-300"
-              style={{ width: `${attendance.pctSignedIn}%` }}
+              style={{ width: `${displayPctSignedIn}%` }}
             />
           </div>
 
@@ -265,12 +341,17 @@ export function LiveOpsTelemetrySection({
           )}
 
           {/* Collapsible Missing Teams List */}
-          {showMissingTeams && attendance.missingCount > 0 && (
+          {showMissingTeams && displayMissingCount > 0 && (
             <div id="studio-missing-teams-list" className="border-t border-line/25 pt-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-ink/75">
                 <span>
                   Not seen yet ({visibleMissingTeams.length}
                   {missingLabFilter !== "ALL" ? ` in ${missingLabFilter}` : ""}) — sorted by Lab &amp; Seat:
+                  {missingLoading && (
+                    <span role="status" aria-live="polite" className="ml-2 text-ink/60">
+                      Refreshing live check-ins…
+                    </span>
+                  )}
                 </span>
                 {missingLabFilter !== "ALL" && (
                   <button

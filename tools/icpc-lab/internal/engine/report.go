@@ -16,9 +16,9 @@ type InvariantCheck struct {
 	Target  string `json:"target"`
 }
 
-// ComputeInvariants evaluates the 5 hard ICPC Lab correctness invariants against the current snapshot.
+// ComputeInvariants evaluates the 7 hard ICPC Lab correctness invariants against the current snapshot.
 func ComputeInvariants(s Snapshot) []InvariantCheck {
-	checks := make([]InvariantCheck, 0, 5)
+	checks := make([]InvariantCheck, 0, 7)
 
 	// 1. Zero stuck pending submissions (only fails when stopped/drained and pending > 0)
 	stuckStatus := "pending"
@@ -144,6 +144,66 @@ func ComputeInvariants(s Snapshot) []InvariantCheck {
 		Target:  "HTTP 409 Conflict / Quarantine",
 	})
 
+	// 6. ETag 304 Cache Efficiency (Playbook target: >=90% on low-churn /state & /clarifications conditional polls;
+	// /scoreboard legitimately returns 200 OK whenever active submissions mutate rankings.)
+	etagStatus := "not_applicable"
+	etagDetail := "Enable ETag Polling (or run a 300-team preset) to verify Edge/server 304 cache efficiency."
+	etagCurrent := "N/A"
+	if s.Stats.PollRequests > 0 {
+		if s.Stats.LowChurnPollCond < 10 {
+			etagStatus = "pending"
+			etagDetail = fmt.Sprintf("Warming ETag caches (%d/%d conditional /state & /clarifications polls collected).", s.Stats.LowChurnPollCond, 10)
+			etagCurrent = fmt.Sprintf("%d warm-up polls", s.Stats.PollRequests)
+		} else {
+			etagCurrent = fmt.Sprintf("%.1f%% (%d/%d 304s)", s.Stats.LowChurnCacheHitPct, s.Stats.LowChurnPoll304, s.Stats.LowChurnPollCond)
+			if s.Stats.LowChurnCacheHitPct >= 90.0 {
+				etagStatus = "pass"
+				etagDetail = fmt.Sprintf("Conditional /state & /clarifications ETag 304 hit ratio is %.1f%% (overall incl. /scoreboard: %.1f%%).", s.Stats.LowChurnCacheHitPct, s.Stats.CacheHitRatioPct)
+			} else {
+				etagStatus = "fail"
+				etagDetail = fmt.Sprintf("Conditional /state & /clarifications ETag 304 hit ratio dropped to %.1f%% (target >= 90%%).", s.Stats.LowChurnCacheHitPct)
+			}
+		}
+	}
+	checks = append(checks, InvariantCheck{
+		ID:      "etag_cache_hit",
+		Title:   "ETag 304 Cache Hit Ratio",
+		Status:  etagStatus,
+		Detail:  etagDetail,
+		Current: etagCurrent,
+		Target:  ">= 90%",
+	})
+
+	// 7. Read Endpoint p95 Latency (/state & /scoreboard < 150ms playbook target)
+	pollLatStatus := "not_applicable"
+	pollLatDetail := "Enable ETag Polling to verify /state and /scoreboard p95 latency."
+	pollLatCurrent := "N/A"
+	if s.Stats.PollRequests > 0 {
+		worstP95 := s.Stats.StateP95Ms
+		if s.Stats.ScoreboardP95Ms > worstP95 {
+			worstP95 = s.Stats.ScoreboardP95Ms
+		}
+		pollLatCurrent = fmt.Sprintf("state %dms · board %dms", s.Stats.StateP95Ms, s.Stats.ScoreboardP95Ms)
+		if s.Stats.ReadPollErrors > 0 {
+			pollLatStatus = "fail"
+			pollLatDetail = fmt.Sprintf("%d HTTP/network errors while polling /state or /scoreboard.", s.Stats.ReadPollErrors)
+		} else if worstP95 <= 150 {
+			pollLatStatus = "pass"
+			pollLatDetail = fmt.Sprintf("Both /state (%dms) and /scoreboard (%dms) p95 stayed within 150ms.", s.Stats.StateP95Ms, s.Stats.ScoreboardP95Ms)
+		} else {
+			pollLatStatus = "fail"
+			pollLatDetail = fmt.Sprintf("Read p95 reached %dms (playbook target < 150ms).", worstP95)
+		}
+	}
+	checks = append(checks, InvariantCheck{
+		ID:      "poll_p95_latency",
+		Title:   "State & Scoreboard p95 Latency",
+		Status:  pollLatStatus,
+		Detail:  pollLatDetail,
+		Current: pollLatCurrent,
+		Target:  "< 150ms",
+	})
+
 	return checks
 }
 
@@ -157,7 +217,8 @@ func RenderMarkdownReport(s Snapshot) string {
 		b.WriteString(fmt.Sprintf("- **LAN Arena:** `%s`\n", s.ManifestSummary.LanURL))
 	}
 	b.WriteString(fmt.Sprintf("- **Contest:** `%s` (%d problems, %d teams)\n", s.ManifestSummary.ContestSlug, s.ManifestSummary.ProblemCount, s.ManifestSummary.TeamCount))
-	b.WriteString(fmt.Sprintf("- **Load Config:** `%d subs/min`, `%d spectators`, `%d IDE runs/min`\n\n", s.Config.SubsPerMin, s.Config.SpectatorCount, s.Config.IdeRunsPerMin))
+	b.WriteString(fmt.Sprintf("- **Load Config:** `%d subs/min`, `%d spectators`, `%d IDE runs/min`, poll=`%ds`, hiddenTab=`%d%%`, fetchPDF=`%v`\n\n",
+		s.Config.SubsPerMin, s.Config.SpectatorCount, s.Config.IdeRunsPerMin, s.Config.PollIntervalSec, s.Config.HiddenTabPct, s.Config.FetchPDF))
 
 	if s.BreakingPoint != nil {
 		b.WriteString("## Breaking Point (Auto-Ramp)\n\n")
@@ -174,6 +235,13 @@ func RenderMarkdownReport(s Snapshot) string {
 	b.WriteString(fmt.Sprintf("| Submit HTTP Latency (p50 / p95 / p99) | %dms / %dms / %dms |\n", s.Stats.SubmitP50Ms, s.Stats.SubmitP95Ms, s.Stats.SubmitP99Ms))
 	b.WriteString(fmt.Sprintf("| End-to-End Verdict Latency (p50 / p95 / p99) | %dms / %dms / %dms |\n", s.Stats.VerdictP50Ms, s.Stats.VerdictP95Ms, s.Stats.VerdictP99Ms))
 	b.WriteString(fmt.Sprintf("| Live SSE Spectators | %d connected (%d evicted, %d reconnects) |\n", s.Stats.SSEConnected, s.Stats.SSEEvicted, s.Stats.SSEReconnects))
+	if s.Stats.PollRequests > 0 {
+		b.WriteString(fmt.Sprintf("| ETag Polling (/state & /scoreboard) | %d reqs · %.1f%% 304 hit · state p95 %dms · board p95 %dms · %d errs |\n",
+			s.Stats.PollRequests, s.Stats.CacheHitRatioPct, s.Stats.StateP95Ms, s.Stats.ScoreboardP95Ms, s.Stats.PollErrors))
+	}
+	if s.Stats.PdfRequests > 0 {
+		b.WriteString(fmt.Sprintf("| Kickoff PDF Downloads | %d reqs (%d errors) |\n", s.Stats.PdfRequests, s.Stats.PdfErrors))
+	}
 	b.WriteString(fmt.Sprintf("| Public IDE Runs | %d ok / %d shed (503) / %d rate-limited (429) |\n\n", s.Stats.IdeOK, s.Stats.IdeShed503, s.Stats.IdeRateLimited429))
 
 	b.WriteString("## Correctness Invariants\n\n")

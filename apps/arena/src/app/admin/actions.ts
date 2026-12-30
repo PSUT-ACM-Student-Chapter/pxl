@@ -68,6 +68,7 @@ import {
   type NotifyChannel,
   readNotifyOverrides,
   sanitizeDiscordInviteUrl,
+  sanitizeEmailFooterNote,
   sanitizeNotificationUrl,
   sanitizeReplyToEmail,
   sanitizeSocialUrl,
@@ -1246,12 +1247,16 @@ export async function saveNotifySettings(_prev: AdminState, form: FormData): Pro
     return { error: "Reply-To email must be a valid email address (e.g. acm-club@std.psut.edu.jo)." };
   }
 
+  const rawFooterNote = form.get("emailFooterNote");
+  const emailFooterNote = sanitizeEmailFooterNote(typeof rawFooterNote === "string" ? rawFooterNote : "");
+
   await saveNotifyConfig({
     channels,
     categories,
     discordInviteUrl,
     socialLinks: { instagram, linkedin, website },
     replyToEmail,
+    emailFooterNote,
   });
   await logAdmin(
     admin,
@@ -1374,6 +1379,7 @@ export async function sendTestEmailAction(): Promise<AdminState> {
     discordInviteUrl: config.discordInviteUrl ?? null,
     socialLinks: config.socialLinks,
     replyTo: config.replyToEmail ?? null,
+    footerNote: config.emailFooterNote ?? null,
   });
   await recordEmailStatus(res.ok ? null : res.error ?? "Email delivery failed.");
   done();
@@ -1434,6 +1440,9 @@ export async function sendAdminBroadcast(_prev: AdminState, form: FormData): Pro
     body: parsed.data.body,
     url: safeUrl,
     discordText: overrides.discordText,
+    emailTemplate: overrides.emailTemplate,
+    emailBannerLabel: overrides.emailBannerLabel,
+    emailCtaLabel: overrides.emailCtaLabel,
     critical,
     forceEmail,
     onlyChannels,

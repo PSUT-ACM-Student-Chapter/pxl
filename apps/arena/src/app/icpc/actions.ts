@@ -32,7 +32,7 @@ import {
   kv,
   users,
 } from "@/db";
-import type { IcpcBalloonRules } from "@/db/schema";
+import type { IcpcAnnouncement, IcpcBalloonRules } from "@/db/schema";
 import {
   createLinkedIcpcRegistrationForm,
   insertIcpcTeamDrafts,
@@ -1142,17 +1142,28 @@ export async function updateIcpcContestSettingsAction(
     revalidatePath(`/c/${nextShortCode}`);
   }
   revalidatePath("/icpc");
-  if (
+  const affectsScheduleOrListing =
     clean.promoteInBanner !== undefined ||
     nextStatus !== undefined ||
     startsAtChanged ||
     nextEndsAt !== undefined ||
     clean.participantMode !== undefined ||
     clean.registrationMode !== undefined ||
-    clean.title !== undefined
-  ) {
-    revalidatePath("/", "layout");
+    clean.title !== undefined;
+  if (affectsScheduleOrListing) {
     revalidatePath("/contests");
+  }
+  const affectsGlobalBanner =
+    clean.promoteInBanner !== undefined ||
+    (Boolean(contest.promoteInBanner) &&
+      (nextStatus !== undefined ||
+        startsAtChanged ||
+        nextEndsAt !== undefined ||
+        clean.participantMode !== undefined ||
+        clean.registrationMode !== undefined ||
+        clean.title !== undefined));
+  if (affectsGlobalBanner) {
+    revalidatePath("/", "layout");
   }
 
   const baseMsg =
@@ -1296,7 +1307,7 @@ export async function pinIcpcAnnouncementAction(
   slug: string,
   severity: "info" | "warning" | "urgent",
   text: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ announcements: IcpcAnnouncement[] }>> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
@@ -1319,7 +1330,7 @@ export async function pinIcpcAnnouncementAction(
     if (current.length >= 10) {
       return { ok: false as const, error: "Maximum 10 pinned announcements. Remove an old one first." };
     }
-    const next = [
+    const next: IcpcAnnouncement[] = [
       {
         id: crypto.randomUUID(),
         severity: safeSeverity,
@@ -1332,20 +1343,20 @@ export async function pinIcpcAnnouncementAction(
       .update(icpcContests)
       .set({ announcements: next, updatedAt: new Date() })
       .where(eq(icpcContests.id, contest.id));
-    return { ok: true as const };
+    return { ok: true as const, announcements: next };
   });
 
   if (!result.ok) return result;
   invalidateIcpcCache();
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
-  return { ok: true, message: "Announcement pinned." };
+  return { ok: true, message: "Announcement pinned.", data: { announcements: result.announcements } };
 }
 
 export async function removeIcpcAnnouncementAction(
   slug: string,
   announcementId: string,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ announcements: IcpcAnnouncement[] }>> {
   const user = await requireUser();
   const contest = await getIcpcContestBySlug(slug);
   if (!contest) return { ok: false, error: "Contest not found." };
@@ -1356,7 +1367,7 @@ export async function removeIcpcAnnouncementAction(
   const targetId = String(announcementId ?? "").trim();
   if (!targetId) return { ok: false, error: "Invalid announcement ID." };
 
-  await db.transaction(async (tx) => {
+  const nextAnnouncements = await db.transaction(async (tx) => {
     const [row] = await tx
       .select({ announcements: icpcContests.announcements })
       .from(icpcContests)
@@ -1368,12 +1379,13 @@ export async function removeIcpcAnnouncementAction(
       .update(icpcContests)
       .set({ announcements: next, updatedAt: new Date() })
       .where(eq(icpcContests.id, contest.id));
+    return next;
   });
 
   invalidateIcpcCache();
   revalidatePath(`/icpc/${slug}/admin`, "layout");
   revalidatePath(`/icpc/${slug}`);
-  return { ok: true, message: "Announcement removed." };
+  return { ok: true, message: "Announcement removed.", data: { announcements: nextAnnouncements } };
 }
 
 export async function setProjectorKeyAction(

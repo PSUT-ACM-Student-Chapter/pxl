@@ -106,3 +106,89 @@ func TestWebUIServerEndpointsAndCSRF(t *testing.T) {
 		t.Fatalf("GET /api/report.md failed: %d", rec.Code)
 	}
 }
+
+func TestWebUIManifestUploadAndArenaControl(t *testing.T) {
+	eng, err := engine.New(nil)
+	if err != nil {
+		t.Fatalf("engine.New(nil): %v", err)
+	}
+	defer eng.Close()
+
+	srv := NewServer(eng)
+
+	// 0. Non-loopback client cannot upload manifests
+	validPayload := `{"contestId":"c-2","contestSlug":"staging-300","targetUrl":"http://127.0.0.1:3000","problems":[{"id":"p1","letter":"A"}],"teams":[{"teamId":"t1","name":"T1","bearerToken":"secret-tok-upload"}]}`
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7070/api/manifest", strings.NewReader(validPayload))
+	req.RemoteAddr = "192.168.1.99:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:7070")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback manifest upload, got %d", rec.Code)
+	}
+
+	// 1. Production domain manifest is rejected
+	prodPayload := `{"contestSlug":"prod","targetUrl":"https://arena.psutacm.com","problems":[{"id":"p1","letter":"A"}],"teams":[{"teamId":"t1","name":"T1","bearerToken":"tok"}]}`
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7070/api/manifest", strings.NewReader(prodPayload))
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:7070")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "SAFETY BLOCK") {
+		t.Fatalf("expected production manifest to be blocked, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Valid staging manifest loads cleanly without restarting server
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7070/api/manifest", strings.NewReader(validPayload))
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:7070")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"staging-300"`) {
+		t.Fatalf("expected 200 on valid manifest upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret-tok-upload") {
+		t.Fatal("SECURITY: /api/manifest response leaked bearer token")
+	}
+
+	// 3. Arena control without labControlToken returns 400 cleanly
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7070/api/arena-control", strings.NewReader(`{"action":"contest_day_mode","value":true}`))
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:7070")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without labControlToken, got %d", rec.Code)
+	}
+
+	// 4. Oversized manifest (> 2 MiB) returns 413
+	huge := strings.Repeat("a", maxManifestUploadBytes+64)
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7070/api/manifest", strings.NewReader(huge))
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:7070")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized manifest, got %d", rec.Code)
+	}
+
+	// 5. Swapping manifest while load is running returns 409 Conflict
+	if err := eng.Start(); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer eng.StopLoad()
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7070/api/manifest", strings.NewReader(validPayload))
+	req.RemoteAddr = "127.0.0.1:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:7070")
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict while running, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

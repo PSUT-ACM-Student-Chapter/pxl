@@ -1305,6 +1305,13 @@ export function BalloonRunnerClient({
               <Link href={`/icpc/${encodeURIComponent(contest.slug)}/admin`} className="hover:text-ink hover:underline">
                 Admin Studio
               </Link>
+              <span aria-hidden="true">·</span>
+              <Link
+                href={`/icpc/${encodeURIComponent(contest.slug)}/admin?tab=settings&sub=policy&anchor=studio-balloon-rules`}
+                className="hover:text-ink hover:underline"
+              >
+                Balloon Rules
+              </Link>
             </>
           )}
         </nav>

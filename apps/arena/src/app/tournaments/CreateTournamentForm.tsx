@@ -393,6 +393,7 @@ export function CreateTournamentForm({
       {notifyOn && (
         <NotificationComposerPreview
           category="events"
+          defaultEmailTemplate="contest"
           reach={memberReach}
           defaultTitle={`New Tournament: ${title || "Untitled Bracket"}`}
           defaultBody={description || `Registration is now open for ${title || "this bracket"} (${format}). Sign up on PXL Arena!`}

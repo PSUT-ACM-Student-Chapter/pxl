@@ -150,7 +150,8 @@ const DASHBOARDS = [
   },
   {
     name: "PXL · IDE Usage & Compiler",
-    description: "Anonymous compiler runs by language, expected-output checks, share links, and live rooms.",
+    description:
+      "Compiler runs, runner & outcome splits, ICPC Cockpit workflows, Collab Room stability, Cloud Sync health, IDE themes/Vim, and Contest Mode restrictions (zero PII / zero source code).",
     tags: ["pxl", "ide"],
     insights: [
       {
@@ -158,6 +159,22 @@ const DASHBOARDS = [
         query: trendQuery({
           series: [{ kind: "EventsNode", event: "ide_run", name: "Code Runs", math: "total" }],
           breakdown: "language",
+        }),
+      },
+      {
+        name: "IDE Run Outcomes (OK / CE / RE / TLE / Rate-Limited)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "ide_run", name: "Runs", math: "total" }],
+          breakdown: "outcome",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "IDE Runner Split (Native Worker vs Pyodide vs C++ WASM vs Fallback)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "ide_run", name: "Runs", math: "total" }],
+          breakdown: "runner_kind",
+          display: "ActionsPie",
         }),
       },
       {
@@ -169,12 +186,89 @@ const DASHBOARDS = [
         }),
       },
       {
+        name: "ICPC Cockpit Flow (Entered → Samples Run → Submitted)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "ide_icpc_entered", name: "Cockpit Entered" },
+              { kind: "EventsNode", event: "ide_icpc_samples_run", name: "Samples Run" },
+              { kind: "EventsNode", event: "ide_icpc_submitted", name: "Solution Submitted" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 6, funnelWindowIntervalUnit: "hour" },
+          },
+        },
+      },
+      {
+        name: "ICPC Pre-Submit Warning Impact (Shown vs Canceled vs Submitted Anyway)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "ide_icpc_presubmit_warning", name: "Warnings", math: "total" }],
+          breakdown: "action",
+          display: "ActionsBar",
+        }),
+      },
+      {
         name: "Share Links & Live Rooms Created",
         query: trendQuery({
           series: [
             { kind: "EventsNode", event: "ide_share", name: "Share Links Copied", math: "total" },
             { kind: "EventsNode", event: "ide_room_created", name: "Live Rooms Created", math: "total" },
           ],
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Collab Room Stability (Joined / Runs / Reconnected / Disconnected)",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "ide_room_joined", name: "Rooms Joined", math: "total" },
+            { kind: "EventsNode", event: "ide_room_run", name: "Room Runs", math: "total" },
+            { kind: "EventsNode", event: "ide_room_reconnected", name: "Reconnected", math: "total" },
+            { kind: "EventsNode", event: "ide_room_disconnected", name: "Disconnected", math: "total" },
+          ],
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "IDE Cloud Sync Health (Succeeded vs Failed)",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "ide_cloud_sync_ok", name: "Sync OK", math: "total" },
+            { kind: "EventsNode", event: "ide_cloud_sync_failed", name: "Sync Failed", math: "total" },
+          ],
+        }),
+      },
+      {
+        name: "IDE Color Theme Popularity",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "$pageview", name: "IDE Pageviews", math: "dau" }],
+          properties: [{ key: "app", value: ["ide"], operator: "exact", type: "event" }],
+          breakdown: "ide_theme",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "IDE Power Tools (Vim, Templates, History, Search, Timer, Duck & Pets)",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "ide_vim_toggled", name: "Vim Toggles", math: "total" },
+            { kind: "EventsNode", event: "ide_template_inserted", name: "Templates Inserted", math: "total" },
+            { kind: "EventsNode", event: "ide_history_restored", name: "History Restored", math: "total" },
+            { kind: "EventsNode", event: "ide_workspace_search_used", name: "Workspace Search", math: "total" },
+            { kind: "EventsNode", event: "ide_timer_started", name: "Timer Started", math: "total" },
+            { kind: "EventsNode", event: "ide_rubber_duck_used", name: "Rubber Duck", math: "total" },
+            { kind: "EventsNode", event: "ide_pet_interacted", name: "Pet Interactions", math: "total" },
+          ],
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Contest Mode Restrictions Triggered by Kind",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "ide_restriction_blocked", name: "Blocked Actions", math: "total" }],
+          breakdown: "kind",
           display: "ActionsBar",
         }),
       },
@@ -579,6 +673,151 @@ const DASHBOARDS = [
           properties: [{ key: "app", value: ["arena"], operator: "exact", type: "event" }],
           breakdown: "group",
           display: "ActionsBar",
+        }),
+      },
+    ],
+  },
+  {
+    name: "PXL · UI/UX, Themes & Shop Economy",
+    description:
+      "Light vs Dark theme adoption across Arena & IDE, theme switches, UX friction by theme & viewport, Shop conversion funnel, Contest registration funnel, and Homepage Today CTA engagement.",
+    tags: ["pxl", "ui", "ux", "themes", "shop"],
+    insights: [
+      {
+        name: "Light vs Dark Theme Split (Unique Visitors across Arena & IDE)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "$pageview", name: "Visitors", math: "dau" }],
+          breakdown: "resolved_theme",
+          display: "ActionsPie",
+        }),
+      },
+      {
+        name: "Theme Preference Setting (Light vs Dark vs Auto)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "$pageview", name: "Visitors", math: "dau" }],
+          breakdown: "theme_preference",
+          display: "ActionsPie",
+        }),
+      },
+      {
+        name: "Theme Toggles Over Time (Arena & IDE)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "theme_toggled", name: "Theme Toggles", math: "total" }],
+          breakdown: "resolved_theme",
+        }),
+      },
+      {
+        name: "Top Pages Where Users Toggle Theme",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "theme_toggled", name: "Theme Toggles", math: "total" }],
+          breakdown: "pathname",
+          display: "ActionsTable",
+        }),
+      },
+      {
+        name: "UX Friction (Dead & Rage Clicks) by Theme (Light vs Dark)",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "$dead_click", name: "Dead Clicks", math: "total" },
+            { kind: "EventsNode", event: "$rageclick", name: "Rage Clicks", math: "total" },
+          ],
+          breakdown: "resolved_theme",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "UX Friction (Dead & Rage Clicks) by Viewport Bucket",
+        query: trendQuery({
+          series: [
+            { kind: "EventsNode", event: "$dead_click", name: "Dead Clicks", math: "total" },
+            { kind: "EventsNode", event: "$rageclick", name: "Rage Clicks", math: "total" },
+          ],
+          breakdown: "viewport_bucket",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Shop Conversion Funnel (Viewed → Previewed → Purchased → Equipped)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "shop_viewed", name: "Shop Viewed" },
+              { kind: "EventsNode", event: "shop_item_previewed", name: "Item Previewed" },
+              { kind: "EventsNode", event: "shop_item_purchased", name: "Item Purchased" },
+              { kind: "EventsNode", event: "shop_item_equipped", name: "Item Equipped" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 7, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "Top Blocked Shop Items (Not Enough GP)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "shop_purchase_blocked", name: "Blocked Attempts", math: "total" }],
+          properties: [{ key: "reason", value: ["not_enough_gp"], operator: "exact", type: "event" }],
+          breakdown: "item_id",
+          display: "ActionsTable",
+        }),
+      },
+      {
+        name: "Contest Banner Funnel (Viewed → Clicked → Registered → IDE → First Submit)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "contest_banner_viewed", name: "Banner Viewed" },
+              { kind: "EventsNode", event: "contest_banner_clicked", name: "Banner Clicked" },
+              { kind: "EventsNode", event: "contest_registered", name: "Registered" },
+              { kind: "EventsNode", event: "ide_launched_from_arena", name: "IDE Launched" },
+              { kind: "EventsNode", event: "contest_first_submit", name: "First Submit" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 7, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "Contest Hub Funnel (Hub Viewed → Registered → IDE Launched)",
+        query: {
+          kind: "InsightVizNode",
+          source: {
+            kind: "FunnelsQuery",
+            dateRange: { date_from: "-30d" },
+            series: [
+              { kind: "EventsNode", event: "contest_hub_viewed", name: "Contest Hub Viewed" },
+              { kind: "EventsNode", event: "contest_registered", name: "Registered" },
+              { kind: "EventsNode", event: "ide_launched_from_arena", name: "IDE Launched" },
+            ],
+            funnelsFilter: { funnelWindowInterval: 7, funnelWindowIntervalUnit: "day" },
+          },
+        },
+      },
+      {
+        name: "Homepage Today Block CTA Breakdown",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "home_cta_clicked", name: "Home CTA Clicks", math: "total" }],
+          breakdown: "block",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Leaderboard Views by Tab",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "leaderboard_tab_switched", name: "Leaderboard Views", math: "total" }],
+          breakdown: "tab",
+          display: "ActionsBar",
+        }),
+      },
+      {
+        name: "Profile Views (Self vs Peer)",
+        query: trendQuery({
+          series: [{ kind: "EventsNode", event: "profile_viewed", name: "Profile Views", math: "total" }],
+          breakdown: "is_self",
+          display: "ActionsPie",
         }),
       },
     ],

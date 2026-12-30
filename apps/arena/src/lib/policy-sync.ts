@@ -23,6 +23,7 @@ import {
   type SignedPolicySnapshotResult,
 } from "@pxl/policy/tokens";
 import { bootstrapAdminEmails, POLICY_VERSION_KV_KEY } from "./policy";
+import { getRuntimeSettingsSync, isReviewsPolicySyncEnabled } from "./runtime-settings";
 import {
   projectSnapshotForApp,
   resolveAnalyticsPolicySyncUrl,
@@ -78,9 +79,14 @@ export function analyticsPolicyPushAuthToken(): string | null {
   return derivePolicyPushAuthToken("analytics", analyticsPolicySecret());
 }
 
-export function isReviewsPolicySyncConfigured(): boolean {
-  if (process.env.REVIEWS_POLICY_SYNC_ENABLED === "0") return false;
+/** True when both Reviews SSO secret and push URL are configured (independent of pause toggle). */
+export function isReviewsPolicyTargetConfigured(): boolean {
   return Boolean(reviewsPolicySecret() && resolveReviewsPolicySyncUrl());
+}
+
+export function isReviewsPolicySyncConfigured(): boolean {
+  if (!getRuntimeSettingsSync().reviewsPolicySyncEnabled) return false;
+  return isReviewsPolicyTargetConfigured();
 }
 
 export function isAnalyticsPolicySyncConfigured(): boolean {
@@ -311,7 +317,7 @@ async function pushPolicyToAppBestEffort(
   app: "reviews" | "analytics",
 ): Promise<{ ok: true; version: number } | { ok: false; error: string }> {
   const label = app === "analytics" ? "Analytics" : "Reviews";
-  if (app === "reviews" && process.env.REVIEWS_POLICY_SYNC_ENABLED === "0") {
+  if (app === "reviews" && !(await isReviewsPolicySyncEnabled())) {
     return { ok: false, error: "Reviews policy push disabled." };
   }
   if (app === "analytics" && process.env.ANALYTICS_POLICY_SYNC_ENABLED === "0") {
@@ -368,7 +374,7 @@ export async function pushPolicyToSubscribersBestEffort(
 ): Promise<void> {
   const tasks: Promise<unknown>[] = [];
   for (const app of apps) {
-    if (app === "reviews" && isReviewsPolicySyncConfigured()) {
+    if (app === "reviews" && isReviewsPolicyTargetConfigured()) {
       tasks.push(pushPolicyToReviewsBestEffort());
     } else if (app === "analytics" && isAnalyticsPolicySyncConfigured()) {
       tasks.push(pushPolicyToAnalyticsBestEffort());

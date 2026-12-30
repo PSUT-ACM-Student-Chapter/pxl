@@ -1,14 +1,16 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import type { IcpcAnnouncement, IcpcBalloonRules, IcpcProblemSample } from "@/db/schema";
 import type { evaluateModelSolutions, TimeLimitImpactReport } from "@/lib/icpc-client";
 import { splitPolygonContestZipInBrowser } from "@/lib/icpc-client-zip";
 import { formatHubCountdown } from "@/lib/icpc-hub-alerts";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
-import { Badge, Button, ButtonLink } from "@/components/ui";
+import { Badge, Button, ButtonLink, Card } from "@/components/ui";
+import { SubTabs } from "@/components/ui/SubTabs";
+import { Switch } from "@/components/ui/Switch";
 import {
   computeEffectiveFreezeMinutes,
   evaluateFreezeChangeImpact,
@@ -18,12 +20,13 @@ import {
 } from "@/lib/icpc-blind-hour";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
+import type { StudioSectionKey } from "@/lib/icpc-studio-sections";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
-import { ClusterTopologyPanel } from "./ClusterTopologyPanel";
-import { NativeEnginePanel, type NativeEngineSummaryData } from "./NativeEnginePanel";
-import { NativeOpsPanel } from "./NativeOpsPanel";
-import { WorkersPanel } from "./WorkersPanel";
+import type { SmartPollStore } from "./_hooks/useSmartPoll";
+import { useStudioLazySections } from "./_hooks/useStudioLazySections";
+import { BalloonRulesCard } from "./_components/BalloonRulesCard";
+import type { NativeEngineSummaryData } from "./NativeEnginePanel";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ShadowVerdictDiffSummary } from "@/lib/icpc-native-ops";
@@ -50,22 +53,16 @@ import {
   saveModelSolutionAction,
   setAllIcpcProblemsJudgingModeAction,
   setIcpcProblemJudgingModeAction,
-  setJudgehostEnabledAction,
   setProjectorKeyAction,
   syncLinkedFormRosterAction,
   syncTeamsToDomjudgeAction,
   tweakIcpcProblemAction,
-  updateIcpcCodeArchivePolicyAction,
   updateIcpcContestSettingsAction,
-  updateIcpcExportPolicyAction,
   updateIcpcProblemBalloonAction,
-  updateIcpcStandingsPolicyAction,
-  updateIcpcUpsolvingPolicyAction,
   updateTeamAdjustmentAction,
   updateTeamSeatAction,
 } from "../../actions";
 import type { LinkedFormSummary } from "@/lib/icpc-form-sync";
-import type { IcpcParticipantMode, IcpcRegistrationMode } from "@/lib/icpc-registration";
 import {
   resolveProblemJudgingMode,
   summarizeContestJudgingModes,
@@ -73,29 +70,35 @@ import {
 } from "@/lib/icpc-rules";
 import {
   DEFAULT_ICPC_EXPORT_POLICY,
-  type IcpcExportFormat,
   type IcpcExportPolicy,
 } from "@/lib/icpc-export-formats";
 import { DEFAULT_UPSOLVING_POLICY, type IcpcUpsolvingPolicy } from "@/lib/icpc-upsolving";
 import { DEFAULT_CODE_ARCHIVE_POLICY, type IcpcCodeArchivePolicy } from "@/lib/icpc-code-policy";
 import { DEFAULT_STANDINGS_POLICY, type IcpcStandingsPolicy } from "@/lib/icpc-standings-policy";
 import { DEFAULT_CEREMONY_CONFIG, type IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
-import { evaluateStudioFlow, parseStudioTab, summarizeModelSolutions, type StudioTab } from "@/lib/icpc-studio-flow";
+import {
+  evaluateStudioFlow,
+  parseProblemsSubTab,
+  parseStudioTab,
+  parseTeamsSubTab,
+  resolveLegacyStudioTarget,
+  summarizeModelSolutions,
+  type InfraSubTab,
+  type ProblemsSubTab,
+  type SettingsSubTab,
+  type StudioTab,
+  type TeamsSubTab,
+} from "@/lib/icpc-studio-flow";
 import { DEFAULT_ICPC_ROLE_POLICY, type IcpcContestRolePolicy } from "@/lib/icpc-roles";
 import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
-import { CeremonyAwardsPanel } from "./CeremonyAwardsPanel";
-import {
-  RolesAndNotificationsPanel,
-  type ContestStaffEntry,
-  type GlobalIcpcPolicyRoleSummary,
-  type PastJudgeContestOption,
+import type {
+  ContestStaffEntry,
+  GlobalIcpcPolicyRoleSummary,
+  PastJudgeContestOption,
 } from "./RolesAndNotificationsPanel";
 import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
-import { TopologyCanvasPanel } from "./TopologyCanvasPanel";
-import { ScalingLimitsPanel } from "./ScalingLimitsPanel";
-import { ContestDayModePanel } from "./ContestDayModePanel";
 import { BalloonPaletteBulkEditor } from "./BalloonPaletteBulkEditor";
 import {
   DEFAULT_CONTEST_DAY_MODE,
@@ -106,158 +109,58 @@ import {
   DEFAULT_ICPC_SCALING_SETTINGS,
   type IcpcScalingSettings,
 } from "@/lib/icpc-scaling-settings-core";
+import {
+  STATUS_BADGE_STYLE,
+  STATUS_BTN_ACTIVE,
+  STATUS_BTN_INACTIVE,
+  type AuditLogEntry,
+  type DomjudgeStatus,
+  type FormOption,
+  type StudioContest,
+  type StudioFlash,
+  type StudioProblem,
+  type StudioTeam,
+} from "./_types";
+import { computeInfraHealthSummary } from "@/lib/icpc-infra-health";
+import { HealthSummaryStrip } from "./_components/HealthSummaryStrip";
+import { LabCheckInGrid } from "./_components/LabCheckInGrid";
+import { StudioHeader } from "./_components/StudioHeader";
+import { StudioLiveClock } from "./_components/StudioLiveClock";
+
+function TabLoading({ label }: { label: string }) {
+  return (
+    <Card padding="md" className="animate-pulse motion-reduce:animate-none">
+      <p className="font-mono text-xs text-ink/65">Loading {label}…</p>
+    </Card>
+  );
+}
+
+const InfraTab = dynamic(() => import("./_tabs/InfraTab").then((m) => m.InfraTab), {
+  ssr: false,
+  loading: () => <TabLoading label="Infrastructure & Judging" />,
+});
+
+const CeremonyTab = dynamic(() => import("./_tabs/CeremonyTab").then((m) => m.CeremonyTab), {
+  ssr: false,
+  loading: () => <TabLoading label="Ceremony & Awards" />,
+});
+
+const RolesAndNotificationsPanel = dynamic(
+  () => import("./RolesAndNotificationsPanel").then((m) => m.RolesAndNotificationsPanel),
+  { ssr: false, loading: () => <TabLoading label="Roles & Staff" /> },
+);
 
 const BALLOON_COLOR_PRESETS = DEFAULT_BALLOON_PALETTE;
 const isLightHex = isLightBalloonHex;
 
-const STATUS_BADGE_STYLE: Record<StudioContest["status"], string> = {
-  draft: "border-line/50 bg-ink/10 text-ink/75",
-  scheduled: "border-sky-500/70 bg-sky-500/15 text-sky-950 dark:text-sky-100",
-  running: "border-line bg-phosphor text-console",
-  ended: "border-amber-500 bg-amber-500/20 text-ink",
-  archived: "border-line/60 bg-console text-paper/85",
-};
-
-const STATUS_BTN_ACTIVE: Record<StudioContest["status"], string> = {
-  draft: "border-line bg-ink/25 text-ink font-bold shadow-pixel-sm",
-  scheduled: "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100 font-bold shadow-pixel-sm",
-  running: "border-line bg-phosphor text-console font-bold shadow-pixel-sm",
-  ended: "border-line bg-amber-400 text-slate-950 font-bold shadow-pixel-sm",
-  archived: "border-line bg-console text-paper font-bold shadow-pixel-sm",
-};
-
-const STATUS_BTN_INACTIVE: Record<StudioContest["status"], string> = {
-  draft: "border-line/40 bg-surface text-ink/75 hover:border-line hover:bg-ink/10",
-  scheduled: "border-sky/60 bg-sky/10 text-ink hover:border-sky hover:bg-sky/20",
-  running: "border-phosphor/70 bg-phosphor/10 text-ink hover:border-line hover:bg-phosphor/25",
-  ended: "border-amber/70 bg-amber/10 text-ink hover:border-amber hover:bg-amber/25",
-  archived: "border-line/40 bg-surface text-ink/70 hover:border-line hover:bg-console/10",
-};
-
-type StudioContest = {
-  id: string;
-  slug: string;
-  shortCode: string;
-  title: string;
-  description: string;
-  status: "draft" | "scheduled" | "running" | "ended" | "archived";
-  participantMode: IcpcParticipantMode;
-  registrationMode: IcpcRegistrationMode;
-  promoteInBanner: boolean;
-  sourceFormId: string | null;
-  isFrozen: boolean;
-  isEffectivelyFrozen?: boolean;
-  idePolicy: "strict_ide" | "open_ide";
-  ideRestrictions: IdeContestRestrictions;
-  judgingMode: IcpcJudgingMode;
-  blockPostAcSubmissions: boolean;
-  showSubmissionDetails: boolean;
-  contestModeSession: {
-    id: string;
-    status: "active" | "ended" | "archived";
-    joinCode: string;
-    strictMode: boolean;
-  } | null;
-  submissionCooldownSec: number;
-  freezeMinutesBeforeEnd: number;
-  freezeMode?: IcpcFreezeMode;
-  scheduledFreezeAtIso?: string | null;
-  freezeStartsAtIso?: string | null;
-  announcements: IcpcAnnouncement[];
-  projectorKey: string | null;
-  domjudgeContestId: string | null;
-  balloonRules: IcpcBalloonRules;
-  startsAtIso: string;
-  endsAtIso: string;
-  startsAtLabel: string;
-  endsAtLabel: string;
-};
-
-type StudioProblem = {
-  id: string;
-  letter: string;
-  title: string;
-  domjudgeProblemId: string | null;
-  balloonColor: string;
-  balloonLabel: string;
-  timeLimitMs: number;
-  memoryLimitMb: number;
-  judgingMode: IcpcJudgingMode | null;
-  statementVersion: number;
-  hasStatementPdf: boolean;
-  samples: IcpcProblemSample[];
-  solutions: Array<{
-    id: string;
-    name: string;
-    language: string;
-    expectedVerdict: string;
-    lastVerdict: string | null;
-    lastMaxRuntimeMs: number | null;
-  }>;
-};
-
-type StudioTeam = {
-  id: string;
-  name: string;
-  affiliation: string | null;
-  category: string;
-  lab: string | null;
-  seat: string | null;
-  loginUsername: string;
-  passcode: string;
-  domjudgeTeamId: string | null;
-  penaltyAdjustmentMin: number;
-  isDisqualified: boolean;
-  lastSeenAt: string | null;
-  members: Array<{ id: string; displayName: string; email: string | null; userId: string | null }>;
-};
-
-type FormOption = {
-  id: string;
-  title: string;
-  category: string;
-  fields: Array<{ id: string; label: string }>;
-  suggestedMapping?: {
-    teamNameFieldId: string;
-    affiliationFieldId: string;
-    categoryFieldId: string;
-    memberNameFieldIds: [string, string, string];
-    memberStudentIdFieldIds: [string, string, string];
-    memberEmailFieldIds: [string, string, string];
-  };
-};
-
-type DomjudgeStatus = {
-  configured: boolean;
-  ok: boolean;
-  version?: string;
-  activeJudgehosts: number;
-  totalJudgehosts: number;
-  pendingSubmissions: number;
-  oldestPendingSec: number;
-  queueTracked: boolean;
-  telemetryError: boolean;
-  pressure: "ok" | "tight" | "critical";
-  contestLinkStatus: "unlinked" | "ok" | "not_found" | "error";
-  judgehosts: Array<{
-    hostname: string;
-    enabled: boolean;
-    polltime: number | null;
-    online: boolean;
-  }>;
-  contests: Array<{ id: string; name: string }>;
-  languages: Array<{ id: string; name: string }>;
-  state: {
-    started: string | null;
-    ended: string | null;
-    frozen: string | null;
-    thawed: string | null;
-  } | null;
-};
-
 export function AdminContestStudio({
   initialTab = "overview",
+  initialInfraSub = "engine",
+  initialSettingsSub,
+  initialProblemsSub,
+  initialTeamsSub,
   initialAnchor = null,
+  initialLoadedSections = [],
   arrivedFromFlow = false,
   ceremonyConfig = DEFAULT_CEREMONY_CONFIG,
   contest,
@@ -265,10 +168,10 @@ export function AdminContestStudio({
   teams,
   serverNowMs,
   balloonSummary,
-  availableForms,
+  availableForms: ssrAvailableForms,
   linkedForm = null,
   canManageForms = false,
-  domjudge,
+  domjudge: ssrDomjudge,
   initialExportPolicy = DEFAULT_ICPC_EXPORT_POLICY,
   initialStaff = [],
   initialRolePolicy = DEFAULT_ICPC_ROLE_POLICY,
@@ -276,22 +179,22 @@ export function AdminContestStudio({
   initialRunnerShareRef = null,
   initialJudgeInvite = null,
   initialJudgeRequests = { pending: [], activeLabPasses: [], activeDomjudgeGrants: [] },
-  pastJudgeContests = [],
+  pastJudgeContests: ssrPastJudgeContests = [],
   canGrantDomjudge = false,
   baseUrl = "https://arena.psutacm.com",
-  globalPolicyRoles = [],
+  globalPolicyRoles: ssrGlobalPolicyRoles = [],
   upsolvingPolicy = DEFAULT_UPSOLVING_POLICY,
   codeArchivePolicy = DEFAULT_CODE_ARCHIVE_POLICY,
-  codeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
+  codeArchiveStats: ssrCodeArchiveStats = { teamsWithFiles: 0, totalWorkspaceFiles: 0, archivedSubmissions: 0 },
   standingsPolicy = DEFAULT_STANDINGS_POLICY,
   nativeEngine = null,
   workerFleet = null,
-  casPrewarmStatus = null,
-  testcasePreviews = [],
+  casPrewarmStatus: ssrCasPrewarmStatus = null,
+  testcasePreviews: ssrTestcasePreviews = [],
   shadowDiff = null,
-  clusterTopology = null,
+  clusterTopology: ssrClusterTopology = null,
   initialProtectionMode = false,
-  auditLog = [],
+  auditLog: ssrAuditLog = [],
   canGlobalManage,
   canOpenDomjudge = false,
   canManageJudgePolicy = false,
@@ -299,11 +202,17 @@ export function AdminContestStudio({
   initialContestLockdown = false,
   initialProdDeployPaused = false,
   canPauseProdDeploys = false,
-  initialScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
+  initialScalingSettings: ssrScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
   initialContestDayMode = DEFAULT_CONTEST_DAY_MODE,
+  isNonProd = false,
 }: {
   initialTab?: StudioTab;
+  initialInfraSub?: InfraSubTab;
+  initialSettingsSub?: SettingsSubTab;
+  initialProblemsSub?: ProblemsSubTab;
+  initialTeamsSub?: TeamsSubTab;
   initialAnchor?: string | null;
+  initialLoadedSections?: StudioSectionKey[];
   arrivedFromFlow?: boolean;
   ceremonyConfig?: IcpcCeremonyConfig;
   contest: StudioContest;
@@ -345,15 +254,7 @@ export function AdminContestStudio({
   shadowDiff?: ShadowVerdictDiffSummary | null;
   clusterTopology?: ClusterTopologySummary | null;
   initialProtectionMode?: boolean;
-  auditLog?: Array<{
-    id: string;
-    actorName: string;
-    action: string;
-    targetType: string;
-    targetId: string;
-    summary: string;
-    createdAt: string;
-  }>;
+  auditLog?: AuditLogEntry[];
   canGlobalManage: boolean;
   canOpenDomjudge?: boolean;
   canManageJudgePolicy?: boolean;
@@ -363,8 +264,51 @@ export function AdminContestStudio({
   canPauseProdDeploys?: boolean;
   initialScalingSettings?: IcpcScalingSettings;
   initialContestDayMode?: ContestDayModeConfig;
+  isNonProd?: boolean;
 }) {
+  const lazySections = useStudioLazySections({
+    slug: contest.slug,
+    refreshEpoch: serverNowMs,
+    initialLoadedSections,
+    availableForms: ssrAvailableForms,
+    auditLog: ssrAuditLog,
+    codeArchiveStats: ssrCodeArchiveStats,
+    pastJudgeContests: ssrPastJudgeContests,
+    globalPolicyRoles: ssrGlobalPolicyRoles,
+    casPrewarmStatus: ssrCasPrewarmStatus,
+    testcasePreviews: ssrTestcasePreviews,
+    clusterTopology: ssrClusterTopology,
+    initialScalingSettings: ssrScalingSettings,
+    domjudge: ssrDomjudge,
+  });
+  const {
+    availableForms,
+    auditLog,
+    codeArchiveStats,
+    pastJudgeContests,
+    globalPolicyRoles,
+    casPrewarmStatus,
+    testcasePreviews,
+    clusterTopology,
+    scalingSettings: initialScalingSettings,
+    domjudge,
+    ensureSection,
+  } = lazySections;
+
+  const [announcements, setAnnouncements] = useState(contest.announcements);
+  useEffect(() => {
+    const t = setTimeout(() => setAnnouncements(contest.announcements), 0);
+    return () => clearTimeout(t);
+  }, [contest.announcements]);
+
+  const [projectorKey, setProjectorKey] = useState<string | null>(contest.projectorKey);
+  useEffect(() => {
+    const t = setTimeout(() => setProjectorKey(contest.projectorKey), 0);
+    return () => clearTimeout(t);
+  }, [contest.projectorKey]);
+
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
+  const [livePollStore, setLivePollStore] = useState<SmartPollStore | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
   useEffect(() => {
@@ -384,6 +328,7 @@ export function AdminContestStudio({
     setProtectionMode(initialProtectionMode);
   }
   const [tab, setTab] = useState<StudioTab>(initialTab);
+  const [infraSub, setInfraSub] = useState<InfraSubTab>(initialInfraSub);
   const [runnerInvite, setRunnerInvite] = useState<IcpcRunnerInviteConfig | null>(initialRunnerInvite);
   const [runnerShareRef, setRunnerShareRef] = useState<string | null>(initialRunnerShareRef);
   const [runnerServerNowMs, setRunnerServerNowMs] = useState<number>(serverNowMs);
@@ -398,6 +343,14 @@ export function AdminContestStudio({
     const t = setTimeout(() => setStudioStaff(initialStaff), 0);
     return () => clearTimeout(t);
   }, [initialStaff]);
+  const studioStaffWithPush = useMemo(() => {
+    const counts = lazySections.staffPushCounts;
+    if (!counts) return studioStaff;
+    return studioStaff.map((s) => ({
+      ...s,
+      pushDeviceCount: counts[s.userId] ?? s.pushDeviceCount ?? 0,
+    }));
+  }, [studioStaff, lazySections.staffPushCounts]);
 
   const handleJudgeRequestDecided = useCallback(
     (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => {
@@ -452,60 +405,201 @@ export function AdminContestStudio({
     const decidedSet = new Set(decidedJudgeReqIds);
     return source.filter((r) => !decidedSet.has(r.id));
   }, [liveTelemetry, initialJudgeRequests.pending, decidedJudgeReqIds]);
-  const [problemDrawer, setProblemDrawer] = useState<"none" | "polygon" | "upload">(
-    initialAnchor === "studio-problems-import" || problems.length === 0 ? "polygon" : "none",
+  const [problemsView, setProblemsView] = useState<ProblemsSubTab>(
+    initialProblemsSub ??
+      (initialAnchor === "studio-problems-import" || problems.length === 0 ? "import" : "problemset"),
   );
-  const [teamsView, setTeamsView] = useState<"roster" | "import" | "checkin">(
-    initialAnchor === "studio-checkin"
-      ? "checkin"
-      : initialAnchor === "studio-teams-import"
-        ? "import"
-        : initialAnchor === "studio-teams-roster"
-          ? "roster"
-          : teams.length === 0
-            ? "import"
-            : "roster",
+  const [problemDrawer, setProblemDrawer] = useState<"polygon" | "upload">("polygon");
+  const [teamsView, setTeamsView] = useState<TeamsSubTab>(
+    initialTeamsSub ??
+      (initialAnchor === "studio-checkin"
+        ? "checkin"
+        : initialAnchor === "studio-teams-import"
+          ? "import"
+          : initialAnchor === "studio-teams-roster"
+            ? "roster"
+            : teams.length === 0
+              ? "import"
+              : "roster"),
   );
   const [walkInOpen, setWalkInOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<"schedule" | "policy" | "adjustments" | "audit">(
-    initialAnchor === "studio-domjudge-link"
-      ? "policy"
-      : initialAnchor === "studio-adjustments"
-        ? "adjustments"
-        : initialAnchor === "studio-audit-log"
-          ? "audit"
-          : "schedule",
+  const [settingsView, setSettingsView] = useState<SettingsSubTab>(
+    initialSettingsSub ??
+      (initialAnchor === "studio-format-registration"
+        ? "registration"
+        : initialAnchor === "studio-domjudge-link" ||
+            initialAnchor === "studio-adjustments" ||
+            initialAnchor === "studio-balloon-rules"
+          ? "policy"
+          : initialAnchor === "studio-audit-log"
+            ? "audit"
+            : "general"),
   );
+  // Optimistic instant-save toggles for Settings boolean controls
+  const [optPromoteBanner, setOptPromoteBanner] = useState(contest.promoteInBanner);
+  const [optBlockPostAc, setOptBlockPostAc] = useState(contest.blockPostAcSubmissions);
+  const [optShowSubDetails, setOptShowSubDetails] = useState(contest.showSubmissionDetails);
+  const [settingsSwitchState, setSettingsSwitchState] = useState<
+    Record<"promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails", { status: "idle" | "saving" | "saved"; error: string | null }>
+  >({
+    promoteInBanner: { status: "idle", error: null },
+    blockPostAcSubmissions: { status: "idle", error: null },
+    showSubmissionDetails: { status: "idle", error: null },
+  });
+  const settingsSavingRef = useRef<Record<"promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails", boolean>>({
+    promoteInBanner: false,
+    blockPostAcSubmissions: false,
+    showSubmissionDetails: false,
+  });
+  const settingsSwitchTimersRef = useRef<Partial<Record<"promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails", ReturnType<typeof setTimeout>>>>({});
+  const studioMountedRef = useRef(true);
+
+  useEffect(() => {
+    if (settingsSavingRef.current.promoteInBanner) return;
+    const t = setTimeout(() => setOptPromoteBanner(contest.promoteInBanner), 0);
+    return () => clearTimeout(t);
+  }, [contest.promoteInBanner]);
+
+  useEffect(() => {
+    if (settingsSavingRef.current.blockPostAcSubmissions) return;
+    const t = setTimeout(() => setOptBlockPostAc(contest.blockPostAcSubmissions), 0);
+    return () => clearTimeout(t);
+  }, [contest.blockPostAcSubmissions]);
+
+  useEffect(() => {
+    if (settingsSavingRef.current.showSubmissionDetails) return;
+    const t = setTimeout(() => setOptShowSubDetails(contest.showSubmissionDetails), 0);
+    return () => clearTimeout(t);
+  }, [contest.showSubmissionDetails]);
+
+  useEffect(() => {
+    studioMountedRef.current = true;
+    const timers = settingsSwitchTimersRef.current;
+    return () => {
+      studioMountedRef.current = false;
+      Object.values(timers).forEach((t) => {
+        if (t) clearTimeout(t);
+      });
+    };
+  }, []);
+
+  async function toggleContestBoolSetting(
+    key: "promoteInBanner" | "blockPostAcSubmissions" | "showSubmissionDetails",
+    nextVal: boolean,
+  ) {
+    if (settingsSavingRef.current[key]) return;
+    const prevVal =
+      key === "promoteInBanner"
+        ? optPromoteBanner
+        : key === "blockPostAcSubmissions"
+          ? optBlockPostAc
+          : optShowSubDetails;
+    const setVal =
+      key === "promoteInBanner"
+        ? setOptPromoteBanner
+        : key === "blockPostAcSubmissions"
+          ? setOptBlockPostAc
+          : setOptShowSubDetails;
+
+    settingsSavingRef.current[key] = true;
+    setVal(nextVal);
+    setSettingsSwitchState((s) => ({ ...s, [key]: { status: "saving", error: null } }));
+    try {
+      const res = await updateIcpcContestSettingsAction(contest.slug, { [key]: nextVal });
+      if (!studioMountedRef.current) return;
+      if (!res.ok) {
+        setVal(prevVal);
+        setSettingsSwitchState((s) => ({
+          ...s,
+          [key]: { status: "idle", error: res.error ?? "Could not save setting." },
+        }));
+        return;
+      }
+      setSettingsSwitchState((s) => ({ ...s, [key]: { status: "saved", error: null } }));
+      const prevTimer = settingsSwitchTimersRef.current[key];
+      if (prevTimer) clearTimeout(prevTimer);
+      settingsSwitchTimersRef.current[key] = setTimeout(() => {
+        if (!studioMountedRef.current) return;
+        setSettingsSwitchState((s) => ({ ...s, [key]: { ...s[key], status: "idle" } }));
+      }, 1800);
+    } catch {
+      if (!studioMountedRef.current) return;
+      setVal(prevVal);
+      setSettingsSwitchState((s) => ({
+        ...s,
+        [key]: { status: "idle", error: "Network error while saving setting." },
+      }));
+    } finally {
+      settingsSavingRef.current[key] = false;
+    }
+  }
+  const [contestDayMode, setContestDayMode] = useState<ContestDayModeConfig>(initialContestDayMode);
+  useEffect(() => {
+    const t = setTimeout(() => setContestDayMode(initialContestDayMode), 0);
+    return () => clearTimeout(t);
+  }, [initialContestDayMode]);
   const [domjudgeOpsOpen, setDomjudgeOpsOpen] = useState(
     initialAnchor === "studio-domjudge-ops" ||
-      !domjudge.ok ||
-      !contest.domjudgeContestId ||
-      domjudge.contestLinkStatus === "not_found" ||
-      domjudge.pressure !== "ok",
+      ((nativeEngine?.judgeBackend ?? contest.judgeBackend) !== "native" &&
+        (!domjudge.ok ||
+          !contest.domjudgeContestId ||
+          domjudge.contestLinkStatus === "not_found" ||
+          domjudge.pressure !== "ok")),
   );
-  const [exportFormat, setExportFormat] = useState<IcpcExportFormat>("ghost");
-  const [expIncludeUnofficial, setExpIncludeUnofficial] = useState(
-    initialExportPolicy.defaultIncludeUnofficial,
-  );
-  const [expIncludeGuests, setExpIncludeGuests] = useState(initialExportPolicy.defaultIncludeGuests);
-  const [expIncludeDisqualified, setExpIncludeDisqualified] = useState(
-    initialExportPolicy.defaultIncludeDisqualified,
-  );
-  const [exportPermOpen, setExportPermOpen] = useState(false);
-  const [expAllowJudges, setExpAllowJudges] = useState(initialExportPolicy.allowJudges);
-  const [expAllowRunners, setExpAllowRunners] = useState(initialExportPolicy.allowBalloonRunners);
-  const [expAllowParticipants, setExpAllowParticipants] = useState(
-    initialExportPolicy.allowParticipantsAfterEnd,
-  );
-  const [expAllowPublic, setExpAllowPublic] = useState(initialExportPolicy.allowPublicAfterEnd);
-  const [expGrantedEmails, setExpGrantedEmails] = useState(
-    initialExportPolicy.grantedUserEmails.join(", "),
-  );
-  const [expDefUnofficial, setExpDefUnofficial] = useState(
-    initialExportPolicy.defaultIncludeUnofficial,
-  );
-  const [expDefGuests, setExpDefGuests] = useState(initialExportPolicy.defaultIncludeGuests);
-  const [expDefDq, setExpDefDq] = useState(initialExportPolicy.defaultIncludeDisqualified);
+
+  // Lazily hydrate heavy non-active Studio sections on demand (cached until router.refresh()).
+  useEffect(() => {
+    if (
+      tab === "teams" &&
+      teamsView === "import" &&
+      canManageForms &&
+      !lazySections.loaded.forms &&
+      !lazySections.errors.forms
+    ) {
+      void ensureSection("forms");
+    } else if (tab === "settings") {
+      if (
+        settingsView === "registration" &&
+        !linkedForm &&
+        canManageForms &&
+        !lazySections.loaded.forms &&
+        !lazySections.errors.forms
+      ) {
+        void ensureSection("forms");
+      }
+      if (settingsView === "audit" && !lazySections.loaded.audit && !lazySections.errors.audit) {
+        void ensureSection("audit");
+      }
+    } else if (tab === "ceremony" && !lazySections.loaded.ceremony && !lazySections.errors.ceremony) {
+      void ensureSection("ceremony");
+    } else if (tab === "roles" && !lazySections.loaded.roles && !lazySections.errors.roles) {
+      void ensureSection("roles");
+    } else if (tab === "infra") {
+      if (!lazySections.loaded.infra && !lazySections.errors.infra) void ensureSection("infra");
+      if (
+        domjudgeOpsOpen &&
+        domjudge.configured &&
+        domjudge.skipped &&
+        !lazySections.loaded.domjudge &&
+        !lazySections.errors.domjudge
+      ) {
+        void ensureSection("domjudge");
+      }
+    }
+  }, [
+    tab,
+    teamsView,
+    settingsView,
+    domjudgeOpsOpen,
+    canManageForms,
+    linkedForm,
+    domjudge.configured,
+    domjudge.skipped,
+    lazySections.loaded,
+    lazySections.errors,
+    ensureSection,
+  ]);
+
   const { manualChecks } = useStudioFlowPrefs(contest.id);
   const [launchGateOpen, setLaunchGateOpen] = useState(false);
   const clockBaseMs = Math.max(serverNowMs, runnerServerNowMs);
@@ -548,7 +642,7 @@ export function AdminContestStudio({
   const flowReport = useMemo(
     () =>
       evaluateStudioFlow({
-        contest,
+        contest: { ...contest, projectorKey },
         problems,
         teams,
         balloonSummary,
@@ -556,12 +650,13 @@ export function AdminContestStudio({
         serverNowMs: effectiveNowMs,
         manualChecks,
       }),
-    [contest, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
+    [contest, projectorKey, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
   );
 
-  const [pendingJump, setPendingJump] = useState<{ anchorId: string; nonce: number } | null>(
-    initialAnchor ? { anchorId: initialAnchor, nonce: 1 } : null,
-  );
+  const [pendingJump, setPendingJump] = useState<{ anchorId: string | null; nonce: number }>({
+    anchorId: initialAnchor,
+    nonce: initialAnchor ? 1 : 0,
+  });
   const handledJumpNonceRef = useRef<number>(0);
   const highlightRef = useRef<{ el: HTMLElement | null; timer: ReturnType<typeof setTimeout> | null }>({
     el: null,
@@ -584,31 +679,92 @@ export function AdminContestStudio({
   }, []);
 
   useEffect(() => {
-    if (!pendingJump || handledJumpNonceRef.current === pendingJump.nonce) return;
-    handledJumpNonceRef.current = pendingJump.nonce;
-    const el = document.getElementById(pendingJump.anchorId);
-    if (!el) return;
-    clearHighlight();
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
-    el.classList.add("ring-2", "ring-acm", "ring-offset-2");
-    highlightRef.current.el = el;
-    highlightRef.current.timer = setTimeout(() => {
+    if (!pendingJump.anchorId || handledJumpNonceRef.current === pendingJump.nonce) return;
+    const targetAnchorId = pendingJump.anchorId;
+
+    const tryJump = () => {
+      const el = document.getElementById(targetAnchorId);
+      if (!el) return false;
+      handledJumpNonceRef.current = pendingJump.nonce;
       clearHighlight();
-    }, 1800);
-  }, [tab, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.add("ring-2", "ring-acm", "ring-offset-2");
+      highlightRef.current.el = el;
+      highlightRef.current.timer = setTimeout(() => {
+        clearHighlight();
+      }, 1800);
+      return true;
+    };
+
+    if (tryJump()) return;
+    let attempts = 0;
+    const retryId = setInterval(() => {
+      attempts += 1;
+      if (tryJump()) {
+        clearInterval(retryId);
+      } else if (attempts >= 20) {
+        handledJumpNonceRef.current = pendingJump.nonce;
+        clearInterval(retryId);
+      }
+    }, 100);
+    return () => clearInterval(retryId);
+  }, [tab, infraSub, problemsView, problemDrawer, teamsView, settingsView, domjudgeOpsOpen, pendingJump]);
 
   useEffect(() => {
     const onPopState = () => {
       try {
-        const next = parseStudioTab(new URL(window.location.href).searchParams.get("tab"));
-        if (next) setTab(next);
+        const sp = new URL(window.location.href).searchParams;
+        const parsedTab = parseStudioTab(sp.get("tab"));
+        const rawAnchor = sp.get("anchor");
+        const rawSub = sp.get("sub");
+        const legacyAnchorTarget =
+          parsedTab === null && rawAnchor
+            ? resolveLegacyStudioTarget("overview", rawAnchor, rawSub)
+            : null;
+        const resolved =
+          legacyAnchorTarget && legacyAnchorTarget.tab !== "overview"
+            ? legacyAnchorTarget
+            : resolveLegacyStudioTarget(parsedTab ?? initialTab, rawAnchor, rawSub);
+        setTab(resolved.tab);
+        if (resolved.tab === "infra") {
+          setInfraSub(resolved.infraSub ?? "engine");
+        } else if (resolved.tab === "settings") {
+          setSettingsView(resolved.settingsSub ?? "general");
+        } else if (resolved.tab === "problems") {
+          const parsedP = parseProblemsSubTab(rawSub);
+          if (parsedP) {
+            setProblemsView(parsedP);
+          } else if (resolved.anchorId === "studio-problems-import") {
+            setProblemsView("import");
+            setProblemDrawer("polygon");
+          } else if (resolved.anchorId === "studio-problems-list") {
+            setProblemsView("problemset");
+          }
+        } else if (resolved.tab === "teams") {
+          const parsedT = parseTeamsSubTab(rawSub);
+          if (parsedT) {
+            setTeamsView(parsedT);
+          } else if (resolved.anchorId === "studio-teams-import") {
+            setTeamsView("import");
+          } else if (resolved.anchorId === "studio-teams-roster") {
+            setTeamsView("roster");
+          } else if (resolved.anchorId === "studio-checkin") {
+            setTeamsView("checkin");
+          }
+        }
+        if (resolved.anchorId === "studio-domjudge-ops") {
+          setDomjudgeOpsOpen(true);
+        }
+        if (resolved.anchorId) {
+          setPendingJump((prev) => ({ anchorId: resolved.anchorId, nonce: prev.nonce + 1 }));
+        }
       } catch {
         // Ignore URL parsing errors
       }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [initialTab]);
 
   function dismissBackToFlow() {
     setShowBackToFlow(false);
@@ -624,12 +780,20 @@ export function AdminContestStudio({
     }
   }
 
-  function selectTab(nextTab: StudioTab) {
-    setPendingJump(null);
+  function selectTab(nextTab: StudioTab, nextInfraSub?: InfraSubTab) {
+    setPendingJump((prev) => ({ anchorId: null, nonce: prev.nonce }));
     setTab(nextTab);
+    if (nextTab === "infra" && nextInfraSub) {
+      setInfraSub(nextInfraSub);
+    }
     try {
       const url = new URL(window.location.href);
       url.searchParams.set("tab", nextTab);
+      if (nextTab === "infra") {
+        url.searchParams.set("sub", nextInfraSub ?? infraSub);
+      } else {
+        url.searchParams.delete("sub");
+      }
       url.searchParams.delete("anchor");
       if (!showBackToFlow) url.searchParams.delete("from");
       window.history.replaceState(window.history.state, "", `${url.pathname}?${url.searchParams.toString()}`);
@@ -638,29 +802,68 @@ export function AdminContestStudio({
     }
   }
 
-  function jumpToStudioSection(targetTab: StudioTab, anchorId?: string) {
-    selectTab(targetTab);
-    if (anchorId === "studio-problems-import") setProblemDrawer("polygon");
-    if (anchorId === "studio-teams-import") setTeamsView("import");
-    if (anchorId === "studio-teams-roster") setTeamsView("roster");
-    if (anchorId === "studio-checkin") setTeamsView("checkin");
-    if (anchorId === "studio-domjudge-ops") setDomjudgeOpsOpen(true);
-    if (anchorId === "studio-schedule") setSettingsView("schedule");
-    if (anchorId === "studio-domjudge-link") setSettingsView("policy");
-    if (anchorId === "studio-adjustments") setSettingsView("adjustments");
-    if (anchorId === "studio-audit-log") setSettingsView("audit");
-    if (anchorId) {
-      setPendingJump((prev) => ({ anchorId, nonce: (prev?.nonce ?? 0) + 1 }));
+  function syncSubTabUrl(tabName: StudioTab, nextSub: string) {
+    setPendingJump((prev) => ({ anchorId: null, nonce: prev.nonce }));
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tabName);
+      url.searchParams.set("sub", nextSub);
+      url.searchParams.delete("anchor");
+      window.history.replaceState(window.history.state, "", `${url.pathname}?${url.searchParams.toString()}`);
+    } catch {
+      // Ignore history errors in restricted environments
     }
   }
 
-  const [flash, setFlash] = useState<{
-    kind: "ok" | "err";
-    text: string;
-    href?: string;
-    hrefLabel?: string;
-    goToSettings?: boolean;
-  } | null>(null);
+  function selectInfraSub(nextSub: InfraSubTab) {
+    setInfraSub(nextSub);
+    syncSubTabUrl("infra", nextSub);
+  }
+
+  function selectProblemsSub(nextSub: ProblemsSubTab) {
+    setProblemsView(nextSub);
+    syncSubTabUrl("problems", nextSub);
+  }
+
+  function selectTeamsSub(nextSub: TeamsSubTab) {
+    setTeamsView(nextSub);
+    syncSubTabUrl("teams", nextSub);
+  }
+
+  function selectSettingsSub(nextSub: SettingsSubTab) {
+    setSettingsView(nextSub);
+    syncSubTabUrl("settings", nextSub);
+  }
+
+  function jumpToStudioSection(targetTab: StudioTab, anchorId?: string, explicitInfraSub?: InfraSubTab) {
+    const resolved = resolveLegacyStudioTarget(targetTab, anchorId, explicitInfraSub);
+    selectTab(resolved.tab, resolved.infraSub ?? explicitInfraSub);
+    const safeAnchor = resolved.anchorId;
+    if (safeAnchor === "studio-problems-import") {
+      setProblemsView("import");
+      setProblemDrawer("polygon");
+    }
+    if (safeAnchor === "studio-problems-list") setProblemsView("problemset");
+    if (safeAnchor === "studio-teams-import") setTeamsView("import");
+    if (safeAnchor === "studio-teams-roster") setTeamsView("roster");
+    if (safeAnchor === "studio-checkin") setTeamsView("checkin");
+    if (safeAnchor === "studio-domjudge-ops") setDomjudgeOpsOpen(true);
+    if (resolved.tab === "settings" && resolved.settingsSub) {
+      setSettingsView(resolved.settingsSub);
+    } else {
+      if (safeAnchor === "studio-schedule") setSettingsView("general");
+      if (safeAnchor === "studio-format-registration") setSettingsView("registration");
+      if (safeAnchor === "studio-domjudge-link" || safeAnchor === "studio-adjustments" || safeAnchor === "studio-balloon-rules") {
+        setSettingsView("policy");
+      }
+      if (safeAnchor === "studio-audit-log") setSettingsView("audit");
+    }
+    if (safeAnchor) {
+      setPendingJump((prev) => ({ anchorId: safeAnchor, nonce: prev.nonce + 1 }));
+    }
+  }
+
+  const [flash, setFlash] = useState<StudioFlash | null>(null);
   const [pending, start] = useTransition();
   const [healthChecking, setHealthChecking] = useState(false);
   const [runningAllModels, setRunningAllModels] = useState(false);
@@ -731,16 +934,17 @@ export function AdminContestStudio({
   } | null>(null);
   const [confirmDangerAction, setConfirmDangerAction] = useState<string | null>(null);
   useEffect(() => {
-    if (!confirmDangerAction && !pendingStatusChange && !launchGateOpen) return;
+    if (!confirmDangerAction && !pendingStatusChange && !launchGateOpen && !systemToolsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || pending) return;
       if (confirmDangerAction) setConfirmDangerAction(null);
       if (pendingStatusChange) setPendingStatusChange(null);
       if (launchGateOpen) setLaunchGateOpen(false);
+      if (systemToolsOpen) setSystemToolsOpen(false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, pending]);
+  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending]);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -748,7 +952,7 @@ export function AdminContestStudio({
   const [cooldownSec, setCooldownSec] = useState(contest.submissionCooldownSec);
   const [annSeverity, setAnnSeverity] = useState<"info" | "warning" | "urgent">("info");
   const [annText, setAnnText] = useState("");
-  const [rules, setRules] = useState<IcpcBalloonRules>(contest.balloonRules);
+
   const [ideRestrictions, setIdeRestrictions] = useState<IdeContestRestrictions>(contest.ideRestrictions);
 
   // Teams swipeable card mode ("bulk" CSV/Sheets vs "single" 1-team registration)
@@ -859,7 +1063,6 @@ export function AdminContestStudio({
       setEditFreezeAtLocal(nextFreezeLocal);
       setDjContestId(contest.domjudgeContestId ?? "");
       setCooldownSec(contest.submissionCooldownSec);
-      setRules(contest.balloonRules);
     }, 0);
     return () => clearTimeout(t);
   }, [
@@ -872,7 +1075,6 @@ export function AdminContestStudio({
     contest.scheduledFreezeAtIso,
     contest.domjudgeContestId,
     contest.submissionCooldownSec,
-    contest.balloonRules,
   ]);
 
   // Team penalty / disqualification adjustments state
@@ -1302,11 +1504,14 @@ export function AdminContestStudio({
 
   // Teams & Forms state
   const [selectedFormId, setSelectedFormId] = useState(availableForms[0]?.id ?? "");
+  const effectiveSelectedFormId = availableForms.some((f) => f.id === selectedFormId)
+    ? selectedFormId
+    : (availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
   const [revealPasscodes, setRevealPasscodes] = useState(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
 
-  const selectedForm = availableForms.find((f) => f.id === selectedFormId);
+  const selectedForm = availableForms.find((f) => f.id === effectiveSelectedFormId);
   const filteredTeams = teamQuery.trim()
     ? teams.filter((t) => {
         const q = teamQuery.toLowerCase();
@@ -1548,6 +1753,7 @@ export function AdminContestStudio({
       const MAX_CHUNKED_BYTES = 250 * 1024 * 1024;
       let okCount = 0;
       let errCount = preErrors.length;
+      let sawAmbiguousOutcome = false;
       const failedSourceFiles = new Set<File>();
       const singleEndpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload`;
       const chunkEndpoint = `/api/icpc/${encodeURIComponent(contest.slug)}/problems/upload/chunk`;
@@ -1572,6 +1778,7 @@ export function AdminContestStudio({
 
         setUploadLog((prev) => prev.map((x) => (x.id === job.id ? { ...x, status: "uploading" } : x)));
 
+        let sawAmbiguousInJob = false;
         if (job.blob.size <= CHUNK_SIZE) {
           const fd = new FormData();
           fd.set("letter", job.letter);
@@ -1589,7 +1796,6 @@ export function AdminContestStudio({
               setUploadLog((prev) =>
                 prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
               );
-              router.refresh();
             } else {
               errCount++;
               failedSourceFiles.add(job.sourceFile);
@@ -1598,7 +1804,7 @@ export function AdminContestStudio({
                   x.id === job.id ? { ...x, status: "err", detail: data?.error ?? `HTTP ${res.status}` } : x,
                 ),
               );
-              if (res.status === 502 || res.status === 504) router.refresh();
+              if (res.status === 502 || res.status === 504) sawAmbiguousInJob = true;
             }
           } catch {
             errCount++;
@@ -1610,8 +1816,9 @@ export function AdminContestStudio({
                   : x,
               ),
             );
-            router.refresh();
+            sawAmbiguousInJob = true;
           }
+          if (sawAmbiguousInJob) sawAmbiguousOutcome = true;
           continue;
         }
 
@@ -1672,13 +1879,12 @@ export function AdminContestStudio({
                   setUploadLog((prev) =>
                     prev.map((x) => (x.id === job.id ? { ...x, status: "ok", detail: data.message } : x)),
                   );
-                  router.refresh();
                 }
                 break;
               }
               lastErr = data?.error ?? `HTTP ${res.status}`;
               if (isFinalChunk && (res.status === 502 || res.status === 504)) {
-                router.refresh();
+                sawAmbiguousOutcome = true;
               }
               // Do not retry 4xx validation errors
               if (res.status >= 400 && res.status < 500) break;
@@ -1686,7 +1892,7 @@ export function AdminContestStudio({
               lastErr = isFinalChunk
                 ? "Final sync timed out — check if problem already appeared below."
                 : "Network error while sending chunk.";
-              if (isFinalChunk) router.refresh();
+              if (isFinalChunk) sawAmbiguousOutcome = true;
             }
             if (attempt < maxAttempts - 1) {
               await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
@@ -1705,7 +1911,7 @@ export function AdminContestStudio({
         }
       }
 
-      if (okCount > 0) router.refresh();
+      if (okCount > 0 || sawAmbiguousOutcome) router.refresh();
       // Keep only files that failed so retrying does not duplicate already-imported problems.
       setUploadFiles((prev) => prev.filter((f) => failedSourceFiles.has(f)));
 
@@ -2187,188 +2393,57 @@ export function AdminContestStudio({
     });
   }
 
-  const liveDjPressure = liveTelemetry?.domjudge.pressure ?? domjudge.pressure;
-  const liveDjDown = liveTelemetry ? !liveTelemetry.domjudge.ok : domjudge.configured && !domjudge.ok;
   const showFlowPreLaunch = flowReport.stage === "setup" || flowReport.stage === "scheduled";
   const flowHref = `/icpc/${encodeURIComponent(contest.slug)}/admin/flow`;
   const uniqueStaffCount = new Set(studioStaff.map((s) => s.userId)).size;
+  const infraHealth = computeInfraHealthSummary({
+    contestStatus: contest.status,
+    judgeBackend: nativeEngine?.judgeBackend ?? contest.judgeBackend,
+    nativeEngineLoaded: nativeEngine !== null,
+    workerFleet: workerFleet
+      ? {
+          onlineCount: workerFleet.onlineCount,
+          totalCount: workerFleet.workers.length,
+          queuedCount:
+            workerFleet.queue.p0 +
+            workerFleet.queue.p1 +
+            workerFleet.queue.p2 +
+            workerFleet.queue.p3,
+        }
+      : null,
+    domjudge: {
+      configured: domjudge.configured,
+      ok: liveTelemetry ? liveTelemetry.domjudge.ok : domjudge.ok,
+      activeJudgehosts: liveTelemetry?.domjudge.activeJudgehosts ?? domjudge.activeJudgehosts,
+      totalJudgehosts: liveTelemetry?.domjudge.totalJudgehosts ?? domjudge.totalJudgehosts,
+      pendingSubmissions: liveTelemetry?.domjudge.pendingSubmissions ?? domjudge.pendingSubmissions,
+      pressure: liveTelemetry?.domjudge.pressure ?? domjudge.pressure,
+    },
+  });
 
   return (
     <div data-wide-workspace="true" className="space-y-4 pb-8">
       {/* Slim Command Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3 shadow-hard">
-        <div className="min-w-48 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Link href="/icpc" className="font-mono text-xs text-ink/65 hover:text-ink">
-              ← ICPC
-            </Link>
-            <span className="text-ink/30">/</span>
-            <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[11px] uppercase">
-              /c/{contest.shortCode}
-            </span>
-            <span
-              className={`border px-2 py-0.5 font-mono text-[11px] font-bold uppercase ${STATUS_BADGE_STYLE[contest.status]}`}
-            >
-              {contest.status}
-            </span>
-            {effectiveFrozen && (
-              <span className="border border-sky-500 bg-sky-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-950 dark:text-sky-100">
-                ❄ FROZEN
-              </span>
-            )}
-            {contest.status === "running" && (
-              <span
-                title="Contest Priority Mode active — background Arena crons are deferred"
-                className="border border-emerald-700/70 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-emerald-900 dark:border-emerald-400/70 dark:text-emerald-200"
-              >
-                ⚡ PRIORITY
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-            <h1 className="max-w-full break-words font-pixel text-base leading-snug text-title sm:text-lg">
-              {contest.title}
-            </h1>
-            <span className="font-mono text-xs text-ink/65">
-              {contest.startsAtLabel} → {contest.endsAtLabel}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Dedicated Contest Flow & Runbook Link */}
-          <Link
-            href={flowHref}
-            className="inline-flex items-center gap-2 border-2 border-line/60 bg-surface px-3 py-1.5 font-mono text-xs font-bold text-ink transition-colors hover:border-line hover:bg-panel"
-            title="Open the dedicated step-by-step Contest Flow & Readiness Runbook"
-          >
-            <span>🧭 Flow</span>
-            <span className="text-ink/75">
-              {flowReport.completedCount}/{flowReport.totalCount}
-            </span>
-            {showFlowPreLaunch && (
-              <span
-                className={`border px-1.5 py-0 text-[10px] uppercase ${
-                  flowReport.launchBlockers.length > 0
-                    ? "border-signal bg-signal text-white"
-                    : flowReport.launchWarnings.length > 0
-                      ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
-                      : "border-emerald-700 bg-emerald-700 text-white"
-                }`}
-              >
-                {flowReport.launchBlockers.length > 0
-                  ? `${flowReport.launchBlockers.length} left`
-                  : flowReport.launchWarnings.length > 0
-                    ? `${flowReport.launchWarnings.length} warn`
-                    : "Ready"}
-              </span>
-            )}
-          </Link>
-
-          {/* System Health, Safeguards & Push Drawer Toggle */}
-          <button
-            type="button"
-            aria-expanded={systemToolsOpen}
-            aria-controls="studio-system-ops-panel"
-            onClick={() => setSystemToolsOpen((v) => !v)}
-            className={`inline-flex items-center gap-2 border-2 px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
-              systemToolsOpen
-                ? "border-line bg-acm text-white shadow-[2px_2px_0_0_var(--color-shadow)]"
-                : liveDjDown || liveDjPressure === "critical"
-                  ? "border-signal bg-signal/15 text-rose-900 dark:text-rose-200 hover:bg-signal/25"
-                  : lockdownOn || liveDjPressure === "tight"
-                    ? "border-amber-600 bg-amber-500/15 text-amber-950 dark:text-amber-100 hover:bg-amber-500/25"
-                    : "border-line/50 bg-surface text-ink hover:border-line"
-            }`}
-          >
-            <span
-              aria-hidden="true"
-              className={`inline-block h-2 w-2 rounded-full ${
-                liveDjDown || liveDjPressure === "critical"
-                  ? "bg-signal animate-pulse motion-reduce:animate-none"
-                  : lockdownOn || liveDjPressure === "tight"
-                    ? "bg-amber-500"
-                    : systemToolsOpen
-                      ? "bg-white"
-                      : "bg-emerald-500"
-              }`}
-            />
-            <span>System &amp; Ops</span>
-            <span className="text-[10px] opacity-80">{systemToolsOpen ? "▴" : "▾"}</span>
-          </button>
-
-          {contest.status !== "archived" &&
-            (confirmDangerAction === "header_freeze" && contest.status === "running" && !effectiveFrozen ? (
-              <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-sky-500 bg-sky-500/20 px-2.5 py-1 font-mono text-xs">
-                <span className="font-bold text-sky-950 dark:text-sky-100">Freeze public scoreboard now?</span>
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => {
-                    setConfirmDangerAction(null);
-                    runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: true }));
-                  }}
-                  className="border border-line bg-acm px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                >
-                  CONFIRM
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDangerAction(null)}
-                  className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : confirmDangerAction === "header_unfreeze_resolver" && contest.status === "ended" && effectiveFrozen ? (
-              <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-amber-500 bg-amber-500/20 px-2.5 py-1 font-mono text-xs">
-                <span className="font-bold text-amber-950 dark:text-amber-100">
-                  Unfreeze final standings publicly &amp; open Resolver?
-                </span>
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={executeHeaderUnfreezeResolver}
-                  className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                >
-                  UNFREEZE
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDangerAction(null)}
-                  className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={pending}
-                onClick={triggerPrimaryLifecycleCta}
-                className={`border-2 px-3.5 py-1.5 font-mono text-xs font-bold uppercase shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-50 ${
-                  contest.status === "running" && effectiveFrozen
-                    ? "border-line bg-signal text-white hover:brightness-110"
-                    : contest.status === "running"
-                      ? "border-sky-500 bg-sky-500/20 text-sky-950 dark:text-sky-100 hover:bg-sky-500/30"
-                      : "border-line bg-acm text-white hover:brightness-110"
-                }`}
-              >
-                {pending
-                  ? "WORKING…"
-                  : contest.status === "draft" || contest.status === "scheduled"
-                    ? "PRE-FLIGHT & GO LIVE ▶"
-                    : contest.status === "running" && !effectiveFrozen
-                      ? "❄ FREEZE BOARD"
-                      : contest.status === "running"
-                        ? "END CONTEST"
-                        : effectiveFrozen
-                          ? "UNFREEZE & RESOLVER ▶"
-                          : "OPEN RESOLVER ▶"}
-              </button>
-            ))}
-        </div>
-      </header>
+      <StudioHeader
+        contest={contest}
+        effectiveFrozen={effectiveFrozen}
+        flowHref={flowHref}
+        flowReport={flowReport}
+        showFlowPreLaunch={showFlowPreLaunch}
+        systemToolsOpen={systemToolsOpen}
+        onToggleSystemTools={() => setSystemToolsOpen((v) => !v)}
+        infraTone={infraHealth.tone}
+        lockdownOn={lockdownOn}
+        pending={pending}
+        confirmDangerAction={confirmDangerAction}
+        onSetConfirmDangerAction={setConfirmDangerAction}
+        onConfirmFreezeNow={() => {
+          setConfirmDangerAction(null);
+          runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: true }));
+        }}
+        onConfirmUnfreezeResolver={executeHeaderUnfreezeResolver}
+        onTriggerPrimaryLifecycleCta={triggerPrimaryLifecycleCta}
+      />
 
       {/* Contextual Return Bar when jumping in from /admin/flow */}
       {showBackToFlow && (
@@ -2398,8 +2473,12 @@ export function AdminContestStudio({
       {/* Urgent-Only Alerts + Collapsible System & Safeguards Panel */}
       <AdminLiveBar
         toolsOpen={systemToolsOpen}
+        judgeBackend={infraHealth.backend}
+        infraTone={infraHealth.tone}
+        workerOnlineCount={infraHealth.onlineWorkers}
+        workerTotalCount={infraHealth.totalWorkers}
         onToolsOpenChange={setSystemToolsOpen}
-        onLockdownChange={setLockdownOn}
+        onOpenSafeguards={() => selectTab("infra", "safeguards")}
         slug={contest.slug}
         contestStatus={contest.status}
         initialBalloonUnclaimed={balloonSummary.unclaimed}
@@ -2415,16 +2494,17 @@ export function AdminContestStudio({
         initialProdDeployPaused={prodDeployPaused}
         canPauseProdDeploys={canPauseProdDeploys}
         onTelemetry={setLiveTelemetry}
+        onPollStoreChange={setLivePollStore}
         onJudgeRequestDecided={handleJudgeRequestDecided}
-        onProdDeployPausedChange={setProdDeployPaused}
       />
 
-      {/* Initial SSR Resource & Judgehost Pressure Banner (superseded once liveTelemetry arrives) */}
-      {!liveTelemetry && domjudge.configured && domjudge.pressure !== "ok" && (
+      {/* Initial SSR Resource & Judgehost Pressure Banner (only for DOMjudge/Shadow contests; superseded once liveTelemetry arrives) */}
+      {!liveTelemetry && !infraHealth.isPureNative && domjudge.configured && domjudge.pressure !== "ok" && (
         <div
+          role="alert"
           className={`border-2 px-4 py-3 font-term text-base ${
             domjudge.pressure === "critical"
-              ? "border-signal bg-signal/10 text-signal"
+              ? "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
               : "border-amber bg-amber/15 text-ink"
           }`}
         >
@@ -2433,7 +2513,7 @@ export function AdminContestStudio({
           </p>
           <p className="mt-0.5">
             {!domjudge.ok
-              ? "DOMjudge API is unreachable from Arena. Check pxl-domjudge in Coolify."
+              ? "DOMjudge API is currently unreachable — retry shortly or contact the technical team."
               : domjudge.telemetryError
                 ? "DOMjudge queue or judgehost telemetry timed out — the judge server may be under heavy load. Refresh to recheck."
                 : domjudge.activeJudgehosts === 0
@@ -2450,7 +2530,7 @@ export function AdminContestStudio({
               ? "border-acm/60 bg-acm/10 text-acm-dark"
               : liveHealth.status === "degraded"
                 ? "border-amber bg-amber/15 text-ink"
-                : "border-signal bg-signal/10 text-signal"
+                : "border-signal bg-signal/10 text-rose-800 dark:text-rose-200"
           }`}
         >
           <span>🩺 {liveHealth.summary}</span>
@@ -2536,7 +2616,7 @@ export function AdminContestStudio({
           contestStatus={contest.status}
           judgeBackend={nativeEngine?.judgeBackend}
           activeTab={tab}
-          onSelectTab={selectTab}
+          onSelectTab={(next) => selectTab(next)}
           flowReport={flowReport}
           problemsCount={problems.length}
           unsyncedProblemsCount={problems.length - syncedProblemsCount}
@@ -2550,9 +2630,61 @@ export function AdminContestStudio({
           initialBalloonUnclaimed={balloonSummary.unclaimed}
           contestModeSessionId={contest.contestModeSession?.id ?? null}
           canOpenDomjudge={canOpenDomjudge}
+          workerOnlineCount={infraHealth.onlineWorkers}
+          workerTotalCount={infraHealth.totalWorkers}
+          infraAlertTone={infraHealth.tone}
+          contestDayModeActive={contestDayMode.enabled}
+          isNonProd={isNonProd}
         />
 
         <div className="min-w-0 flex-1 space-y-6">
+      {/* TAB: INFRASTRUCTURE & JUDGING (code-split sub-tabs) */}
+      {tab === "infra" && (
+        <InfraTab
+          subTab={infraSub}
+          onSelectSubTab={selectInfraSub}
+          contest={contest}
+          baseUrl={baseUrl}
+          effectiveNowMs={effectiveNowMs}
+          canGlobalManage={canGlobalManage}
+          canManageJudgePolicy={canManageJudgePolicy}
+          canPauseProdDeploys={canPauseProdDeploys}
+          nativeEngine={nativeEngine}
+          workerFleet={workerFleet}
+          casPrewarmStatus={casPrewarmStatus}
+          nativeOpsProblems={nativeOpsProblems}
+          testcasePreviews={testcasePreviews}
+          shadowDiff={shadowDiff}
+          clusterTopology={clusterTopology}
+          contestDayMode={contestDayMode}
+          initialScalingSettings={initialScalingSettings}
+          prodDeployPaused={prodDeployPaused}
+          lockdownOn={lockdownOn}
+          protectionMode={protectionMode}
+          onDayModeChange={setContestDayMode}
+          onLockdownChange={setLockdownOn}
+          onProdDeployPausedChange={setProdDeployPaused}
+          onProtectionModeChange={setProtectionMode}
+          domjudge={domjudge}
+          domjudgeOpsOpen={domjudgeOpsOpen}
+          onToggleDomjudgeOps={() => setDomjudgeOpsOpen((v) => !v)}
+          infraLoaded={Boolean(lazySections.loaded.infra)}
+          infraLoading={Boolean(lazySections.loading.infra)}
+          infraError={lazySections.errors.infra ?? null}
+          onRetryInfra={() => void ensureSection("infra", { force: true })}
+          domjudgeLoading={Boolean(lazySections.loading.domjudge)}
+          domjudgeError={lazySections.errors.domjudge ?? null}
+          onRetryDomjudge={() => void ensureSection("domjudge", { force: true })}
+          liveTelemetry={liveTelemetry}
+          pending={pending}
+          confirmDangerAction={confirmDangerAction}
+          onSetConfirmDangerAction={setConfirmDangerAction}
+          onRunAction={runAction}
+          onNotify={notify}
+          onJumpToStudioSection={jumpToStudioSection}
+        />
+      )}
+
       {/* TAB: ROLES, POLICY ENGINE ACCESS & NOTIFICATIONS */}
       {tab === "roles" && (
         <RolesAndNotificationsPanel
@@ -2589,11 +2721,15 @@ export function AdminContestStudio({
           teamCount={teams.length}
           contestantMemberCount={teams.reduce((sum, t) => sum + t.members.length, 0)}
           showSubmissionDetails={contest.showSubmissionDetails}
-          initialStaff={studioStaff}
+          initialStaff={studioStaffWithPush}
           onStaffChange={setStudioStaff}
           initialRolePolicy={initialRolePolicy}
           globalPolicyRoles={globalPolicyRoles}
           canManagePolicy={canManageJudgePolicy}
+          rolesLoading={Boolean(lazySections.loading.roles)}
+          rolesLoaded={Boolean(lazySections.loaded.roles)}
+          rolesError={lazySections.errors.roles ?? null}
+          onRetryRoles={() => void ensureSection("roles", { force: true })}
           onOpenTeamsTab={() => selectTab("teams")}
         />
       )}
@@ -3224,104 +3360,17 @@ export function AdminContestStudio({
               onOpenAuditLog={() => jumpToStudioSection("settings", "studio-audit-log")}
             />
 
-            {nativeEngine ? (
-              <NativeEnginePanel slug={contest.slug} summary={nativeEngine} onNotify={notify} />
-            ) : (
-              <div
-                role="alert"
-                className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
-              >
-                Could not load Judging Engine &amp; Native Operations telemetry. Refresh the page to retry.
-              </div>
-            )}
-
-            <TopologyCanvasPanel
-              slug={contest.slug}
-              origin={baseUrl}
-              canManageGlobal={canGlobalManage}
-              onNotify={notify}
-              onJumpToWorkers={() => {
-                document
-                  .getElementById("studio-workers-section")
-                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+            {/* Compact Infrastructure & Judging Health Strip (full panels live in Infra & Judging tab) */}
+            <HealthSummaryStrip
+              health={infraHealth}
+              domjudgeConfigured={domjudge.configured}
+              contestDayMode={contestDayMode}
+              lockdownOn={lockdownOn}
+              prodDeployPaused={prodDeployPaused}
+              livePollStore={livePollStore}
+              onInspectInfra={(sub, anchorId) => {
+                jumpToStudioSection("infra", anchorId, sub);
               }}
-            />
-
-            <div id="studio-workers-section">
-              {workerFleet ? (
-                <WorkersPanel
-                  slug={contest.slug}
-                  origin={baseUrl}
-                  fleet={workerFleet}
-                  prewarmStatus={casPrewarmStatus}
-                  serverNowMs={effectiveNowMs}
-                  canManageGlobal={canGlobalManage}
-                  onNotify={notify}
-                />
-              ) : (
-                nativeEngine &&
-                nativeEngine.judgeBackend !== "domjudge" && (
-                  <div
-                    role="alert"
-                    className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
-                  >
-                    Could not load Judge Workers &amp; Queue telemetry. Refresh the page to retry.
-                  </div>
-                )
-              )}
-            </div>
-
-            {nativeEngine && (
-              <NativeOpsPanel
-                slug={contest.slug}
-                judgeBackend={nativeEngine.judgeBackend}
-                problems={nativeOpsProblems}
-                previews={testcasePreviews}
-                shadowDiff={shadowDiff}
-                initialReadiness={null}
-                onNotify={notify}
-              />
-            )}
-
-            {clusterTopology ? (
-              <ClusterTopologyPanel
-                slug={contest.slug}
-                origin={baseUrl}
-                topology={clusterTopology}
-                serverNowMs={effectiveNowMs}
-                canManageGlobal={canGlobalManage}
-                initialProtectionMode={protectionMode}
-                onProtectionModeChange={setProtectionMode}
-                onNotify={notify}
-              />
-            ) : (
-              <div
-                role="alert"
-                className="border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-signal"
-              >
-                Could not load Cluster Topology &amp; LAN Sync telemetry. Refresh the page to retry.
-              </div>
-            )}
-
-            <ContestDayModePanel
-              slug={contest.slug}
-              canManageGlobal={canGlobalManage}
-              canPauseProdDeploys={canPauseProdDeploys}
-              initialDayMode={initialContestDayMode}
-              initialProdDeployPaused={prodDeployPaused}
-              initialContestLockdown={lockdownOn}
-              initialProtectionMode={protectionMode}
-              onLockdownChange={setLockdownOn}
-              onProdDeployPausedChange={setProdDeployPaused}
-              onProtectionModeChange={setProtectionMode}
-              onNotify={notify}
-            />
-
-            <ScalingLimitsPanel
-              slug={contest.slug}
-              initialSettings={initialScalingSettings}
-              canManageGlobal={canGlobalManage}
-              onNotify={notify}
             />
 
             {/* Row 2: Live Announcements + Private Hall Projector */}
@@ -3359,7 +3408,9 @@ export function AdminContestStudio({
                         notify(res);
                         if (res.ok) {
                           setAnnText("");
-                          router.refresh();
+                          if (res.data?.announcements) {
+                            setAnnouncements(res.data.announcements);
+                          }
                         }
                       })
                     }
@@ -3368,13 +3419,13 @@ export function AdminContestStudio({
                     PIN
                   </button>
                 </div>
-                {contest.announcements.length === 0 ? (
+                {announcements.length === 0 ? (
                   <p className="border border-dashed border-line/35 bg-surface px-3 py-2.5 font-term text-sm text-ink/60">
                     No active announcements pinned.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {contest.announcements.map((a) => (
+                    {announcements.map((a) => (
                       <div
                         key={a.id}
                         className={`flex items-center justify-between gap-2 border px-3 py-2 text-sm ${
@@ -3396,7 +3447,9 @@ export function AdminContestStudio({
                             start(async () => {
                               const res = await removeIcpcAnnouncementAction(contest.slug, a.id);
                               notify(res);
-                              if (res.ok) router.refresh();
+                              if (res.ok && res.data?.announcements) {
+                                setAnnouncements(res.data.announcements);
+                              }
                             })
                           }
                           className="font-mono text-xs text-signal underline shrink-0"
@@ -3418,7 +3471,7 @@ export function AdminContestStudio({
                     </p>
                   </div>
                   <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs">
-                    {contest.projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
+                    {projectorKey ? "KEY ACTIVE" : "STAFF ONLY"}
                   </span>
                 </div>
 
@@ -3427,18 +3480,24 @@ export function AdminContestStudio({
                     type="button"
                     disabled={pending}
                     onClick={() =>
-                      runAction(() => setProjectorKeyAction(contest.slug, "rotate"))
+                      start(async () => {
+                        const res = await setProjectorKeyAction(contest.slug, "rotate");
+                        notify(res);
+                        if (res.ok && res.data) {
+                          setProjectorKey(res.data.projectorKey);
+                        }
+                      })
                     }
                     className="btn btn-primary text-xs"
                   >
-                    {contest.projectorKey ? "ROTATE PROJECTOR KEY" : "GENERATE PROJECTOR LINK"}
+                    {projectorKey ? "ROTATE PROJECTOR KEY" : "GENERATE PROJECTOR LINK"}
                   </button>
-                  {contest.projectorKey && (
+                  {projectorKey && (
                     <>
                       <button
                         type="button"
                         onClick={async () => {
-                          const url = `${window.location.origin}/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(contest.projectorKey!)}`;
+                          const url = `${window.location.origin}/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(projectorKey)}`;
                           try {
                             if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
                             await navigator.clipboard.writeText(url);
@@ -3452,7 +3511,7 @@ export function AdminContestStudio({
                         COPY LINK
                       </button>
                       <Link
-                        href={`/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(contest.projectorKey)}`}
+                        href={`/icpc/${encodeURIComponent(contest.slug)}/scoreboard?key=${encodeURIComponent(projectorKey)}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="btn btn-ghost text-xs"
@@ -3462,7 +3521,15 @@ export function AdminContestStudio({
                       <button
                         type="button"
                         disabled={pending}
-                        onClick={() => runAction(() => setProjectorKeyAction(contest.slug, "revoke"))}
+                        onClick={() =>
+                          start(async () => {
+                            const res = await setProjectorKeyAction(contest.slug, "revoke");
+                            notify(res);
+                            if (res.ok && res.data) {
+                              setProjectorKey(res.data.projectorKey);
+                            }
+                          })
+                        }
                         className="font-mono text-xs text-signal underline"
                       >
                         Revoke
@@ -3477,255 +3544,6 @@ export function AdminContestStudio({
               </section>
             </div>
 
-            {/* Row 3: DOMjudge Live Operations Panel (collapsible when healthy) */}
-            {domjudge.configured && (() => {
-              const liveDjOk = liveTelemetry ? liveTelemetry.domjudge.ok : domjudge.ok;
-              const liveActiveHosts = liveTelemetry?.domjudge.activeJudgehosts ?? domjudge.activeJudgehosts;
-              const liveTotalHosts = liveTelemetry?.domjudge.totalJudgehosts ?? domjudge.totalJudgehosts;
-              return (
-              <section id="studio-domjudge-ops" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <h2 className="font-pixel text-sm text-title">DOMJUDGE LIVE OPERATIONS</h2>
-                    <span className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-xs text-ink/75">
-                      {liveDjOk
-                        ? `${liveActiveHosts}/${liveTotalHosts} hosts · ${domjudge.languages.length} langs`
-                        : "UNREACHABLE"}
-                    </span>
-                    {domjudge.version && (
-                      <span className="font-mono text-xs text-ink/75">v{domjudge.version}</span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canManageJudgePolicy && (
-                      <Link href="/icpc?tab=domjudge" className="btn btn-ghost text-xs">
-                        ACCESS &amp; SYNC
-                      </Link>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setDomjudgeOpsOpen((v) => !v)}
-                      className="btn btn-ghost text-xs"
-                    >
-                      {domjudgeOpsOpen ? "HIDE DETAILS ▴" : "SHOW DETAILS ▾"}
-                    </button>
-                  </div>
-                </div>
-
-                {domjudgeOpsOpen && (
-                  <div className="space-y-4 border-t border-line/20 pt-4">
-                    {(!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && domjudge.ok && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3.5 py-2.5 font-term text-sm text-ink">
-                        <span>
-                          {!contest.domjudgeContestId
-                            ? "This contest is not linked to a DOMjudge contest yet."
-                            : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge.`}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
-                          className="border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
-                        >
-                          LINK IN SETTINGS →
-                        </button>
-                      </div>
-                    )}
-
-                    {!domjudge.ok ? (
-                      <p className="font-term text-base text-signal">
-                        DOMjudge API is currently unreachable. Check <code>pxl-domjudge</code> in Coolify.
-                      </p>
-                    ) : (
-                      <div className="grid gap-5 lg:grid-cols-3">
-                    {/* Judgehosts */}
-                    <div className="space-y-2.5 lg:col-span-2">
-                      <p className="font-mono text-xs font-bold uppercase text-ink/70">
-                        Judgehosts ({domjudge.activeJudgehosts}/{domjudge.totalJudgehosts} active)
-                      </p>
-                      {domjudge.judgehosts.length === 0 ? (
-                        <p className="border border-line/30 bg-surface px-3 py-2 font-term text-sm text-ink/60">
-                          No judgehosts registered yet.
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {domjudge.judgehosts.map((h) => {
-                            const ageSec =
-                              h.polltime != null ? Math.max(0, Math.round(serverNowMs / 1000 - h.polltime)) : null;
-                            return (
-                              <div
-                                key={h.hostname}
-                                className="flex flex-wrap items-center justify-between gap-2 border border-line/40 bg-surface px-3 py-2"
-                              >
-                                <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-                                  <span className="font-bold">{h.hostname}</span>
-                                  <span
-                                    className={`border px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                      !h.enabled
-                                        ? "border-signal/60 bg-signal/10 text-signal"
-                                        : h.online
-                                          ? "border-acm/60 bg-acm/10 text-acm-dark"
-                                          : "border-amber bg-amber/15 text-ink"
-                                    }`}
-                                  >
-                                    {!h.enabled ? "DISABLED" : h.online ? "ONLINE" : "OFFLINE"}
-                                  </span>
-                                  <span className="text-ink/60">
-                                    {ageSec != null ? `polled ${ageSec}s ago` : "never polled"}
-                                  </span>
-                                </div>
-                                {canGlobalManage &&
-                                  (h.enabled && confirmDangerAction === `dj_disable:${h.hostname}` ? (
-                                    <div className="inline-flex items-center gap-1 font-mono text-[11px]">
-                                      <button
-                                        type="button"
-                                        disabled={pending}
-                                        onClick={() => {
-                                          setConfirmDangerAction(null);
-                                          runAction(() => setJudgehostEnabledAction(contest.slug, h.hostname, false));
-                                        }}
-                                        className="border border-line bg-signal px-2 py-1 font-bold text-white hover:brightness-110"
-                                      >
-                                        CONFIRM DISABLE
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmDangerAction(null)}
-                                        className="border border-line/40 bg-surface px-2 py-1 text-ink"
-                                      >
-                                        Cancel
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={pending}
-                                      onClick={() => {
-                                        if (h.enabled) {
-                                          setConfirmDangerAction(`dj_disable:${h.hostname}`);
-                                        } else {
-                                          runAction(() => setJudgehostEnabledAction(contest.slug, h.hostname, true));
-                                        }
-                                      }}
-                                      className={`border px-2.5 py-1 font-mono text-[11px] font-bold ${
-                                        h.enabled
-                                          ? "border-signal/50 bg-signal/10 text-rose-800 dark:text-rose-200 hover:bg-signal hover:text-white"
-                                          : "border-acm bg-acm/10 text-acm-dark hover:bg-acm hover:text-white"
-                                      }`}
-                                    >
-                                      {h.enabled ? "DISABLE" : "ENABLE"}
-                                    </button>
-                                  ))}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Contest State & Languages */}
-                    <div className="space-y-4">
-                      <div className="space-y-1.5">
-                        <p className="font-mono text-xs font-bold uppercase text-ink/70">DOMjudge Contest State</p>
-                        {!contest.domjudgeContestId ? (
-                          <p className="font-term text-sm text-ink/60">Not linked to a DOMjudge contest yet.</p>
-                        ) : !domjudge.state ? (
-                          <p className="font-term text-sm text-ink/60">State unavailable.</p>
-                        ) : (
-                          <div className="space-y-2">
-                            <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
-                              <span className="border border-line/40 bg-surface px-2 py-0.5">
-                                Started: {domjudge.state.started ? "YES" : "NO"}
-                              </span>
-                              <span className="border border-line/40 bg-surface px-2 py-0.5">
-                                Frozen: {domjudge.state.frozen ? "YES" : "NO"}
-                              </span>
-                              <span className="border border-line/40 bg-surface px-2 py-0.5">
-                                Thawed: {domjudge.state.thawed ? "YES" : "NO"}
-                              </span>
-                              <span className="border border-line/40 bg-surface px-2 py-0.5">
-                                Ended: {domjudge.state.ended ? "YES" : "NO"}
-                              </span>
-                            </div>
-                            {domjudge.state.frozen && !domjudge.state.thawed &&
-                              (confirmDangerAction === "dj_unfreeze" ? (
-                                <div className="inline-flex flex-wrap items-center gap-1.5 border-2 border-amber-500 bg-amber-500/20 px-2.5 py-1 font-mono text-xs">
-                                  <span className="font-bold text-amber-950 dark:text-amber-100">
-                                    Unfreeze in DOMjudge &amp; Arena?
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={pending}
-                                    onClick={() => {
-                                      setConfirmDangerAction(null);
-                                      runAction(() => updateIcpcContestSettingsAction(contest.slug, { isFrozen: false }));
-                                    }}
-                                    className="border border-line bg-signal px-2 py-0.5 font-bold text-white hover:brightness-110"
-                                  >
-                                    CONFIRM UNFREEZE
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDangerAction(null)}
-                                    className="border border-line/40 bg-surface px-2 py-0.5 text-ink"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={pending}
-                                  onClick={() => setConfirmDangerAction("dj_unfreeze")}
-                                  className="btn btn-primary text-xs"
-                                >
-                                  UNFREEZE IN DOMJUDGE
-                                </button>
-                              ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <p className="font-mono text-xs font-bold uppercase text-ink/70">
-                          Enabled Languages ({domjudge.languages.length})
-                        </p>
-                        {domjudge.languages.length === 0 ? (
-                          <p className="font-term text-sm text-ink/60">
-                            {contest.domjudgeContestId ? "No languages returned." : "Link contest in Settings to inspect languages."}
-                          </p>
-                        ) : (
-                          <>
-                            <div className="flex flex-wrap gap-1.5">
-                              {domjudge.languages.map((l) => (
-                                <span
-                                  key={l.id}
-                                  className="border border-line/40 bg-surface px-2 py-0.5 font-mono text-[11px]"
-                                >
-                                  {l.id}
-                                </span>
-                              ))}
-                            </div>
-                            {(() => {
-                              const ids = new Set(domjudge.languages.map((l) => l.id));
-                              const missing = ["cpp", "java", "python3"].filter((id) => !ids.has(id));
-                              if (missing.length === 0) return null;
-                              return (
-                                <p className="font-term text-xs text-signal">
-                                  Missing Arena submit language(s): <strong>{missing.join(", ")}</strong>
-                                </p>
-                              );
-                            })()}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-                  </div>
-                )}
-              </section>
-              );
-            })()}
           </div>
         );
       })()}
@@ -3733,54 +3551,64 @@ export function AdminContestStudio({
       {/* TAB 2: PROBLEMS & EASY MID-CONTEST TWEAKS */}
       {tab === "problems" && (
         <div className="space-y-5">
-          {/* Compact Import & Verify Bar */}
-          <div id="studio-problems-import" className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-3">
-            <div>
-              <p className="font-pixel text-xs text-title">PROBLEMSET ({problems.length})</p>
-              <p className="font-term text-sm text-ink/70">
-                Pull from Polygon or upload ZIPs — packages auto-sync to DOMjudge and verify model solutions.
+          <SubTabs
+            label="Problems sections"
+            activeId={problemsView}
+            onChange={selectProblemsSub}
+            tabIdPrefix="problems-tab"
+            panelIdPrefix="problems-panel"
+            tabs={[
+              { id: "problemset", icon: "📚", label: "Problemset", count: problems.length },
+              { id: "import", icon: "⚡", label: "Import (Polygon / ZIP)" },
+            ]}
+            trailing={
+              Boolean(contest.domjudgeContestId) &&
+              domjudge.ok &&
+              topModelsSummary.runnable > 0 &&
+              (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={runningAllModels || pending || runningModelProblemId !== null}
+                  onClick={() => void handleRunAllModels()}
+                >
+                  {runningAllModels ? "Verifying…" : "▶ Verify all models"}
+                </Button>
+              ) : undefined
+            }
+          />
+
+          {problemsView === "import" && (
+          <div id="problems-panel-import" role="tabpanel" aria-labelledby="problems-tab-import" className="space-y-4">
+          <Card id="studio-problems-import" padding="sm" className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="font-mono text-xs font-bold text-title">Choose Import Source</p>
+              <p className="text-xs text-ink/70">
+                Pull built Linux packages directly from Codeforces Polygon or upload Polygon/Kattis ZIPs.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
+            <div className="inline-flex rounded-[2px] border border-line-soft bg-panel p-0.5" role="group" aria-label="Import source">
+              <Button
                 type="button"
-                onClick={() =>
-                  setProblemDrawer((v) => (v === "polygon" ? "none" : "polygon"))
-                }
-                className={problemDrawer === "polygon" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+                size="sm"
+                variant={problemDrawer === "polygon" ? "primary" : "ghost"}
+                aria-pressed={problemDrawer === "polygon"}
+                onClick={() => setProblemDrawer("polygon")}
               >
-                {problemDrawer === "polygon" ? "✕ CLOSE POLYGON" : "⚡ PULL FROM POLYGON"}
-              </button>
-              <button
+                ⚡ Pull from Polygon
+              </Button>
+              <Button
                 type="button"
-                onClick={() =>
-                  setProblemDrawer((v) => (v === "upload" ? "none" : "upload"))
-                }
-                className={problemDrawer === "upload" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+                size="sm"
+                variant={problemDrawer === "upload" ? "primary" : "ghost"}
+                aria-pressed={problemDrawer === "upload"}
+                onClick={() => setProblemDrawer("upload")}
               >
-                {problemDrawer === "upload" ? "✕ CLOSE UPLOAD" : "📦 UPLOAD ZIP"}
-              </button>
-              {Boolean(contest.domjudgeContestId) &&
-                domjudge.ok &&
-                topModelsSummary.runnable > 0 &&
-                (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) && (
-                  <button
-                    type="button"
-                    disabled={runningAllModels || pending || runningModelProblemId !== null}
-                    onClick={() => void handleRunAllModels()}
-                    className="btn btn-primary text-xs"
-                  >
-                    {runningAllModels ? "VERIFYING…" : "▶ VERIFY ALL MODELS"}
-                  </button>
-                )}
+                📦 Upload ZIP
+              </Button>
             </div>
-          </div>
-
-          <BalloonPaletteBulkEditor
-            slug={contest.slug}
-            problems={problems}
-            onNotify={notify}
-          />
+          </Card>
 
           {/* Direct Server-to-Server Codeforces Polygon API Pull & Re-Sync */}
           {problemDrawer === "polygon" && (() => {
@@ -4169,6 +3997,27 @@ export function AdminContestStudio({
               </div>
             </div>
           )}
+          </div>
+          )}
+
+          {problemsView === "problemset" && (
+          <div id="problems-panel-problemset" role="tabpanel" aria-labelledby="problems-tab-problemset" className="space-y-5">
+          {problems.length === 0 && (
+            <Card padding="md" className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-sm font-semibold text-title">No problems imported yet</p>
+                <p className="text-xs text-ink/70">Pull directly from Codeforces Polygon or upload ZIP packages to get started.</p>
+              </div>
+              <Button type="button" variant="primary" size="sm" onClick={() => setProblemsView("import")}>
+                ⚡ Go to Import (Polygon / ZIP)
+              </Button>
+            </Card>
+          )}
+          <BalloonPaletteBulkEditor
+            slug={contest.slug}
+            problems={problems}
+            onNotify={notify}
+          />
 
           {/* Unsynced Problems 1-Click DOMjudge Sync Banner */}
           {(() => {
@@ -4942,6 +4791,8 @@ export function AdminContestStudio({
               );
             })}
           </div>
+          </div>
+          )}
         </div>
       )}
 
@@ -4949,44 +4800,40 @@ export function AdminContestStudio({
       {tab === "teams" && (
         <div className="space-y-5">
           {/* Sub-View Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line bg-panel px-4 py-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ["roster", `Roster (${teams.length})`],
-                  ["import", "Import & Register"],
-                  ["checkin", "Lab Check-in"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
+          <SubTabs
+            label="Teams & Seats sections"
+            activeId={teamsView}
+            onChange={selectTeamsSub}
+            tabIdPrefix="teams-tab"
+            panelIdPrefix="teams-panel"
+            tabs={[
+              { id: "roster", icon: "📋", label: "Roster", count: teams.length },
+              { id: "import", icon: "➕", label: "Add / Import" },
+              { id: "checkin", icon: "🪑", label: "Lab Check-In" },
+            ]}
+            trailing={
+              <>
+                <Button
                   type="button"
-                  onClick={() => setTeamsView(id)}
-                  className={`border px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
-                    teamsView === id
-                      ? "border-line bg-acm text-white"
-                      : "border-line/40 bg-surface text-ink hover:border-line"
-                  }`}
+                  size="sm"
+                  variant={walkInOpen ? "selected" : "secondary"}
+                  aria-expanded={walkInOpen}
+                  onClick={() => setWalkInOpen((v) => !v)}
                 >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setWalkInOpen((v) => !v)}
-                className={walkInOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
-              >
-                {walkInOpen ? "✕ CLOSE WALK-IN" : "+ 1-CLICK WALK-IN"}
-              </button>
-              {teams.length > 0 && (
-                <Link href={`/icpc/${encodeURIComponent(contest.slug)}/print`} className="btn btn-primary text-xs">
-                  PRINT ALL PACKETS ↗
-                </Link>
-              )}
-            </div>
-          </div>
+                  {walkInOpen ? "✕ Close Walk-In" : "+ Walk-In & Print"}
+                </Button>
+                {teams.length > 0 && (
+                  <ButtonLink
+                    href={`/icpc/${encodeURIComponent(contest.slug)}/print`}
+                    variant="primary"
+                    size="sm"
+                  >
+                    Print packets ↗
+                  </ButtonLink>
+                )}
+              </>
+            }
+          />
 
           {/* Quick Walk-In & Print (collapsible) */}
           {walkInOpen && (
@@ -5058,6 +4905,7 @@ export function AdminContestStudio({
 
           {/* Forms Importer + CSV Importer */}
           {teamsView === "import" && (
+          <div id="teams-panel-import" role="tabpanel" aria-labelledby="teams-tab-import">
           <div id="studio-teams-import" className="scroll-mt-24 grid gap-6 xl:grid-cols-2">
             <form
               onSubmit={(e) => {
@@ -5068,13 +4916,32 @@ export function AdminContestStudio({
               className="border-2 border-line bg-panel p-5 space-y-3"
             >
               <h3 className="font-pixel text-xs text-title">IMPORT TEAMS FROM ARENA FORM</h3>
-              {availableForms.length === 0 ? (
+              {lazySections.errors.forms ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{lazySections.errors.forms}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("forms", { force: true })}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : lazySections.loading.forms || (canManageForms && !lazySections.loaded.forms) ? (
+                <p role="status" aria-live="polite" className="font-mono text-xs text-ink/65">
+                  Loading Arena forms…
+                </p>
+              ) : availableForms.length === 0 ? (
                 <p className="font-term text-base text-ink/70">No Arena forms found yet.</p>
               ) : (
                 <>
                   <select
                     name="formId"
-                    value={selectedFormId}
+                    value={effectiveSelectedFormId}
                     onChange={(e) => setSelectedFormId(e.target.value)}
                     className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
                   >
@@ -5413,11 +5280,13 @@ export function AdminContestStudio({
               )}
             </div>
           </div>
+          </div>
           )}
 
           {/* Live Lab Check-In Desk Grid */}
           {teamsView === "checkin" && (
-            teams.length > 0 ? (
+            <div id="teams-panel-checkin" role="tabpanel" aria-labelledby="teams-tab-checkin">
+            {teams.length > 0 ? (
               <LabCheckInGrid
                 teams={teams}
                 serverNowMs={serverNowMs}
@@ -5428,16 +5297,20 @@ export function AdminContestStudio({
               <div className="border-2 border-line bg-panel p-6 font-term text-base text-ink/70">
                 No teams registered yet. Import or add teams first to track lab check-ins.
               </div>
-            )
+            )}
+            </div>
           )}
 
           {/* Roster Table */}
           {teamsView === "roster" && (
+          <div id="teams-panel-roster" role="tabpanel" aria-labelledby="teams-tab-roster">
           <div id="studio-teams-roster" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
-            {(!domjudge.configured ||
-              !domjudge.ok ||
-              !contest.domjudgeContestId ||
-              domjudge.contestLinkStatus === "not_found") && (
+            {(nativeEngine?.judgeBackend ?? contest.judgeBackend) !== "native" &&
+              !domjudge.skipped &&
+              (!domjudge.configured ||
+                !domjudge.ok ||
+                !contest.domjudgeContestId ||
+                domjudge.contestLinkStatus === "not_found") && (
               <div
                 role="status"
                 className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber bg-amber/15 px-3 py-2 font-term text-sm text-ink"
@@ -5487,13 +5360,15 @@ export function AdminContestStudio({
                   title={
                     !domjudge.configured
                       ? "DOMjudge env vars are not configured on this server"
-                      : !domjudge.ok
-                        ? "DOMjudge backend is currently unreachable"
-                        : !contest.domjudgeContestId
-                          ? "Link or create a DOMjudge Contest ID in Settings first"
-                          : domjudge.contestLinkStatus === "not_found"
-                            ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
-                            : undefined
+                      : domjudge.skipped
+                        ? "Sync roster to optional backup DOMjudge contest"
+                        : !domjudge.ok
+                          ? "DOMjudge backend is currently unreachable"
+                          : !contest.domjudgeContestId
+                            ? "Link or create a DOMjudge Contest ID in Settings first"
+                            : domjudge.contestLinkStatus === "not_found"
+                              ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
+                              : undefined
                   }
                   onClick={() =>
                     runAction(
@@ -5666,688 +5541,93 @@ export function AdminContestStudio({
               </table>
             </div>
           </div>
+          </div>
           )}
         </div>
       )}
 
       {/* TAB 4: CEREMONY, AWARDS, BALLOONS & POST-CONTEST */}
       {tab === "ceremony" && (
-        <div className="space-y-6">
-          {contest.contestModeSession && (
-            <section className="flex flex-wrap items-center justify-between gap-4 border-2 border-line bg-panel p-5 shadow-hard">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-pixel text-xs text-title uppercase">
-                    📊 CONTEST MODE INTEGRITY &amp; AUDIT REPORT
-                  </h2>
-                  <span
-                    className={`border px-2 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                      contest.contestModeSession.status === "active"
-                        ? "border-emerald-500/70 bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
-                        : "border-line/40 bg-surface text-ink/75"
-                    }`}
-                  >
-                    {contest.contestModeSession.status}
-                  </span>
-                  {contest.contestModeSession.strictMode && (
-                    <span className="border border-acm/60 bg-acm/15 px-2 py-0.5 font-mono text-[10px] font-bold text-acm">
-                      STRICT IDE
-                    </span>
-                  )}
-                </div>
-                <p className="font-term text-base text-ink/80">
-                  Review proctored IDE telemetry, paste/tab-switch flags, code similarity, and participant timelines
-                  (Session code <strong className="font-mono">{contest.contestModeSession.joinCode}</strong>).
-                </p>
-              </div>
-              <Link
-                href={`/contest-mode/${contest.contestModeSession.id}`}
-                className="btn btn-primary text-xs shrink-0"
-              >
-                OPEN CONTEST MODE REPORT ↗
-              </Link>
-            </section>
-          )}
-          <CeremonyAwardsPanel
-            slug={contest.slug}
-            initialConfig={ceremonyConfig}
-            problems={problems.map((p) => ({
-              id: p.id,
-              letter: p.letter,
-              title: p.title,
-              balloonColor: p.balloonColor,
-            }))}
-            teams={teams
-              .filter((t) => !t.isDisqualified)
-              .map((t) => ({
-                id: t.id,
-                name: t.name,
-                affiliation: t.affiliation,
-              }))}
-            onNotify={(res) => {
-              notify(res);
-              if (res.ok) router.refresh();
-            }}
-          />
-
-          {/* Balloon Delivery Rules (moved from Settings) */}
-          <section id="studio-balloon-rules" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="font-pixel text-sm text-title">BALLOON DELIVERY RULES</h2>
-                <p className="font-term text-base text-ink/70">
-                  Configure automatic balloon counts &amp; runner badges for regular solves, First-to-Solve, and First Blood.
-                </p>
-              </div>
-              <Link href={`/icpc/${contest.slug}/balloons`} className="btn btn-ghost text-xs">
-                🎈 OPEN BALLOON RUNNER →
-              </Link>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="block space-y-1">
-                <span className="block font-term text-sm text-ink/75">Regular AC Balloons</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.regularCount || ""}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setRules({
-                      ...rules,
-                      regularCount: raw === "" ? 0 : Math.min(10, Math.max(0, Math.trunc(Number(raw) || 0))),
-                    });
-                  }}
-                  onBlur={() => setRules((r) => ({ ...r, regularCount: Math.max(1, Math.min(10, r.regularCount || 1)) }))}
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="block font-term text-sm text-ink/75">First-to-Solve Balloons</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.firstProblemSolveCount || ""}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setRules({
-                      ...rules,
-                      firstProblemSolveCount: raw === "" ? 0 : Math.min(10, Math.max(0, Math.trunc(Number(raw) || 0))),
-                    });
-                  }}
-                  onBlur={() =>
-                    setRules((r) => ({
-                      ...r,
-                      firstProblemSolveCount: Math.max(1, Math.min(10, r.firstProblemSolveCount || 2)),
-                    }))
-                  }
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="block font-term text-sm text-ink/75">First Blood Balloons</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={rules.firstEverSolveCount || ""}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setRules({
-                      ...rules,
-                      firstEverSolveCount: raw === "" ? 0 : Math.min(10, Math.max(0, Math.trunc(Number(raw) || 0))),
-                    });
-                  }}
-                  onBlur={() =>
-                    setRules((r) => ({
-                      ...r,
-                      firstEverSolveCount: Math.max(1, Math.min(10, r.firstEverSolveCount || 3)),
-                    }))
-                  }
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-mono text-sm"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="block font-term text-sm text-ink/75">First-to-Solve Badge</span>
-                <input
-                  value={rules.firstProblemBadge ?? ""}
-                  onChange={(e) => setRules({ ...rules, firstProblemBadge: e.target.value })}
-                  placeholder="First to Solve"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-                />
-              </label>
-
-              <label className="block space-y-1 sm:col-span-2">
-                <span className="block font-term text-sm text-ink/75">First Blood Badge</span>
-                <input
-                  value={rules.firstEverBadge ?? ""}
-                  onChange={(e) => setRules({ ...rules, firstEverBadge: e.target.value })}
-                  placeholder="First Blood"
-                  className="w-full border-2 border-line bg-surface px-3 py-2 font-term text-base"
-                />
-              </label>
-            </div>
-
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                const normalizedRules: IcpcBalloonRules = {
-                  ...rules,
-                  regularCount: Math.max(1, Math.min(10, rules.regularCount || 1)),
-                  firstProblemSolveCount: Math.max(1, Math.min(10, rules.firstProblemSolveCount || 2)),
-                  firstEverSolveCount: Math.max(1, Math.min(10, rules.firstEverSolveCount || 3)),
-                };
-                setRules(normalizedRules);
-                runAction(() => updateIcpcContestSettingsAction(contest.slug, { balloonRules: normalizedRules }));
-              }}
-              className="btn btn-primary text-xs"
-            >
-              SAVE BALLOON RULES
-            </button>
-          </section>
-
-          {/* Post-Contest Exports & Upsolving (moved from Overview) */}
-          <div className="grid gap-6 lg:grid-cols-2">
-            {/* Customizable Data Exports */}
-            <section className="border-2 border-line bg-panel p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-pixel text-sm text-title">STANDINGS &amp; RESOLVER EXPORTS</h2>
-                  <p className="font-term text-sm text-ink/70">
-                    Export for Codeforces Gym ghosts, S4RIS / PC² / ICPC Tools Resolvers, or external scripts.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setExportPermOpen((v) => !v)}
-                  className="font-mono text-xs text-acm underline"
-                >
-                  {exportPermOpen ? "Hide Permissions" : "⚙ Permissions"}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Export format"
-                  value={exportFormat}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v === "xml" || v === "json" || v === "event-feed" || v === "ghost") {
-                      setExportFormat(v);
-                    }
-                  }}
-                  className="border border-line/60 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
-                >
-                  <option value="ghost">Ghost .dat (Codeforces / S4RIS / PC²)</option>
-                  <option value="xml">ICPC XML (.xml)</option>
-                  <option value="json">Structured JSON (.json)</option>
-                  <option value="event-feed">CLICS Event Feed (.ndjson)</option>
-                </select>
-                <a
-                  href={`/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`}
-                  download
-                  className="btn btn-primary text-xs"
-                >
-                  ⬇ DOWNLOAD
-                </a>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const url = `/api/icpc/${encodeURIComponent(contest.slug)}/export?format=${encodeURIComponent(exportFormat)}&includeUnofficial=${expIncludeUnofficial ? "1" : "0"}&includeGuests=${expIncludeGuests ? "1" : "0"}&includeDisqualified=${expIncludeDisqualified ? "1" : "0"}`;
-                    try {
-                      const res = await fetch(url, { cache: "no-store" });
-                      if (!res.ok) {
-                        setFlash({ kind: "err", text: `Export failed (HTTP ${res.status}).` });
-                        return;
-                      }
-                      const text = await res.text();
-                      if (!navigator.clipboard?.writeText) {
-                        throw new Error("Clipboard unavailable");
-                      }
-                      await navigator.clipboard.writeText(text);
-                      setFlash({
-                        kind: "ok",
-                        text:
-                          exportFormat === "ghost"
-                            ? "Copied Ghost .dat to clipboard — ready to paste into Codeforces Ghosts."
-                            : `Copied ${exportFormat.toUpperCase()} export to clipboard.`,
-                      });
-                    } catch {
-                      setFlash({
-                        kind: "err",
-                        text: "Could not copy automatically — use DOWNLOAD instead.",
-                      });
-                    }
-                  }}
-                  className="btn btn-ghost text-xs"
-                  title="Copy raw export text to clipboard"
-                >
-                  📋 COPY RAW
-                </button>
-              </div>
-
-              {exportFormat !== "event-feed" && (
-                <div className="flex flex-wrap items-center gap-4 font-mono text-xs text-ink/80">
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={expIncludeUnofficial}
-                      onChange={(e) => setExpIncludeUnofficial(e.target.checked)}
-                    />
-                    Unofficials
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={expIncludeGuests}
-                      onChange={(e) => setExpIncludeGuests(e.target.checked)}
-                    />
-                    Guests
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={expIncludeDisqualified}
-                      onChange={(e) => setExpIncludeDisqualified(e.target.checked)}
-                    />
-                    Disqualified
-                  </label>
-                </div>
-              )}
-
-              {exportPermOpen && (
-                <div className="space-y-3 border border-line/40 bg-surface p-4 font-mono text-xs">
-                  <p className="font-bold text-title">WHO CAN DOWNLOAD CONTEST EXPORTS</p>
-                  <p className="text-[11px] text-ink/70">
-                    Contest admins always have access. Participant and public access unlocks after the contest ends and is unfrozen.
-                  </p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={expAllowJudges}
-                        onChange={(e) => setExpAllowJudges(e.target.checked)}
-                      />
-                      Judges (anytime)
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={expAllowRunners}
-                        onChange={(e) => setExpAllowRunners(e.target.checked)}
-                      />
-                      Balloon Runners (anytime)
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={expAllowParticipants}
-                        onChange={(e) => setExpAllowParticipants(e.target.checked)}
-                      />
-                      Participants (after end)
-                    </label>
-                    <label className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={expAllowPublic}
-                        onChange={(e) => setExpAllowPublic(e.target.checked)}
-                      />
-                      Public (after end)
-                    </label>
-                  </div>
-
-                  <label className="block space-y-1">
-                    <span className="block font-bold text-ink/80">Granted User Emails</span>
-                    <input
-                      type="text"
-                      value={expGrantedEmails}
-                      onChange={(e) => setExpGrantedEmails(e.target.value)}
-                      placeholder="coach@psut.edu.jo, mc@acm.org"
-                      className="w-full border border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
-                    />
-                  </label>
-
-                  <div className="space-y-1.5 border-t border-line/20 pt-2">
-                    <p className="font-bold text-ink/80">DEFAULT EXPORT FILTERS</p>
-                    <div className="flex flex-wrap gap-4">
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={expDefUnofficial}
-                          onChange={(e) => setExpDefUnofficial(e.target.checked)}
-                        />
-                        Unofficials
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={expDefGuests}
-                          onChange={(e) => setExpDefGuests(e.target.checked)}
-                        />
-                        Guests
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={expDefDq}
-                          onChange={(e) => setExpDefDq(e.target.checked)}
-                        />
-                        Disqualified
-                      </label>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() =>
-                      runAction(async () => {
-                        const res = await updateIcpcExportPolicyAction(contest.slug, {
-                          allowJudges: expAllowJudges,
-                          allowBalloonRunners: expAllowRunners,
-                          allowParticipantsAfterEnd: expAllowParticipants,
-                          allowPublicAfterEnd: expAllowPublic,
-                          grantedUserEmails: expGrantedEmails,
-                          defaultIncludeUnofficial: expDefUnofficial,
-                          defaultIncludeGuests: expDefGuests,
-                          defaultIncludeDisqualified: expDefDq,
-                        });
-                        if (res.ok && res.data) {
-                          setExpGrantedEmails(res.data.policy.grantedUserEmails.join(", "));
-                        }
-                        return res;
-                      })
-                    }
-                    className="btn btn-primary text-xs"
-                  >
-                    SAVE EXPORT PERMISSIONS
-                  </button>
-                </div>
-              )}
-            </section>
-
-            {/* Standings & Unofficial Teams Display Policy */}
-            <section className="border-2 border-line bg-panel p-6 space-y-4">
-              <div>
-                <h2 className="font-pixel text-sm text-title">🏷️ STANDINGS &amp; UNOFFICIAL TEAMS</h2>
-                <p className="font-term text-sm text-ink/75">
-                  Configure how unofficial and guest teams appear across the Contest Hub, Hall Projector, and Closing-Ceremony Resolver. Unofficial/guest teams show <code className="font-mono">*</code> for rank and <code className="font-mono">(unofficial)</code> / <code className="font-mono">(guest)</code> next to their name, never shift official ranks or First-to-Solve, and still receive regular balloons.
-                </p>
-              </div>
-              {(() => {
-                const officialCount = teams.filter((t) => t.category === "official").length;
-                const unofficialCount = teams.filter((t) => t.category === "unofficial").length;
-                const guestCount = teams.filter((t) => t.category === "guest").length;
-                return (
-                  <p className="font-mono text-[11px] text-ink/70">
-                    Roster breakdown: <strong>{officialCount}</strong> official ·{" "}
-                    <strong>{unofficialCount}</strong> unofficial · <strong>{guestCount}</strong> guest
-                  </p>
-                );
-              })()}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const fd = new FormData(e.currentTarget);
-                  runAction(() => updateIcpcStandingsPolicyAction(contest.slug, fd));
-                }}
-                className="space-y-3 font-mono text-xs"
-              >
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-bold text-ink/80">Contest Hub Default</span>
-                    <select
-                      name="hubDefaultScope"
-                      defaultValue={standingsPolicy.hubDefaultScope}
-                      className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="all">Unofficial (All teams)</option>
-                      <option value="official">Official teams only</option>
-                    </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-bold text-ink/80">Hall Projector Default</span>
-                    <select
-                      name="projectorDefaultScope"
-                      defaultValue={standingsPolicy.projectorDefaultScope}
-                      className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="all">Unofficial (All teams)</option>
-                      <option value="official">Official teams only</option>
-                    </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-bold text-ink/80">Resolver Default</span>
-                    <select
-                      name="resolverDefaultScope"
-                      defaultValue={standingsPolicy.resolverDefaultScope}
-                      className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
-                    >
-                      <option value="official">Official teams only</option>
-                      <option value="all">Unofficial (All teams)</option>
-                    </select>
-                  </label>
-                </div>
-                <label className="flex items-center gap-2 font-bold">
-                  <input
-                    type="checkbox"
-                    name="hubAllowToggle"
-                    defaultChecked={standingsPolicy.hubAllowToggle}
-                  />
-                  Allow contestants/viewers to switch between Official and Unofficial (All) standings on the Contest Hub
-                </label>
-                <p className="text-[11px] text-ink/65">
-                  Tip: You can also override the Hall Projector link directly with <code className="font-mono">?scope=official</code> or <code className="font-mono">?scope=all</code>.
-                </p>
-                <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                  SAVE STANDINGS POLICY
-                </button>
-              </form>
-            </section>
-
-            {/* Post-Contest Practice / Upsolving Mode */}
-            <section className="border-2 border-line bg-panel p-6 space-y-4">
-              <div>
-                <h2 className="font-pixel text-sm text-title">🎓 POST-CONTEST UPSOLVING</h2>
-                <p className="font-term text-sm text-ink/75">
-                  Keep contest problems open for practice submissions after the contest ends (official standings stay locked) and/or link a Codeforces Gym mirror.
-                </p>
-              </div>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const fd = new FormData(e.currentTarget);
-                  runAction(() => updateIcpcUpsolvingPolicyAction(contest.slug, fd));
-                }}
-                className="space-y-3 font-mono text-xs"
-              >
-                <label className="flex items-center gap-2 font-bold">
-                  <input
-                    type="checkbox"
-                    name="upsolvingEnabled"
-                    defaultChecked={upsolvingPolicy.enabled}
-                  />
-                  Keep problems open for post-contest upsolving
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-ink/75">
-                    Codeforces Gym / Polygon URL (optional)
-                  </span>
-                  <input
-                    type="url"
-                    name="upsolvingCodeforcesUrl"
-                    defaultValue={upsolvingPolicy.codeforcesUrl ?? ""}
-                    placeholder="https://codeforces.com/gym/..."
-                    maxLength={300}
-                    className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-ink/75">
-                    Upsolving Banner Note (optional)
-                  </span>
-                  <input
-                    type="text"
-                    name="upsolvingNote"
-                    defaultValue={upsolvingPolicy.note ?? ""}
-                    placeholder="Solutions & editorial posted on Discord!"
-                    maxLength={300}
-                    className="w-full border border-line/50 bg-surface px-2.5 py-1.5 text-xs"
-                  />
-                </label>
-                <button type="submit" disabled={pending} className="btn btn-primary text-xs">
-                  SAVE UPSOLVING SETTINGS
-                </button>
-              </form>
-            </section>
-
-            {/* Post-Contest Team Code & Public Accepted Solutions */}
-            <section className="border-2 border-line bg-panel p-6 sm:p-7 space-y-5 lg:col-span-2">
-              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
-                <div className="space-y-1">
-                  <h2 className="font-pixel text-sm text-title">📦 POST-CONTEST CODE &amp; SOLUTIONS</h2>
-                  <p className="font-term text-base text-ink/75 max-w-2xl">
-                    Control whether teams can view, download (.zip), and import their own IDE workspace files &amp; submissions after the contest ends, and optionally publish Accepted (AC) solutions for learning.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2 font-mono text-xs shrink-0">
-                  <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
-                    <strong>{codeArchiveStats.teamsWithFiles}</strong> teams ·{" "}
-                    <strong>{codeArchiveStats.totalWorkspaceFiles}</strong> IDE files
-                  </span>
-                  <span className="border border-control/75 bg-surface px-3 py-1 text-ink/85">
-                    <strong>{codeArchiveStats.archivedSubmissions}</strong> archived submissions
-                  </span>
-                </div>
-              </div>
-              <form
-                key={`${codeArchivePolicy.allowOwnTeamCode}-${codeArchivePolicy.allowPublicAccepted}`}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const fd = new FormData(e.currentTarget);
-                  runAction(() => updateIcpcCodeArchivePolicyAction(contest.slug, fd));
-                }}
-                className="space-y-4 font-mono text-xs"
-              >
-                <div className="grid gap-3 md:grid-cols-2">
-                  <label className="flex items-start gap-3 border border-control bg-surface p-4 cursor-pointer hover:border-line transition">
-                    <input
-                      type="checkbox"
-                      name="allowOwnTeamCode"
-                      defaultChecked={codeArchivePolicy.allowOwnTeamCode}
-                      className="mt-1 shrink-0"
-                    />
-                    <span className="space-y-1.5">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <strong className="text-xs text-title">
-                          Release each team&apos;s own contest code
-                        </strong>
-                        <span className="border border-control/75 bg-panel px-1.5 py-0.5 text-[10px] font-bold text-ink/80">
-                          {codeArchivePolicy.allowOwnTeamCode
-                            ? contest.status === "ended" || contest.status === "archived"
-                              ? "LIVE NOW"
-                              : "AFTER CONTEST END"
-                            : "OFF"}
-                        </span>
-                      </span>
-                      <span className="block text-[11px] leading-relaxed text-ink/70">
-                        Unlocks the &ldquo;Our Code&rdquo; tab in Contest Hub with their IDE workspace files (including unsubmitted drafts and past snapshots), all submitted solutions, .zip download, and 1-click import to PXL IDE.
-                      </span>
-                    </span>
-                  </label>
-                  <label className="flex items-start gap-3 border border-control bg-surface p-4 cursor-pointer hover:border-line transition">
-                    <input
-                      type="checkbox"
-                      name="allowPublicAccepted"
-                      defaultChecked={codeArchivePolicy.allowPublicAccepted}
-                      className="mt-1 shrink-0"
-                    />
-                    <span className="space-y-1.5">
-                      <span className="flex flex-wrap items-center gap-2">
-                        <strong className="text-xs text-title">
-                          Publish Accepted (AC) solutions publicly
-                        </strong>
-                        <span
-                          className={`border px-1.5 py-0.5 text-[10px] font-bold ${
-                            codeArchivePolicy.allowPublicAccepted
-                              ? contest.status === "ended" || contest.status === "archived"
-                                ? "border-emerald-600/80 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
-                                : "border-amber bg-amber/20 text-ink"
-                              : "border-control/75 bg-panel text-ink/75"
-                          }`}
-                        >
-                          {codeArchivePolicy.allowPublicAccepted
-                            ? contest.status === "ended" || contest.status === "archived"
-                              ? "PUBLIC LIVE"
-                              : "PUBLIC AFTER END"
-                            : "PRIVATE"}
-                        </span>
-                      </span>
-                      <span className="block text-[11px] leading-relaxed text-ink/70">
-                        Lets anyone browse Accepted submissions from non-disqualified teams for post-contest learning. Unsubmitted IDE drafts and non-AC attempts remain strictly private to each team.
-                      </span>
-                    </span>
-                  </label>
-                </div>
-                <div className="pt-1">
-                  <button type="submit" disabled={pending} className="btn btn-primary text-xs px-4 py-2 min-h-9">
-                    SAVE CODE ACCESS SETTINGS
-                  </button>
-                </div>
-              </form>
-            </section>
-          </div>
-        </div>
+        <CeremonyTab
+          contest={contest}
+          problems={problems}
+          teams={teams}
+          ceremonyConfig={ceremonyConfig}
+          initialExportPolicy={initialExportPolicy}
+          standingsPolicy={standingsPolicy}
+          upsolvingPolicy={upsolvingPolicy}
+          codeArchivePolicy={codeArchivePolicy}
+          codeArchiveStats={codeArchiveStats}
+          ceremonyLoading={Boolean(lazySections.loading.ceremony)}
+          ceremonyLoaded={Boolean(lazySections.loaded.ceremony)}
+          ceremonyError={lazySections.errors.ceremony ?? null}
+          onRetryCeremony={() => void ensureSection("ceremony", { force: true })}
+          pending={pending}
+          onRunAction={runAction}
+          onNotify={notify}
+          onSetFlash={setFlash}
+          onRefresh={() => router.refresh()}
+          onOpenBalloonRules={() => jumpToStudioSection("settings", "studio-balloon-rules")}
+        />
       )}
 
       {/* SETTINGS & RECOVERY */}
       {tab === "settings" && (
         <div className="space-y-5">
-          <div className="border border-line/30 bg-panel/70 px-4 py-2.5">
-            <p className="font-mono text-xs text-ink/75">
-              <strong>Settings &amp; Recovery</strong> — Schedule &amp; details, DOMjudge link &amp; IDE policy, penalty/DQ adjustments, and the contest audit log.
-            </p>
-          </div>
-          {/* Sub-View Bar (full-width spacious sections instead of cramped 2-col wall) */}
-          <div className="flex flex-wrap items-center gap-1.5 border-2 border-line bg-panel px-4 py-2.5">
-            {(
-              [
-                ["schedule", "Schedule & Details"],
-                ["policy", "Judge & IDE Policy"],
-                ["adjustments", "Penalty Adjustments"],
-                ["audit", `Audit Log (${auditLog.length})`],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setSettingsView(id)}
-                className={`border px-3 py-1 font-mono text-xs font-bold uppercase transition-colors ${
-                  settingsView === id
-                    ? "border-line bg-acm text-white"
-                    : "border-line/40 bg-surface text-ink hover:border-line"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <SubTabs
+            label="Settings sections"
+            activeId={settingsView}
+            onChange={selectSettingsSub}
+            tabIdPrefix="settings-tab"
+            panelIdPrefix="settings-panel"
+            tabs={[
+              { id: "general", icon: "🗓", label: "General & Schedule" },
+              { id: "registration", icon: "📝", label: "Registration & Format" },
+              { id: "policy", icon: "⚖", label: "Penalties & Policy" },
+              {
+                id: "audit",
+                icon: "📜",
+                label: "Audit Log & Danger",
+                count: lazySections.loaded.audit ? auditLog.length : undefined,
+              },
+            ]}
+          />
 
           {settingsView === "audit" && (
-            <section id="studio-audit-log" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
+            <div id="settings-panel-audit" role="tabpanel" aria-labelledby="settings-tab-audit" className="space-y-5">
+            <section id="studio-audit-log" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-4">
               <div>
-                <h2 className="font-pixel text-sm text-title">CONTEST AUDIT LOG (LATEST {auditLog.length})</h2>
+                <h2 className="font-pixel text-sm text-title">
+                  CONTEST AUDIT LOG{lazySections.loaded.audit ? ` (LATEST ${auditLog.length})` : ""}
+                </h2>
                 <p className="font-term text-base text-ink/70">
                   Append-only record of manual verdicts, overrides, freeze/unfreeze actions, clock shifts, status changes, and team penalty/DQ adjustments.
                 </p>
               </div>
-              {auditLog.length === 0 ? (
+              {lazySections.errors.audit ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{lazySections.errors.audit}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("audit", { force: true })}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : lazySections.loading.audit || !lazySections.loaded.audit ? (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="border border-line/25 bg-surface px-4 py-6 text-center font-mono text-xs text-ink/65"
+                >
+                  Loading contest audit log…
+                </p>
+              ) : auditLog.length === 0 ? (
                 <p className="border border-line/25 bg-surface px-4 py-6 text-center font-mono text-xs text-ink/65">
                   No critical judge or admin actions recorded yet for this contest.
                 </p>
@@ -6384,48 +5664,94 @@ export function AdminContestStudio({
                 </div>
               )}
             </section>
+
+            {/* Danger Zone · Delete Contest */}
+            <section className="rounded-[2px] border-2 border-signal bg-panel p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
+                  <p className="font-term text-sm text-ink/70">
+                    Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
+                    {contest.domjudgeContestId
+                      ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
+                      : ""}
+                  </p>
+                </div>
+                {!confirmDeleteOpen && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={() => {
+                      setDeleteSlugInput("");
+                      setConfirmDeleteOpen(true);
+                    }}
+                    className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
+                  >
+                    DELETE CONTEST
+                  </button>
+                )}
+              </div>
+
+              {confirmDeleteOpen && (
+                <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
+                  <p className="font-term text-sm text-ink">
+                    Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={deleteSlugInput}
+                      onChange={(e) => setDeleteSlugInput(e.target.value)}
+                      placeholder={contest.slug}
+                      autoComplete="off"
+                      className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        setConfirmDeleteOpen(false);
+                        setDeleteSlugInput("");
+                      }}
+                      className="btn btn-ghost text-xs"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pending || deleteSlugInput.trim() !== contest.slug}
+                      onClick={() =>
+                        start(async () => {
+                          try {
+                            const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
+                            if (res.ok) {
+                              router.push("/icpc");
+                              router.refresh();
+                            } else {
+                              setFlash({ kind: "err", text: res.error });
+                            }
+                          } catch (err) {
+                            setFlash({
+                              kind: "err",
+                              text: err instanceof Error ? err.message : "Could not delete contest.",
+                            });
+                          }
+                        })
+                      }
+                      className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
+                    >
+                      {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+            </div>
           )}
 
-          {/* Contest Details & Schedule */}
-          {settingsView === "schedule" && (() => {
-            const draftStartMs = (() => {
-              if (!editStartsAtLocal) return contestStartsAtMs;
-              const d = new Date(editStartsAtLocal);
-              return Number.isNaN(d.getTime()) ? contestStartsAtMs : d.getTime();
-            })();
-            const parsedDurDraft = Number(editDurationInput);
-            const draftDurationMin =
-              editDurationInput.trim() !== "" && Number.isFinite(parsedDurDraft)
-                ? Math.max(15, Math.min(1440, Math.round(parsedDurDraft)))
-                : currentDurationMin;
-            const draftEndMs = draftStartMs + draftDurationMin * 60_000;
-            const maxDraftFreezeMin = Math.min(300, Math.max(0, draftDurationMin - 1));
-            const parsedFreezeDraft = Number(editFreezeInput);
-            const draftFreezeMin =
-              editFreezeInput.trim() !== "" && Number.isFinite(parsedFreezeDraft)
-                ? Math.max(0, Math.min(maxDraftFreezeMin, Math.round(parsedFreezeDraft)))
-                : contest.freezeMinutesBeforeEnd;
-            const draftFreezeAtIso =
-              editFreezeMode === "at_time" && editFreezeAtLocal
-                ? (() => {
-                    const d = new Date(editFreezeAtLocal);
-                    return Number.isNaN(d.getTime()) ? null : d.toISOString();
-                  })()
-                : null;
-            const draftFreezeResolved = resolveScheduledFreezeStartMs(
-              draftEndMs,
-              editFreezeMode === "duration" ? draftFreezeMin : 0,
-              draftFreezeAtIso,
-            );
-            const draftFreezeEffMin = computeEffectiveFreezeMinutes(
-              draftEndMs,
-              draftFreezeResolved.freezeStartsAtMs,
-            );
-
-            return (
-          <div className="space-y-5">
-          {/* Format & Registration (Simple Team / Solo / Both + Linked Arena Form) */}
-          <section id="studio-format-registration" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-4">
+          {/* Registration & Format (Simple Team / Solo / Both + Linked Arena Form) */}
+          {settingsView === "registration" && (
+          <div id="settings-panel-registration" role="tabpanel" aria-labelledby="settings-tab-registration">
+          <section id="studio-format-registration" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-pixel text-sm text-title">FORMAT &amp; REGISTRATION</h2>
@@ -6621,7 +5947,25 @@ export function AdminContestStudio({
                   >
                     {pending ? "Creating…" : "+ Create & link registration form"}
                   </Button>
-                  {availableForms.length > 0 && (
+                  {lazySections.errors.forms ? (
+                    <span
+                      role="alert"
+                      className="inline-flex items-center gap-2 border border-signal/50 bg-signal/10 px-2.5 py-1.5 font-mono text-xs text-rose-800 dark:text-rose-200"
+                    >
+                      <span>{lazySections.errors.forms}</span>
+                      <button
+                        type="button"
+                        onClick={() => void ensureSection("forms", { force: true })}
+                        className="font-bold underline"
+                      >
+                        Retry
+                      </button>
+                    </span>
+                  ) : lazySections.loading.forms || !lazySections.loaded.forms ? (
+                    <span role="status" aria-live="polite" className="font-mono text-xs text-ink/65">
+                      Loading existing forms…
+                    </span>
+                  ) : availableForms.length > 0 ? (
                     <select
                       aria-label="Link existing Arena Form"
                       defaultValue=""
@@ -6641,66 +5985,93 @@ export function AdminContestStudio({
                         </option>
                       ))}
                     </select>
-                  )}
+                  ) : null}
                 </div>
               )}
             </div>
 
-            <div className="border-t border-line-soft pt-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-term text-sm font-semibold uppercase text-ink/75">
-                    Promote in top banner
-                  </p>
-                  {contest.promoteInBanner &&
-                    (contest.status === "scheduled" || contest.status === "running") && (
-                      <Badge tone="success" className="uppercase">
-                        Active
-                      </Badge>
-                    )}
-                </div>
-                <p className="font-mono text-xs text-ink/65">
-                  {contest.status === "scheduled" || contest.status === "running"
-                    ? "Shows a slim 1-line heads-up in the single site-wide banner slot. Auto-hides once a student registers, dismisses it, or registration closes."
-                    : "Available once the contest is Scheduled or Live (always off for drafts and ended contests so internal tests never leak site-wide)."}
-                </p>
-                {!canGlobalManage && (
+            <div className="border-t border-line-soft pt-4">
+              {canGlobalManage ? (
+                <Switch
+                  checked={optPromoteBanner}
+                  disabled={
+                    !optPromoteBanner &&
+                    contest.status !== "scheduled" &&
+                    contest.status !== "running"
+                  }
+                  saving={settingsSwitchState.promoteInBanner.status === "saving"}
+                  saved={settingsSwitchState.promoteInBanner.status === "saved"}
+                  error={settingsSwitchState.promoteInBanner.error}
+                  label={
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <span>Promote in top banner</span>
+                      {optPromoteBanner &&
+                        (contest.status === "scheduled" || contest.status === "running") && (
+                          <Badge tone="success" className="uppercase">
+                            Active
+                          </Badge>
+                        )}
+                    </span>
+                  }
+                  description={
+                    contest.status === "scheduled" || contest.status === "running"
+                      ? "Shows a slim 1-line heads-up in the single site-wide banner slot. Auto-hides once a student registers, dismisses it, or registration closes."
+                      : "Available once the contest is Scheduled or Live (always off for drafts and ended contests so internal tests never leak site-wide)."
+                  }
+                  onChange={(next) => void toggleContestBoolSetting("promoteInBanner", next)}
+                />
+              ) : (
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-title">Promote in top banner</p>
                   <p className="font-mono text-[11px] text-ink/60">
                     Requires global <code>icpc.manage</code> permission to toggle the site-wide top banner.
                   </p>
-                )}
-              </div>
-              {canGlobalManage && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={
-                    pending ||
-                    (!contest.promoteInBanner &&
-                      contest.status !== "scheduled" &&
-                      contest.status !== "running")
-                  }
-                  aria-pressed={contest.promoteInBanner}
-                  onClick={() =>
-                    runAction(() =>
-                      updateIcpcContestSettingsAction(contest.slug, {
-                        promoteInBanner: !contest.promoteInBanner,
-                      }),
-                    )
-                  }
-                >
-                  {pending
-                    ? "Saving…"
-                    : contest.promoteInBanner
-                      ? "Remove from banner"
-                      : "Promote in top banner"}
-                </Button>
+                </div>
               )}
             </div>
           </section>
+          </div>
+          )}
 
-          <section id="studio-schedule" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
+          {/* Contest Details & Schedule */}
+          {settingsView === "general" && (() => {
+            const draftStartMs = (() => {
+              if (!editStartsAtLocal) return contestStartsAtMs;
+              const d = new Date(editStartsAtLocal);
+              return Number.isNaN(d.getTime()) ? contestStartsAtMs : d.getTime();
+            })();
+            const parsedDurDraft = Number(editDurationInput);
+            const draftDurationMin =
+              editDurationInput.trim() !== "" && Number.isFinite(parsedDurDraft)
+                ? Math.max(15, Math.min(1440, Math.round(parsedDurDraft)))
+                : currentDurationMin;
+            const draftEndMs = draftStartMs + draftDurationMin * 60_000;
+            const maxDraftFreezeMin = Math.min(300, Math.max(0, draftDurationMin - 1));
+            const parsedFreezeDraft = Number(editFreezeInput);
+            const draftFreezeMin =
+              editFreezeInput.trim() !== "" && Number.isFinite(parsedFreezeDraft)
+                ? Math.max(0, Math.min(maxDraftFreezeMin, Math.round(parsedFreezeDraft)))
+                : contest.freezeMinutesBeforeEnd;
+            const draftFreezeAtIso =
+              editFreezeMode === "at_time" && editFreezeAtLocal
+                ? (() => {
+                    const d = new Date(editFreezeAtLocal);
+                    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+                  })()
+                : null;
+            const draftFreezeResolved = resolveScheduledFreezeStartMs(
+              draftEndMs,
+              editFreezeMode === "duration" ? draftFreezeMin : 0,
+              draftFreezeAtIso,
+            );
+            const draftFreezeEffMin = computeEffectiveFreezeMinutes(
+              draftEndMs,
+              draftFreezeResolved.freezeStartsAtMs,
+            );
+
+            return (
+          <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" className="space-y-5">
+          <section id="studio-schedule" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">CONTEST DETAILS &amp; SCHEDULE</h2>
               <p className="font-term text-base text-ink/70">
@@ -6964,9 +6335,16 @@ export function AdminContestStudio({
             );
           })()}
 
-          {/* Team Penalty, Category & Disqualification Adjustments */}
-          {settingsView === "adjustments" && (
-          <section id="studio-adjustments" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
+          {/* Balloon Delivery Rules, Team Penalty Adjustments & Judge Policy (under Penalties & Policy) */}
+          {settingsView === "policy" && (
+          <div id="settings-panel-policy" role="tabpanel" aria-labelledby="settings-tab-policy" className="space-y-5">
+          <BalloonRulesCard
+            contestSlug={contest.slug}
+            initialRules={contest.balloonRules}
+            pending={pending}
+            onRunAction={runAction}
+          />
+          <section id="studio-adjustments" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
               <p className="font-term text-base text-ink/70">
@@ -7179,11 +6557,9 @@ export function AdminContestStudio({
               </div>
             )}
           </section>
-          )}
 
           {/* Judge & Contest Policy */}
-          {settingsView === "policy" && (
-          <section className="rounded-[2px] border-2 border-line-soft bg-panel p-6 space-y-5">
+          <section className="rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-pixel text-sm text-title">Judge Link &amp; Contest Policy</h2>
@@ -7200,6 +6576,38 @@ export function AdminContestStudio({
 
             <div id="studio-domjudge-link" className="scroll-mt-24 space-y-2">
               <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
+              {lazySections.errors.domjudge ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 border border-signal/50 bg-signal/10 px-3 py-2 font-mono text-xs text-rose-800 dark:text-rose-200"
+                >
+                  <span>{lazySections.errors.domjudge}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("domjudge", { force: true })}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : lazySections.loading.domjudge ? (
+                <p role="status" aria-live="polite" className="font-mono text-xs text-ink/70">
+                  Checking DOMjudge status &amp; contests…
+                </p>
+              ) : domjudge.configured && domjudge.skipped && canGlobalManage ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border border-line/35 bg-surface px-3 py-2 font-mono text-xs text-ink/75">
+                  <span>Native PXL is active — DOMjudge backup is on standby.</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void ensureSection("domjudge", { force: true })}
+                  >
+                    Check DOMjudge &amp; list contests
+                  </Button>
+                </div>
+              ) : null}
               {!canGlobalManage ? (
                 <p className="font-mono text-sm text-ink/80">
                   {contest.domjudgeContestId ?? "Not linked (requires global ICPC manager)"}
@@ -7250,7 +6658,15 @@ export function AdminContestStudio({
                       <button
                         type="button"
                         disabled={pending || !domjudge.ok}
-                        title={!domjudge.ok ? "DOMjudge backend must be online first" : undefined}
+                        title={
+                          lazySections.loading.domjudge
+                            ? "Checking DOMjudge status…"
+                            : domjudge.skipped
+                              ? "Click 'Check DOMjudge & list contests' above first"
+                              : !domjudge.ok
+                                ? "DOMjudge backend must be online first"
+                                : undefined
+                        }
                         onClick={() => setConfirmCreateDj(true)}
                         className="btn btn-ghost text-xs"
                       >
@@ -7459,54 +6875,36 @@ export function AdminContestStudio({
               );
             })()}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Post-AC Re-Submissions</p>
-                <p className="font-term text-sm text-ink/70">
-                  {contest.blockPostAcSubmissions
+            <div className="border-t border-line-soft pt-4">
+              <Switch
+                checked={optBlockPostAc}
+                saving={settingsSwitchState.blockPostAcSubmissions.status === "saving"}
+                saved={settingsSwitchState.blockPostAcSubmissions.status === "saved"}
+                error={settingsSwitchState.blockPostAcSubmissions.error}
+                label="Block Post-AC Re-Submissions"
+                description={
+                  optBlockPostAc
                     ? "Blocked: once a team has an Accepted verdict on a problem, further submissions on that problem are rejected."
-                    : "Allowed with warning (ICPC default): teams get a confirmation warning, and later WA/TLE runs never revoke AC or add penalty."}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() =>
-                  runAction(() =>
-                    updateIcpcContestSettingsAction(contest.slug, {
-                      blockPostAcSubmissions: !contest.blockPostAcSubmissions,
-                    }),
-                  )
+                    : "Allowed with warning (ICPC default): teams get a confirmation warning, and later WA/TLE runs never revoke AC or add penalty."
                 }
-                className={`btn text-xs ${contest.blockPostAcSubmissions ? "btn-primary" : "btn-ghost"}`}
-              >
-                {contest.blockPostAcSubmissions ? "ALLOW WITH WARNING" : "BLOCK AFTER ACCEPTED"}
-              </button>
+                onChange={(next) => void toggleContestBoolSetting("blockPostAcSubmissions", next)}
+              />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
-              <div>
-                <p className="font-term text-base font-semibold">Contestant Submission Details</p>
-                <p className="font-term text-sm text-ink/70">
-                  {contest.showSubmissionDetails
+            <div className="border-t border-line-soft pt-4">
+              <Switch
+                checked={optShowSubDetails}
+                saving={settingsSwitchState.showSubmissionDetails.status === "saving"}
+                saved={settingsSwitchState.showSubmissionDetails.status === "saved"}
+                error={settingsSwitchState.showSubmissionDetails.error}
+                label="Show Contestant Submission Details"
+                description={
+                  optShowSubDetails
                     ? "Enabled: teams can open their own submissions (code, verdict, time/memory, per-testcase status & sample I/O only — subject to the Policy Engine). Judges & admins always have full access."
-                    : "Disabled for teams: contestants only see verdict rows. Judges & admins still have full submission inspection access."}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() =>
-                  runAction(() =>
-                    updateIcpcContestSettingsAction(contest.slug, {
-                      showSubmissionDetails: !contest.showSubmissionDetails,
-                    }),
-                  )
+                    : "Disabled for teams: contestants only see verdict rows. Judges & admins still have full submission inspection access."
                 }
-                className={`btn text-xs ${contest.showSubmissionDetails ? "btn-primary" : "btn-ghost"}`}
-              >
-                {contest.showSubmissionDetails ? "HIDE FROM CONTESTANTS" : "SHOW TO CONTESTANTS"}
-              </button>
+                onChange={(next) => void toggleContestBoolSetting("showSubmissionDetails", next)}
+              />
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line/30 pt-4">
@@ -7619,89 +7017,7 @@ export function AdminContestStudio({
               </div>
             </div>
           </section>
-          )}
-
-          {/* Danger Zone · Delete Contest */}
-          {settingsView === "schedule" && (
-          <section className="border-2 border-signal bg-panel p-6 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="font-pixel text-xs text-signal">DANGER ZONE · DELETE CONTEST</p>
-                <p className="font-term text-sm text-ink/70">
-                  Permanently removes this contest, its teams, passcodes, balloons, and uploaded problem files from Arena.
-                  {contest.domjudgeContestId
-                    ? ` (DOMjudge's API does not expose contest deletion, so "${contest.domjudgeContestId}" remains archived in DOMjudge.)`
-                    : ""}
-                </p>
-              </div>
-              {!confirmDeleteOpen && (
-                <button
-                  type="button"
-                  disabled={pending}
-                  onClick={() => {
-                    setDeleteSlugInput("");
-                    setConfirmDeleteOpen(true);
-                  }}
-                  className="border-2 border-signal bg-signal/10 px-3 py-1.5 font-mono text-xs font-bold text-signal hover:bg-signal hover:text-white"
-                >
-                  DELETE CONTEST
-                </button>
-              )}
-            </div>
-
-            {confirmDeleteOpen && (
-              <div className="space-y-2 border-2 border-signal bg-signal/10 p-3">
-                <p className="font-term text-sm text-ink">
-                  Type <span className="font-mono font-bold text-signal">{contest.slug}</span> to confirm permanent deletion:
-                </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={deleteSlugInput}
-                    onChange={(e) => setDeleteSlugInput(e.target.value)}
-                    placeholder={contest.slug}
-                    autoComplete="off"
-                    className="min-w-48 flex-1 border-2 border-signal bg-surface px-3 py-1.5 font-mono text-sm"
-                  />
-                  <button
-                    type="button"
-                    disabled={pending}
-                    onClick={() => {
-                      setConfirmDeleteOpen(false);
-                      setDeleteSlugInput("");
-                    }}
-                    className="btn btn-ghost text-xs"
-                  >
-                    CANCEL
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pending || deleteSlugInput.trim() !== contest.slug}
-                    onClick={() =>
-                      start(async () => {
-                        try {
-                          const res = await deleteIcpcContestAction(contest.slug, deleteSlugInput);
-                          if (res.ok) {
-                            router.push("/icpc");
-                            router.refresh();
-                          } else {
-                            setFlash({ kind: "err", text: res.error });
-                          }
-                        } catch (err) {
-                          setFlash({
-                            kind: "err",
-                            text: err instanceof Error ? err.message : "Could not delete contest.",
-                          });
-                        }
-                      })
-                    }
-                    className="border-2 border-signal bg-signal px-3 py-1.5 font-mono text-xs font-bold text-white disabled:opacity-40"
-                  >
-                    {pending ? "DELETING..." : "CONFIRM PERMANENT DELETE"}
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
+          </div>
           )}
         </div>
       )}
@@ -7716,311 +7032,6 @@ export function AdminContestStudio({
           onClose={() => setSelectedTeamId(null)}
           onTeamUpdated={() => router.refresh()}
         />
-      )}
-    </div>
-  );
-}
-
-function StudioLiveClock({
-  status,
-  startsAtIso,
-  endsAtIso,
-  freezeStartsAtIso,
-  serverNowMs,
-  onBoundaryCrossed,
-}: {
-  status: StudioContest["status"];
-  startsAtIso: string;
-  endsAtIso: string;
-  freezeStartsAtIso?: string | null;
-  serverNowMs: number;
-  onBoundaryCrossed: () => void;
-}) {
-  const [nowMs, setNowMs] = useState(serverNowMs);
-  const offsetRef = useRef(0);
-  const refreshedKeyRef = useRef("");
-  const startMs = Date.parse(startsAtIso);
-  const endMs = Date.parse(endsAtIso);
-  const freezeMs = freezeStartsAtIso ? Date.parse(freezeStartsAtIso) : Number.NaN;
-
-  useEffect(() => {
-    offsetRef.current = serverNowMs - Date.now();
-    const t = setTimeout(() => setNowMs(serverNowMs), 0);
-    return () => clearTimeout(t);
-  }, [serverNowMs]);
-
-  const onBoundaryCrossedRef = useRef(onBoundaryCrossed);
-  useEffect(() => {
-    onBoundaryCrossedRef.current = onBoundaryCrossed;
-  }, [onBoundaryCrossed]);
-
-  useEffect(() => {
-    if (status !== "scheduled" && status !== "running") return;
-    const freezeArmedFromBefore = Number.isFinite(freezeMs) && serverNowMs < freezeMs;
-    const id = setInterval(() => {
-      if (document.hidden) return;
-      const now = Date.now() + offsetRef.current;
-      setNowMs(now);
-      if (status === "scheduled" && now >= startMs) {
-        const key = `start:${startsAtIso}`;
-        if (refreshedKeyRef.current !== key) {
-          refreshedKeyRef.current = key;
-          onBoundaryCrossedRef.current();
-        }
-      } else if (status === "running" && now >= endMs) {
-        const key = `end:${endsAtIso}`;
-        if (refreshedKeyRef.current !== key) {
-          refreshedKeyRef.current = key;
-          onBoundaryCrossedRef.current();
-        }
-      } else if (status === "running" && freezeArmedFromBefore && now >= freezeMs) {
-        const key = `freeze:${freezeStartsAtIso}`;
-        if (refreshedKeyRef.current !== key) {
-          refreshedKeyRef.current = key;
-          onBoundaryCrossedRef.current();
-        }
-      }
-    }, 1_000);
-    return () => clearInterval(id);
-  }, [status, startsAtIso, endsAtIso, freezeStartsAtIso, startMs, endMs, freezeMs, serverNowMs]);
-
-  const label =
-    status === "draft"
-      ? "DRAFT · NOT SCHEDULED"
-      : status === "ended"
-        ? "CONTEST ENDED"
-        : status === "archived"
-          ? "ARCHIVED"
-          : status === "running"
-            ? nowMs < endMs
-              ? `REMAINING ${formatHubCountdown(endMs - nowMs)}`
-              : "CONTEST ENDED"
-            : nowMs < startMs
-              ? `STARTS IN ${formatHubCountdown(startMs - nowMs)}`
-              : nowMs < endMs
-                ? `REMAINING ${formatHubCountdown(endMs - nowMs)}`
-                : "CONTEST ENDED";
-
-  return (
-    <div
-      className={`border-2 border-line px-4 py-2.5 text-right font-mono ${
-        status === "running"
-          ? "bg-console text-phosphor"
-          : status === "scheduled"
-            ? "bg-sky/20 text-ink"
-            : status === "ended"
-              ? "bg-amber/20 text-ink"
-              : "bg-surface text-ink/75"
-      }`}
-    >
-      <p className="text-[10px] uppercase tracking-wider opacity-75">Contest Clock</p>
-      <p className="text-base font-bold tracking-tight">⏱ {label}</p>
-    </div>
-  );
-}
-
-const UNASSIGNED_LAB = "Unassigned Lab";
-const CHECKIN_ONLINE_MS = 5 * 60 * 1000;
-
-function LabCheckInGrid({
-  teams,
-  serverNowMs,
-  onRefresh,
-  onSelectTeam,
-}: {
-  teams: StudioTeam[];
-  serverNowMs: number;
-  onRefresh: () => void;
-  onSelectTeam: (teamId: string) => void;
-}) {
-  const [presenceFilter, setPresenceFilter] = useState<"all" | "missing" | "online" | "seen">("all");
-  const [labFilter, setLabFilter] = useState<string>("ALL");
-
-  let onlineCount = 0;
-  let seenEarlierCount = 0;
-  const allLabsSet = new Set<string>();
-  const statesByTeamId = new Map<string, { state: "online" | "seen" | "missing"; labName: string }>();
-
-  for (const t of teams) {
-    const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
-    const state: "online" | "seen" | "missing" = !Number.isFinite(seenMs)
-      ? "missing"
-      : serverNowMs - seenMs <= CHECKIN_ONLINE_MS
-        ? "online"
-        : "seen";
-    if (state === "online") onlineCount++;
-    else if (state === "seen") seenEarlierCount++;
-
-    const labName = t.lab?.trim() || UNASSIGNED_LAB;
-    allLabsSet.add(labName);
-    statesByTeamId.set(t.id, { state, labName });
-  }
-
-  const effectiveLabFilter = labFilter !== "ALL" && allLabsSet.has(labFilter) ? labFilter : "ALL";
-  const byLab = new Map<string, StudioTeam[]>();
-  for (const t of teams) {
-    const meta = statesByTeamId.get(t.id)!;
-    if (presenceFilter !== "all" && meta.state !== presenceFilter) continue;
-    if (effectiveLabFilter !== "ALL" && meta.labName !== effectiveLabFilter) continue;
-    const list = byLab.get(meta.labName) ?? [];
-    list.push(t);
-    byLab.set(meta.labName, list);
-  }
-
-  const notCheckedInCount = teams.length - onlineCount - seenEarlierCount;
-  const allLabs = Array.from(allLabsSet).sort((a, b) => {
-    if (a === UNASSIGNED_LAB) return 1;
-    if (b === UNASSIGNED_LAB) return -1;
-    return a.localeCompare(b, undefined, { numeric: true });
-  });
-
-  const labEntries = Array.from(byLab.entries())
-    .sort(([a], [b]) => {
-      if (a === UNASSIGNED_LAB) return 1;
-      if (b === UNASSIGNED_LAB) return -1;
-      return a.localeCompare(b, undefined, { numeric: true });
-    })
-    .map(([labName, labTeams]) => [
-      labName,
-      [...labTeams].sort((a, b) => {
-        const sa = a.seat?.trim() || "";
-        const sb = b.seat?.trim() || "";
-        if (!sa && !sb) return a.name.localeCompare(b.name);
-        if (!sa) return 1;
-        if (!sb) return -1;
-        return sa.localeCompare(sb, undefined, { numeric: true });
-      }),
-    ] as const);
-
-  return (
-    <div id="studio-checkin" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="font-pixel text-sm text-title">LIVE LAB CHECK-IN DESK</h3>
-          <p className="font-term text-sm text-ink/70">
-            Teams light up automatically on sign-in. Click any desk to inspect team details, submissions, and questions.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
-          <button
-            type="button"
-            onClick={() => setPresenceFilter("all")}
-            className={`border px-2 py-1 ${
-              presenceFilter === "all" ? "border-line bg-acm text-white font-bold" : "border-line/40 bg-surface text-ink"
-            }`}
-          >
-            ALL ({teams.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresenceFilter("online")}
-            className={`border px-2 py-1 ${
-              presenceFilter === "online"
-                ? "border-line bg-acm text-white font-bold"
-                : "border-phosphor/60 bg-phosphor/15 text-ink"
-            }`}
-          >
-            ● {onlineCount} ONLINE
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresenceFilter("seen")}
-            className={`border px-2 py-1 ${
-              presenceFilter === "seen"
-                ? "border-line bg-acm text-white font-bold"
-                : "border-amber/60 bg-amber/15 text-ink"
-            }`}
-          >
-            ● {seenEarlierCount} SEEN
-          </button>
-          <button
-            type="button"
-            onClick={() => setPresenceFilter("missing")}
-            className={`border px-2 py-1 ${
-              presenceFilter === "missing"
-                ? "border-signal bg-signal text-white font-bold"
-                : "border-line/40 bg-surface text-ink/80"
-            }`}
-          >
-            ○ {notCheckedInCount} NOT CHECKED IN
-          </button>
-          {allLabs.length > 1 && (
-            <select
-              value={effectiveLabFilter}
-              onChange={(e) => setLabFilter(e.target.value)}
-              className="border border-line/50 bg-surface px-2 py-1 font-mono text-xs"
-            >
-              <option value="ALL">All Labs</option>
-              {allLabs.map((l) => (
-                <option key={l} value={l}>
-                  {l}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="button" onClick={onRefresh} className="btn btn-ghost text-xs">
-            REFRESH
-          </button>
-        </div>
-      </div>
-
-      {labEntries.length === 0 ? (
-        <p className="py-4 text-center font-term text-sm text-ink/65">
-          No teams match this check-in filter.
-        </p>
-      ) : (
-        <div className="space-y-4">
-          {labEntries.map(([labName, labTeams]) => (
-            <div key={labName} className="space-y-2">
-              <p className="font-mono text-xs font-bold uppercase text-ink/75">
-                {labName} ({labTeams.length})
-              </p>
-              <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
-                {labTeams.map((t) => {
-                  const seenMs = t.lastSeenAt ? Date.parse(t.lastSeenAt) : Number.NaN;
-                  const state = !Number.isFinite(seenMs)
-                    ? "missing"
-                    : serverNowMs - seenMs <= CHECKIN_ONLINE_MS
-                      ? "online"
-                      : "seen";
-                  const cardCls =
-                    state === "online"
-                      ? "border-phosphor/60 bg-phosphor/15 hover:border-line"
-                      : state === "seen"
-                        ? "border-amber/60 bg-amber/15 hover:border-line"
-                        : "border-line/30 bg-surface/60 opacity-85 hover:border-line hover:opacity-100";
-                  const dotCls =
-                    state === "online"
-                      ? "bg-phosphor"
-                      : state === "seen"
-                        ? "bg-amber"
-                        : "bg-ink/30";
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => onSelectTeam(t.id)}
-                      className={`border-2 px-2.5 py-2 text-left transition-colors ${cardCls}`}
-                      title={
-                        Number.isFinite(seenMs)
-                          ? `${t.name} · Last seen ${new Date(seenMs).toLocaleTimeString()} · Click for details`
-                          : `${t.name} · Not checked in yet · Click for details`
-                      }
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-mono text-[11px] font-bold">
-                          {t.seat || "No seat"}
-                        </span>
-                        <span className={`inline-block h-2 w-2 rounded-full ${dotCls}`} />
-                      </div>
-                      <p className="truncate font-term text-sm font-semibold">{t.name}</p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
       )}
     </div>
   );

@@ -1,12 +1,43 @@
-export type StudioTab = "overview" | "problems" | "teams" | "roles" | "ceremony" | "settings";
+export type StudioTab =
+  | "overview"
+  | "infra"
+  | "problems"
+  | "teams"
+  | "roles"
+  | "ceremony"
+  | "settings";
 
 export const VALID_STUDIO_TABS = new Set<StudioTab>([
   "overview",
+  "infra",
   "problems",
   "teams",
   "roles",
   "ceremony",
   "settings",
+]);
+
+export type InfraSubTab = "engine" | "topology" | "ops" | "safeguards";
+export type ProblemsSubTab = "problemset" | "import";
+export type TeamsSubTab = "roster" | "import" | "checkin";
+export type RolesSubTab = "staff" | "permissions" | "notifications";
+export type SettingsSubTab = "general" | "registration" | "policy" | "audit";
+
+export const VALID_INFRA_SUB_TABS = new Set<InfraSubTab>([
+  "engine",
+  "topology",
+  "ops",
+  "safeguards",
+]);
+
+export const VALID_PROBLEMS_SUB_TABS = new Set<ProblemsSubTab>(["problemset", "import"]);
+export const VALID_TEAMS_SUB_TABS = new Set<TeamsSubTab>(["roster", "import", "checkin"]);
+export const VALID_ROLES_SUB_TABS = new Set<RolesSubTab>(["staff", "permissions", "notifications"]);
+export const VALID_SETTINGS_SUB_TABS = new Set<SettingsSubTab>([
+  "general",
+  "registration",
+  "policy",
+  "audit",
 ]);
 
 const VALID_STUDIO_ANCHOR_RE = /^studio-[a-z0-9-]+$/;
@@ -17,6 +48,36 @@ export function parseStudioTab(raw: string | null | undefined): StudioTab | null
   return VALID_STUDIO_TABS.has(raw as StudioTab) ? (raw as StudioTab) : null;
 }
 
+/** Parse an arbitrary query string sub-tab value for the Infrastructure tab. */
+export function parseInfraSubTab(raw: string | null | undefined): InfraSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_INFRA_SUB_TABS.has(trimmed as InfraSubTab) ? (trimmed as InfraSubTab) : null;
+}
+
+/** Parse an arbitrary query string sub-tab value for the Settings tab (including legacy names). */
+export function parseSettingsSubTab(raw: string | null | undefined): SettingsSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "schedule") return "general";
+  if (trimmed === "adjustments") return "policy";
+  return VALID_SETTINGS_SUB_TABS.has(trimmed as SettingsSubTab) ? (trimmed as SettingsSubTab) : null;
+}
+
+/** Parse an arbitrary query string sub-tab value for the Problems tab. */
+export function parseProblemsSubTab(raw: string | null | undefined): ProblemsSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_PROBLEMS_SUB_TABS.has(trimmed as ProblemsSubTab) ? (trimmed as ProblemsSubTab) : null;
+}
+
+/** Parse an arbitrary query string sub-tab value for the Teams tab. */
+export function parseTeamsSubTab(raw: string | null | undefined): TeamsSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_TEAMS_SUB_TABS.has(trimmed as TeamsSubTab) ? (trimmed as TeamsSubTab) : null;
+}
+
 /** Validate a deep-link anchor id (e.g. "studio-teams-import") so untrusted query values are ignored. */
 export function parseStudioAnchor(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -24,17 +85,96 @@ export function parseStudioAnchor(raw: string | null | undefined): string | null
   return VALID_STUDIO_ANCHOR_RE.test(trimmed) ? trimmed : null;
 }
 
+const LEGACY_INFRA_ANCHOR_SUB: Record<string, InfraSubTab> = {
+  "studio-native-engine": "engine",
+  "studio-workers-section": "engine",
+  "studio-topology": "topology",
+  "studio-cluster-topology": "topology",
+  "studio-native-ops": "ops",
+  "studio-safeguards": "safeguards",
+  "studio-contest-day-mode": "safeguards",
+  "studio-scaling-limits": "safeguards",
+  "studio-domjudge-ops": "safeguards",
+};
+
+const SETTINGS_ANCHOR_SUB: Record<string, SettingsSubTab> = {
+  "studio-schedule": "general",
+  "studio-format-registration": "registration",
+  "studio-domjudge-link": "policy",
+  "studio-adjustments": "policy",
+  "studio-balloon-rules": "policy",
+  "studio-audit-log": "audit",
+};
+
+/**
+ * Resolve legacy `?tab=overview&anchor=studio-*` and `?tab=ceremony&anchor=studio-balloon-rules`
+ * links that moved into dedicated tabs & sub-tabs.
+ */
+export function resolveLegacyStudioTarget(
+  tab: StudioTab,
+  anchorId?: string | null,
+  explicitSub?: string | null,
+): {
+  tab: StudioTab;
+  infraSub: InfraSubTab | null;
+  settingsSub?: SettingsSubTab | null;
+  anchorId: string | null;
+} {
+  const safeAnchor = parseStudioAnchor(anchorId);
+  const mappedInfraSub = safeAnchor ? (LEGACY_INFRA_ANCHOR_SUB[safeAnchor] ?? null) : null;
+  if (mappedInfraSub && (tab === "overview" || tab === "infra")) {
+    return {
+      tab: "infra",
+      infraSub: mappedInfraSub,
+      anchorId: safeAnchor,
+    };
+  }
+  // Legacy Balloon Delivery Rules moved from Ceremony -> Settings -> Penalties & Policy.
+  if (safeAnchor === "studio-balloon-rules" && (tab === "ceremony" || tab === "settings" || tab === "overview")) {
+    return {
+      tab: "settings",
+      infraSub: null,
+      settingsSub: "policy",
+      anchorId: safeAnchor,
+    };
+  }
+  if (tab === "settings") {
+    const mappedSettingsSub = safeAnchor ? (SETTINGS_ANCHOR_SUB[safeAnchor] ?? null) : null;
+    const resolvedSettingsSub = mappedSettingsSub ?? parseSettingsSubTab(explicitSub);
+    return {
+      tab: "settings",
+      infraSub: null,
+      ...(resolvedSettingsSub ? { settingsSub: resolvedSettingsSub } : {}),
+      anchorId: safeAnchor,
+    };
+  }
+  return {
+    tab,
+    infraSub: tab === "infra" ? parseInfraSubTab(explicitSub) : null,
+    anchorId: safeAnchor,
+  };
+}
+
 /** Build a deep link into a specific Admin Studio tab/section (optionally marking arrival from Contest Flow). */
 export function buildStudioDeepLink(
   slug: string,
   tab: StudioTab,
   anchorId?: string,
-  options?: { fromFlow?: boolean },
+  options?: { fromFlow?: boolean; sub?: string },
 ): string {
+  const resolved = resolveLegacyStudioTarget(tab, anchorId, options?.sub);
   const qs = new URLSearchParams();
-  qs.set("tab", tab);
-  const safeAnchor = parseStudioAnchor(anchorId);
-  if (safeAnchor) qs.set("anchor", safeAnchor);
+  qs.set("tab", resolved.tab);
+  const subParam =
+    resolved.infraSub ??
+    resolved.settingsSub ??
+    (resolved.tab === "problems"
+      ? parseProblemsSubTab(options?.sub)
+      : resolved.tab === "teams"
+        ? parseTeamsSubTab(options?.sub)
+        : null);
+  if (subParam) qs.set("sub", subParam);
+  if (resolved.anchorId) qs.set("anchor", resolved.anchorId);
   if (options?.fromFlow) qs.set("from", "flow");
   return `/icpc/${encodeURIComponent(slug)}/admin?${qs.toString()}`;
 }
@@ -96,6 +236,7 @@ export type StudioFlowInput = {
     freezeMinutesBeforeEnd: number;
     projectorKey: string | null;
     domjudgeContestId: string | null;
+    judgeBackend?: "native" | "domjudge" | "shadow";
     startsAtIso: string;
     endsAtIso: string;
   };
@@ -128,6 +269,7 @@ export type StudioFlowInput = {
   domjudge: {
     configured: boolean;
     ok: boolean;
+    skipped?: boolean;
     activeJudgehosts: number;
     totalJudgehosts: number;
     pendingSubmissions: number;
@@ -255,61 +397,77 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
       ? REQUIRED_ARENA_LANGUAGES.filter((id) => !enabledLangIds.has(id))
       : [];
 
+  const isPureNative = contest.judgeBackend === "native";
+  const djSkipped = isPureNative || Boolean(domjudge.skipped);
+
   let djHealthStatus: FlowStepStatus = "done";
-  let djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
-  if (!domjudge.configured) {
-    djHealthStatus = "blocker";
-    djHealthDetail = "DOMjudge API credentials are not configured on this server (Coolify env vars).";
-  } else if (!domjudge.ok) {
-    djHealthStatus = "blocker";
-    djHealthDetail = "DOMjudge API is unreachable right now. Check pxl-domjudge in Coolify.";
-  } else if (domjudge.telemetryError) {
-    djHealthStatus = "warning";
-    djHealthDetail = "DOMjudge responded, but queue/judgehost telemetry timed out. Run a fresh health check.";
-  } else if (domjudge.activeJudgehosts === 0) {
-    djHealthStatus = "blocker";
-    djHealthDetail =
-      domjudge.totalJudgehosts === 0
-        ? "0 judgehosts registered — submissions will stay PENDING until a judgehost connects."
-        : `0/${domjudge.totalJudgehosts} judgehosts online — enable or start a judgehost before launch.`;
-  } else if (missingLangs.length > 0) {
-    djHealthStatus = "warning";
-    djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts online, but missing Arena submit language(s): ${missingLangs.join(", ")}.`;
+  let djHealthDetail = djSkipped
+    ? "Native PXL judge engine active — optional DOMjudge backup is on standby."
+    : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
+  if (!djSkipped) {
+    if (!domjudge.configured) {
+      djHealthStatus = "blocker";
+      djHealthDetail = "DOMjudge API credentials are not configured on this server (Coolify env vars).";
+    } else if (!domjudge.ok) {
+      djHealthStatus = "blocker";
+      djHealthDetail = "DOMjudge API is unreachable right now. Check pxl-domjudge in Coolify.";
+    } else if (domjudge.telemetryError) {
+      djHealthStatus = "warning";
+      djHealthDetail = "DOMjudge responded, but queue/judgehost telemetry timed out. Run a fresh health check.";
+    } else if (domjudge.activeJudgehosts === 0) {
+      djHealthStatus = "blocker";
+      djHealthDetail =
+        domjudge.totalJudgehosts === 0
+          ? "0 judgehosts registered — submissions will stay PENDING until a judgehost connects."
+          : `0/${domjudge.totalJudgehosts} judgehosts online — enable or start a judgehost before launch.`;
+    } else if (missingLangs.length > 0) {
+      djHealthStatus = "warning";
+      djHealthDetail = `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehosts online, but missing Arena submit language(s): ${missingLangs.join(", ")}.`;
+    }
   }
 
   const stepDjHealth: FlowStep = {
     id: "domjudge-health",
     phase: "setup",
     order: 1,
-    title: "Verify DOMjudge & active judgehosts",
-    why: "Submissions stay stuck on PENDING if DOMjudge is unreachable or has 0 active judgehosts.",
+    title: djSkipped ? "Verify judge engine & workers" : "Verify DOMjudge & active judgehosts",
+    why: djSkipped
+      ? "Native PXL workers grade submissions directly without needing DOMjudge."
+      : "Submissions stay stuck on PENDING if DOMjudge is unreachable or has 0 active judgehosts.",
     status: djHealthStatus,
     detail: djHealthDetail,
     launchBlocker: djHealthStatus === "blocker",
-    primaryAction:
-      djHealthStatus === "done"
+    primaryAction: djSkipped
+      ? { kind: "tab", tab: "infra", anchorId: "studio-native-engine", label: "INSPECT ENGINE →" }
+      : djHealthStatus === "done"
         ? { kind: "health", label: "RE-CHECK HEALTH" }
         : !domjudge.configured
           ? { kind: "health", label: "CHECK HEALTH" }
-          : { kind: "tab", tab: "overview", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
+          : { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
     secondaryAction:
-      djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
+      !djSkipped && djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
   };
 
   let djLinkStatus: FlowStepStatus = "done";
-  let djLinkDetail = `Linked & verified in DOMjudge (${contest.domjudgeContestId}).`;
-  if (!contest.domjudgeContestId) {
-    djLinkStatus = "blocker";
-    djLinkDetail = "No DOMjudge Contest ID linked yet. Click + CREATE IN DOMJUDGE or link an existing one.";
-  } else if (domjudge.ok && domjudge.contestLinkStatus === "not_found") {
-    djLinkStatus = "blocker";
-    djLinkDetail = `DOMjudge contest "${contest.domjudgeContestId}" was not found. Clear & recreate or fix the ID.`;
-  } else if (domjudge.ok && domjudge.contestLinkStatus === "error") {
-    djLinkStatus = "warning";
-    djLinkDetail = `Could not verify DOMjudge contest "${contest.domjudgeContestId}" right now.`;
-  } else if (!domjudge.ok) {
-    djLinkStatus = "warning";
-    djLinkDetail = `Contest ID "${contest.domjudgeContestId}" is saved, but DOMjudge is offline so it could not be verified.`;
+  let djLinkDetail = djSkipped
+    ? contest.domjudgeContestId
+      ? `Native PXL primary · optional backup DOMjudge ID "${contest.domjudgeContestId}" saved.`
+      : "Not required on pure Native PXL contests."
+    : `Linked & verified in DOMjudge (${contest.domjudgeContestId}).`;
+  if (!djSkipped) {
+    if (!contest.domjudgeContestId) {
+      djLinkStatus = "blocker";
+      djLinkDetail = "No DOMjudge Contest ID linked yet. Click + CREATE IN DOMJUDGE or link an existing one.";
+    } else if (domjudge.ok && domjudge.contestLinkStatus === "not_found") {
+      djLinkStatus = "blocker";
+      djLinkDetail = `DOMjudge contest "${contest.domjudgeContestId}" was not found. Clear & recreate or fix the ID.`;
+    } else if (domjudge.ok && domjudge.contestLinkStatus === "error") {
+      djLinkStatus = "warning";
+      djLinkDetail = `Could not verify DOMjudge contest "${contest.domjudgeContestId}" right now.`;
+    } else if (!domjudge.ok) {
+      djLinkStatus = "warning";
+      djLinkDetail = `Contest ID "${contest.domjudgeContestId}" is saved, but DOMjudge is offline so it could not be verified.`;
+    }
   }
 
   const stepDjLink: FlowStep = {
@@ -558,9 +716,9 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     },
     secondaryAction: {
       kind: "tab",
-      tab: "ceremony",
+      tab: "settings",
       anchorId: "studio-balloon-rules",
-      label: "CEREMONY & BALLOONS",
+      label: "BALLOON RULES",
     },
   };
 
@@ -648,7 +806,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     launchBlocker: false,
     primaryAction:
       domjudge.pressure === "critical"
-        ? { kind: "tab", tab: "overview", anchorId: "studio-domjudge-ops", label: "CHECK JUDGE QUEUE →" }
+        ? { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "CHECK JUDGE QUEUE →" }
         : inFreezeWindow && !contest.isFrozen
           ? { kind: "tab", tab: "overview", anchorId: "studio-live-controls", label: "FREEZE SCOREBOARD →" }
           : balloonSummary.unclaimed > 0

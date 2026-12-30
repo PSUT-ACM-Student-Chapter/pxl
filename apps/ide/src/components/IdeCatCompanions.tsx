@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button } from "@pxl/ui";
 import { Dialog } from "@pxl/ui/Dialog";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
 import {
   CAT_IDS,
   CAT_OUTFIT_IDS,
@@ -921,6 +922,7 @@ export function useIdeCatController({
   const petCat = useCallback(() => {
     const cur = activeRef.current;
     if (!cur || cur.phase === "leaving") return;
+    captureIdeEvent("ide_pet_interacted", { action: "pet", pet: cur.isBo ? "bo" : cur.cat });
     setBubbleX(motionRef.current.x);
     setBubbleSeq((s) => s + 1);
 

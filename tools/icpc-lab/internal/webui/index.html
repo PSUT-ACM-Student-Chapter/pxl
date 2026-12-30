@@ -501,6 +501,121 @@
     .lab-edge-flow { animation: lab-topo-flow var(--flow-dur, 1.8s) linear infinite; }
     [data-topo-item="1"]:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
     @media (prefers-reduced-motion: reduce) { .lab-edge-flow { animation: none; } }
+
+    /* Zero-repo manifest dropzone, quick presets, Arena switches & advanced drawer */
+    [hidden] { display: none !important; }
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+      padding: 16px 18px;
+      margin-bottom: 16px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+    .dropzone.show { display: flex; }
+    .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); }
+    .preset-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .preset-strip-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-right: 4px;
+    }
+    .preset-btn { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
+    .preset-btn.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+    button.preset-btn.active:not(:disabled):hover,
+    button.topo-btn[aria-pressed="true"]:not(:disabled):hover {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--on-accent);
+      filter: brightness(1.06);
+    }
+    .arena-ctrl-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 11px 14px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .playbook-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .adv-toggle {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .adv-panel {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .adv-section-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .num-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+      gap: 8px;
+    }
+    .num-field {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .num-field input[type="number"], .num-field select {
+      font: inherit;
+      font-size: 12.5px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      width: 100%;
+    }
   </style>
 </head>
 <body>
@@ -516,6 +631,8 @@
       <div class="header-actions">
         <span class="pill" id="arenaPill"><span class="dot" aria-hidden="true"></span><span id="arenaPillText">Arena: checking</span></span>
         <span class="pill" id="runPill"><span class="dot" aria-hidden="true"></span><span id="runPillText">Idle</span></span>
+        <input id="manifestFileInput" type="file" accept=".json,application/json" hidden />
+        <button type="button" id="btnLoadManifest" class="soft" title="Load or switch a .lab-manifest.json file (no repo needed)">Load Manifest</button>
         <button type="button" id="btnStartStop" class="primary">Start Load</button>
         <button type="button" id="btnReset" class="soft" title="Clear counters and charts">Reset</button>
         <button type="button" id="btnTheme" class="soft" aria-pressed="false">Dark mode</button>
@@ -525,8 +642,16 @@
     <div id="disconnectBanner" class="banner err" role="alert">
       <span><strong>Connection lost to local lab server.</strong> Waiting to reconnect automatically...</span>
     </div>
-    <div id="manifestBanner" class="banner warn">
-      <span><strong>No test contest loaded yet.</strong> Run <code>./tools/icpc-lab/start-lab.sh</code> to seed a contest and connect automatically.</span>
+    <div id="manifestBanner" class="dropzone" role="region" aria-label="Load manifest without cloning repo">
+      <div>
+        <div style="font-weight:700;font-size:14px;margin-bottom:2px;">Connect a Staging or Local Contest (Zero Repo Needed)</div>
+        <div style="font-size:13px;color:var(--muted);">
+          Drop <code>.lab-manifest.json</code> here — export it in 1 click from Staging Arena → <strong>Admin → Load-Test Studio</strong>, or start locally with <code>./tools/icpc-lab/start-lab.sh</code>.
+        </div>
+      </div>
+      <div class="row">
+        <button type="button" id="btnDropzonePick" class="primary">Choose .lab-manifest.json</button>
+      </div>
     </div>
     <div id="breakingBanner" class="banner" role="alert"></div>
 
@@ -539,6 +664,33 @@
 
     <!-- TAB 1: OVERVIEW & LOAD -->
     <section id="tab-overview" class="panel" role="tabpanel" aria-labelledby="tabbtn-overview">
+      <!-- 1-Click Quick Presets Strip -->
+      <div class="preset-strip" role="group" aria-label="Quick load test presets">
+        <span class="preset-strip-label">Quick Presets</span>
+        <button type="button" class="preset-btn" aria-pressed="false" data-scenario="quick_smoke" data-preset-pill="quick_smoke">Quick Smoke (30)</button>
+        <button type="button" class="preset-btn" aria-pressed="false" data-scenario="steady_regional" data-preset-pill="steady_regional">Steady Regional</button>
+        <button type="button" class="preset-btn" aria-pressed="false" data-scenario="kickoff_300" data-preset-pill="kickoff_300">300-Team Kickoff</button>
+        <button type="button" class="preset-btn" aria-pressed="false" data-scenario="freeze_surge_300" data-preset-pill="freeze_surge_300">Freeze Surge (300)</button>
+        <button type="button" class="preset-btn" aria-pressed="false" data-scenario="ide_storm" data-preset-pill="ide_storm">IDE Storm</button>
+        <button type="button" class="preset-btn" aria-pressed="false" data-scenario="push_to_break" data-preset-pill="push_to_break">Find Breaking Point</button>
+      </div>
+
+      <!-- Live Target Arena Mode & Scaling Switches (Staging / LAN only) -->
+      <div id="arenaCtrlBar" class="arena-ctrl-bar" hidden>
+        <div>
+          <strong style="font-size:13px;">Target Arena Controls (Staging / LAN)</strong>
+          <div id="arenaCtrlNote" style="font-size:12px;color:var(--muted);">Flip Arena modes live during a load test to see immediate impact on the canvas.</div>
+        </div>
+        <div class="row">
+          <button type="button" class="topo-btn" aria-pressed="false" data-arena-ctrl="contest_day_mode" data-arena-val="true">Contest Day ON</button>
+          <button type="button" class="topo-btn soft" aria-pressed="false" data-arena-ctrl="contest_day_mode" data-arena-val="false">Contest Day OFF</button>
+          <button type="button" class="topo-btn" aria-pressed="false" data-arena-ctrl="scaling_preset" data-arena-val="large">Scaling: 200–300</button>
+          <button type="button" class="topo-btn soft" aria-pressed="false" data-arena-ctrl="scaling_preset" data-arena-val="standard">Scaling: Standard</button>
+          <button type="button" id="btnArenaProtection" class="topo-btn" aria-pressed="false" data-arena-ctrl="protection_mode" data-arena-val="toggle">Protection: Toggle</button>
+          <button type="button" class="topo-btn soft" data-arena-ctrl="prewarm" data-arena-val="true">Pre-Warm</button>
+        </div>
+      </div>
+
       <div class="card topo-card" id="topoCard">
         <div class="topo-head">
           <div>
@@ -614,6 +766,14 @@
         </div>
       </div>
 
+      <!-- Playbook Benchmark Strip (visible when ETag polling or PDF fetches are active) -->
+      <div id="playbookStrip" class="playbook-strip" hidden>
+        <span class="pill" id="pillEtag"><span class="dot" aria-hidden="true"></span><span id="pillEtagText">ETag 304: —</span></span>
+        <span class="pill" id="pillPollLat"><span class="dot" aria-hidden="true"></span><span id="pillPollLatText">State/Board p95: —</span></span>
+        <span class="pill" id="pillPdf"><span class="dot" aria-hidden="true"></span><span id="pillPdfText">Kickoff PDFs: 0</span></span>
+        <span class="pill" id="pillBridge" hidden><span class="dot" aria-hidden="true"></span><span>Live Bridge → Staging Arena</span></span>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <h2>Live Traffic Controls</h2>
@@ -656,6 +816,74 @@
             <button type="button" data-burst="freeze_panic" title="Simulates last-10-minute rush with many WA and TLE submissions">Freeze Panic Burst</button>
             <button type="button" data-burst="ide_storm" title="Sends 40 public IDE runs to test overload protection">Public IDE Storm</button>
           </div>
+
+          <div class="adv-toggle">
+            <span style="font-size:12.5px;color:var(--muted);">Verdict mix, ETag polling, PDF kickoff, LAN split &amp; Auto-Ramp limits</span>
+            <button type="button" id="btnAdvToggle" class="topo-btn soft" aria-expanded="false" aria-controls="advPanel">Advanced Settings</button>
+          </div>
+
+          <div id="advPanel" class="adv-panel" hidden>
+            <div>
+              <div class="row" style="margin-bottom:6px;">
+                <span class="adv-section-title" style="margin-bottom:0;">Verdict Corpus Mix (Weights)</span>
+                <span class="spacer"></span>
+                <button type="button" class="topo-btn soft" data-mix-preset="balanced">Balanced</button>
+                <button type="button" class="topo-btn soft" data-mix-preset="heavy_tle">Heavy TLE/CPU</button>
+                <button type="button" class="topo-btn soft" data-mix-preset="compile_storm">Compile Storm</button>
+              </div>
+              <div class="num-grid">
+                <label class="num-field">AC <input id="mixAC" type="number" min="0" max="100" value="50" /></label>
+                <label class="num-field">WA <input id="mixWA" type="number" min="0" max="100" value="20" /></label>
+                <label class="num-field">TLE <input id="mixTLE" type="number" min="0" max="100" value="8" /></label>
+                <label class="num-field">MLE <input id="mixMLE" type="number" min="0" max="100" value="4" /></label>
+                <label class="num-field">RTE <input id="mixRTE" type="number" min="0" max="100" value="5" /></label>
+                <label class="num-field">CE <input id="mixCE" type="number" min="0" max="100" value="5" /></label>
+              </div>
+            </div>
+
+            <div>
+              <div class="adv-section-title">300-Team Playbook, Retries &amp; Routing</div>
+              <div class="num-grid">
+                <label class="num-field">ETag Poll (sec)
+                  <select id="selPollSec">
+                    <option value="0">Off</option>
+                    <option value="5">Every 5s</option>
+                    <option value="10">Every 10s</option>
+                    <option value="15">Every 15s</option>
+                  </select>
+                </label>
+                <label class="num-field">Hidden-Tab SSE % <input id="numHiddenTab" type="number" min="0" max="100" value="0" /></label>
+                <label class="num-field">Dup Retry % <input id="numDupRetry" type="number" min="0" max="50" value="5" /></label>
+                <label class="num-field" id="fldLanSplit" hidden>LAN Split % <input id="numLanSplit" type="number" min="0" max="100" value="0" /></label>
+              </div>
+              <div class="row" style="margin-top:8px;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                  <input id="chkFetchPdf" type="checkbox" />
+                  <span>Kickoff Statement PDF Download Wave</span>
+                </label>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+                  <input id="chkReuseMemo" type="checkbox" />
+                  <span>Reuse Memoized Submissions</span>
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <div class="adv-section-title">Auto-Ramp SLO Thresholds</div>
+              <div class="num-grid">
+                <label class="num-field">Step (subs/m) <input id="rampStep" type="number" min="5" max="300" value="40" /></label>
+                <label class="num-field">Interval (sec) <input id="rampInt" type="number" min="5" max="120" value="15" /></label>
+                <label class="num-field">Max Rate <input id="rampMax" type="number" min="60" max="2400" value="1200" /></label>
+                <label class="num-field">Max p99 (ms) <input id="rampP99" type="number" min="500" max="60000" value="8000" /></label>
+                <label class="num-field">Max Err % <input id="rampErr" type="number" min="0.1" max="50" step="0.5" value="2" /></label>
+              </div>
+            </div>
+
+            <div class="row">
+              <button type="button" id="btnApplyAdv" class="primary topo-btn">Apply Advanced Settings</button>
+              <span class="hint" style="margin-top:0;">Applied live without restarting active streams.</span>
+            </div>
+          </div>
         </div>
 
         <div class="card">
@@ -681,6 +909,34 @@
         <h2>One-Click Game-Day Scenarios</h2>
         <p class="sub">Pick a realistic contest situation — PXL Lab configures the load and starts automatically.</p>
         <div class="grid-3" style="margin-bottom:0;">
+          <div class="scenario-card" data-scenario-card="quick_smoke">
+            <div>
+              <h3>Quick 30-Team Smoke</h3>
+              <p>30 subs/min, 30 SSE spectators, 15 IDE runs/min, 10s ETag polling — fast end-to-end sanity drill.</p>
+            </div>
+            <button type="button" data-scenario="quick_smoke">Run Smoke Test</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="kickoff_300">
+            <div>
+              <h3>300-Team Kickoff Spike</h3>
+              <p>Playbook benchmark: 180 subs/min, 300 spectators, 100 IDE runs/min, kickoff PDF wave, 25% hidden-tab SSE, ETag polling.</p>
+            </div>
+            <button type="button" data-scenario="kickoff_300" class="primary">Run 300-Team Drill</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="freeze_surge_300">
+            <div>
+              <h3>Final-Hour Freeze Surge</h3>
+              <p>300 teams, 260 subs/min heavy WA/TLE mix + immediate freeze-panic burst to test judge queue drain.</p>
+            </div>
+            <button type="button" data-scenario="freeze_surge_300">Run Freeze Surge</button>
+          </div>
+          <div class="scenario-card" data-scenario-card="ide_storm">
+            <div>
+              <h3>Public IDE Storm</h3>
+              <p>240 IDE runs/min + immediate burst to verify IDE pool isolation and clean 503 overload protection.</p>
+            </div>
+            <button type="button" data-scenario="ide_storm">Run IDE Storm</button>
+          </div>
           <div class="scenario-card" data-scenario-card="steady_regional">
             <div>
               <h3>Steady Regional Contest</h3>
@@ -691,7 +947,7 @@
           <div class="scenario-card" data-scenario-card="minute_zero_rush">
             <div>
               <h3>Minute 0:00 Stampede</h3>
-              <p>220 subs/min plus an immediate simultaneous burst across all contest teams.</p>
+              <p>220 subs/min plus an immediate simultaneous burst across all contest teams and PDF kickoff wave.</p>
             </div>
             <button type="button" data-scenario="minute_zero_rush">Run Scenario</button>
           </div>
@@ -964,6 +1220,61 @@
         }
       });
 
+      // Manifest upload (Zero-Repo flow: click or drag-and-drop .lab-manifest.json)
+      let advDirty = false;
+      async function uploadManifestFile(file) {
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) {
+          showToast("Manifest file exceeds 2 MiB limit");
+          return;
+        }
+        $("btnDropzonePick").disabled = true;
+        try {
+          const text = await file.text();
+          let parsed;
+          try {
+            parsed = JSON.parse(text);
+          } catch (_) {
+            showToast("Invalid JSON file — expected .lab-manifest.json");
+            return;
+          }
+          const r = await apiPost("/api/manifest", parsed, $("btnLoadManifest"));
+          if (r) {
+            wasManifestLoaded = false;
+            advDirty = false;
+            showToast("Connected to " + (r.contestSlug || "contest") + " (" + r.teamCount + " teams)");
+            pollState();
+          }
+        } catch (err) {
+          showToast("Failed to read manifest: " + err.message);
+        } finally {
+          $("btnDropzonePick").disabled = false;
+        }
+      }
+      function openManifestPicker() {
+        $("manifestFileInput").value = "";
+        $("manifestFileInput").click();
+      }
+      $("btnLoadManifest").addEventListener("click", openManifestPicker);
+      $("btnDropzonePick").addEventListener("click", openManifestPicker);
+      $("manifestFileInput").addEventListener("change", (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (f) uploadManifestFile(f);
+      });
+      const dz = $("manifestBanner");
+      dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("dragover"); });
+      dz.addEventListener("dragleave", (e) => {
+        if (!e.relatedTarget || !dz.contains(e.relatedTarget)) {
+          dz.classList.remove("dragover");
+        }
+      });
+      dz.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dz.classList.remove("dragover");
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) uploadManifestFile(f);
+      });
+
       // Start / Stop / Reset
       $("btnStartStop").addEventListener("click", async () => {
         if (latestState && latestState.running) {
@@ -979,6 +1290,80 @@
         pollState();
       });
 
+      // Advanced settings drawer + mix presets
+      const MIX_PRESETS = {
+        balanced: { ac: 50, wa: 20, tle: 8, mle: 4, rte: 5, ce: 5 },
+        heavy_tle: { ac: 20, wa: 25, tle: 35, mle: 8, rte: 7, ce: 5 },
+        compile_storm: { ac: 20, wa: 15, tle: 5, mle: 5, rte: 10, ce: 45 },
+      };
+      $("btnAdvToggle").addEventListener("click", () => {
+        const open = $("advPanel").hidden;
+        $("advPanel").hidden = !open;
+        $("btnAdvToggle").setAttribute("aria-expanded", String(open));
+        $("btnAdvToggle").textContent = open ? "Hide Advanced" : "Advanced Settings";
+      });
+      ["mixAC", "mixWA", "mixTLE", "mixMLE", "mixRTE", "mixCE", "selPollSec", "numHiddenTab", "numDupRetry", "numLanSplit", "chkFetchPdf", "chkReuseMemo", "rampStep", "rampInt", "rampMax", "rampP99", "rampErr"].forEach((id) => {
+        $(id).addEventListener("input", () => { advDirty = true; });
+        $(id).addEventListener("change", () => { advDirty = true; });
+      });
+      document.querySelectorAll("[data-mix-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const p = MIX_PRESETS[btn.dataset.mixPreset];
+          if (!p) return;
+          $("mixAC").value = p.ac;
+          $("mixWA").value = p.wa;
+          $("mixTLE").value = p.tle;
+          $("mixMLE").value = p.mle;
+          $("mixRTE").value = p.rte;
+          $("mixCE").value = p.ce;
+          advDirty = true;
+          showToast("Mix preset loaded — click Apply Advanced Settings");
+        });
+      });
+
+      function buildConfigFromUI(changedId) {
+        const base = JSON.parse(JSON.stringify((latestState && latestState.config) || {}));
+        base.autoRamp = base.autoRamp || {};
+        base.mix = base.mix || {};
+        base.autoRamp.enabled = $("chkRamp").checked;
+        if (!base.autoRamp.enabled || changedId === "slSubs") {
+          base.subsPerMin = Number($("slSubs").value);
+        }
+        base.spectatorCount = Number($("slSpec").value);
+        base.ideRunsPerMin = Number($("slIde").value);
+        if (changedId === "adv") {
+          base.mix.ac = Math.max(0, Number($("mixAC").value) || 0);
+          base.mix.wa = Math.max(0, Number($("mixWA").value) || 0);
+          base.mix.tle = Math.max(0, Number($("mixTLE").value) || 0);
+          base.mix.mle = Math.max(0, Number($("mixMLE").value) || 0);
+          base.mix.rte = Math.max(0, Number($("mixRTE").value) || 0);
+          base.mix.ce = Math.max(0, Number($("mixCE").value) || 0);
+          base.pollIntervalSec = Math.max(0, Number($("selPollSec").value) || 0);
+          base.hiddenTabPct = Math.max(0, Math.min(100, Number($("numHiddenTab").value) || 0));
+          base.dupRetryPct = Math.max(0, Math.min(50, Number($("numDupRetry").value) || 0));
+          base.targetRatioLanPct = Math.max(0, Math.min(100, Number($("numLanSplit").value) || 0));
+          base.fetchPdf = Boolean($("chkFetchPdf").checked);
+          base.reuseMemo = Boolean($("chkReuseMemo").checked);
+          base.autoRamp.stepSubsPerMin = Math.max(5, Number($("rampStep").value) || 40);
+          base.autoRamp.stepIntervalSec = Math.max(5, Number($("rampInt").value) || 15);
+          base.autoRamp.maxSubsPerMin = Math.max(60, Number($("rampMax").value) || 1200);
+          base.autoRamp.maxP99VerdictMs = Math.max(500, Number($("rampP99").value) || 8000);
+          base.autoRamp.maxErrorRatePct = Math.max(0.1, Number($("rampErr").value) || 2.0);
+        }
+        return base;
+      }
+
+      $("btnApplyAdv").addEventListener("click", async () => {
+        clearTimeout(sliderTimer);
+        const myEpoch = ++configEpoch;
+        const r = await apiPost("/api/config", buildConfigFromUI("adv"), $("btnApplyAdv"));
+        if (r) {
+          advDirty = false;
+          showToast("Advanced traffic settings applied");
+        }
+        if (myEpoch === configEpoch) pollState();
+      });
+
       // Live sliders with drag-guard and Auto-Ramp coordination
       function pushConfigSoon(changedId) {
         if (!latestState || !latestState.config) return;
@@ -992,15 +1377,7 @@
         $("valIde").textContent = $("slIde").value + " / min";
         clearTimeout(sliderTimer);
         sliderTimer = setTimeout(async () => {
-          const base = JSON.parse(JSON.stringify(latestState.config));
-          base.autoRamp = base.autoRamp || {};
-          base.autoRamp.enabled = $("chkRamp").checked;
-          if (!base.autoRamp.enabled || changedId === "slSubs") {
-            base.subsPerMin = Number($("slSubs").value);
-          }
-          base.spectatorCount = Number($("slSpec").value);
-          base.ideRunsPerMin = Number($("slIde").value);
-          await apiPost("/api/config", base);
+          await apiPost("/api/config", buildConfigFromUI(changedId));
           if (myEpoch === configEpoch) pollState();
         }, 180);
       }
@@ -1015,7 +1392,7 @@
       });
       $("chkRamp").addEventListener("change", () => pushConfigSoon("chkRamp"));
 
-      // Burst, scenario, chaos buttons
+      // Burst, scenario, chaos & staging Arena control buttons
       document.querySelectorAll("[data-burst]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const r = await apiPost("/api/burst", { kind: btn.dataset.burst }, btn);
@@ -1025,11 +1402,29 @@
       });
       document.querySelectorAll("[data-scenario]").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          clearTimeout(sliderTimer);
+          configEpoch++;
           const r = await apiPost("/api/scenario", { preset: btn.dataset.scenario }, btn);
           if (r) {
+            advDirty = false;
             showToast("Scenario started");
             switchTab("overview", false);
           }
+          pollState();
+        });
+      });
+      document.querySelectorAll("[data-arena-ctrl]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const action = btn.dataset.arenaCtrl;
+          let value = btn.dataset.arenaVal;
+          if (value === "true") value = true;
+          else if (value === "false") value = false;
+          else if (value === "toggle") {
+            const cur = latestState && latestState.arenaControl && latestState.arenaControl.protectionMode;
+            value = cur === true ? false : true;
+          }
+          const r = await apiPost("/api/arena-control", { action, value }, btn);
+          if (r) showToast(r.message || ("Updated Arena: " + action));
           pollState();
         });
       });
@@ -1204,10 +1599,45 @@
         }
 
         // Disable burst/scenario/zombie start controls cleanly when no manifest is loaded
+        $("btnLoadManifest").disabled = Boolean(s.running);
         document.querySelectorAll("[data-burst], [data-scenario]").forEach((b) => { b.disabled = !loaded; });
         document.querySelectorAll("[data-scenario-card]").forEach((c) => {
           c.classList.toggle("active-scenario", Boolean(s.running && s.activeScenario && c.dataset.scenarioCard === s.activeScenario));
         });
+        document.querySelectorAll("[data-preset-pill]").forEach((b) => {
+          const active = Boolean(s.running && s.activeScenario && b.dataset.presetPill === s.activeScenario);
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", String(active));
+        });
+
+        // Live Target Arena controls (staging / LAN manifests with labControlToken)
+        const hasCtrl = Boolean(loaded && m.hasArenaControl);
+        $("arenaCtrlBar").hidden = !hasCtrl;
+        if (hasCtrl) {
+          const ac = s.arenaControl || {};
+          const parts = [];
+          if (typeof ac.contestDayMode === "boolean") parts.push("Contest Day: " + (ac.contestDayMode ? "ON" : "OFF"));
+          if (ac.scalingPreset) parts.push("Scaling: " + ac.scalingPreset);
+          if (typeof ac.protectionMode === "boolean") parts.push("Protection: " + (ac.protectionMode ? "ON" : "OFF"));
+          $("arenaCtrlNote").textContent = parts.length
+            ? parts.join(" · ") + (ac.lastMessage ? " — " + ac.lastMessage : "")
+            : "Flip Arena modes live during a load test to see immediate impact on the canvas.";
+          document.querySelectorAll("[data-arena-ctrl]").forEach((btn) => {
+            const act = btn.dataset.arenaCtrl;
+            const val = btn.dataset.arenaVal;
+            if (act === "contest_day_mode") {
+              btn.setAttribute("aria-pressed", String(typeof ac.contestDayMode === "boolean" && String(ac.contestDayMode) === val));
+            } else if (act === "scaling_preset") {
+              btn.setAttribute("aria-pressed", String(Boolean(ac.scalingPreset && ac.scalingPreset === val)));
+            } else if (act === "protection_mode") {
+              const on = ac.protectionMode === true;
+              btn.setAttribute("aria-pressed", String(on));
+              btn.textContent = typeof ac.protectionMode === "boolean"
+                ? ("Protection: " + (on ? "ON" : "OFF"))
+                : "Protection: Toggle";
+            }
+          });
+        }
 
         const bpEl = $("breakingBanner");
         if (s.breakingPoint) {
@@ -1238,9 +1668,51 @@
         $("kpiAccuracy").textContent = acc;
         $("kpiErrors").textContent = (st.errorRatePct || 0).toFixed(2) + "% errors · " + (st.ideShed503 || 0) + " IDE runs paused";
 
-        // Sync sliders only when user isn't dragging and no newer edit is pending
+        // Playbook Benchmark Strip (ETag 304, /state & /scoreboard p95, PDFs, live Arena bridge)
+        const showPlaybook = Boolean(
+          (st.pollRequests || 0) > 0 ||
+          (st.pdfRequests || 0) > 0 ||
+          (s.config && ((s.config.pollIntervalSec || 0) > 0 || s.config.fetchPdf)) ||
+          m.hasTelemetryBridge
+        );
+        $("playbookStrip").hidden = !showPlaybook;
+        if (showPlaybook) {
+          if ((st.pollRequests || 0) > 0) {
+            const cond = st.lowChurnPollCond || 0;
+            const hit = Number(st.lowChurnCacheHitPct || 0);
+            if (cond < 10) {
+              setPill("pillEtag", "pillEtagText", "warn", "ETag 304: warming (" + cond + "/10)");
+            } else {
+              setPill("pillEtag", "pillEtagText", hit >= 90 ? "ok" : "err", "ETag 304: " + hit.toFixed(1) + "% (" + (st.lowChurnPoll304 || 0) + "/" + cond + ")");
+            }
+            const worstP95 = Math.max(st.stateP95Ms || 0, st.scoreboardP95Ms || 0);
+            const latCls = (st.readPollErrors || 0) > 0 || worstP95 > 150 ? "err" : "ok";
+            setPill("pillPollLat", "pillPollLatText", latCls, "State " + (st.stateP95Ms || 0) + "ms · Board " + (st.scoreboardP95Ms || 0) + "ms p95");
+          } else {
+            setPill("pillEtag", "pillEtagText", "", "ETag 304: waiting");
+            setPill("pillPollLat", "pillPollLatText", "", "State/Board p95: waiting");
+          }
+          const pdfCls = (st.pdfErrors || 0) > 0 ? "err" : (st.pdfRequests || 0) > 0 ? "ok" : "";
+          setPill("pillPdf", "pillPdfText", pdfCls, "Kickoff PDFs: " + (st.pdfRequests || 0) + ((st.pdfErrors || 0) > 0 ? " (" + st.pdfErrors + " err)" : ""));
+          $("pillBridge").hidden = !m.hasTelemetryBridge;
+          if (m.hasTelemetryBridge) {
+            const tb = s.telemetryBridge || {};
+            const hasSent = Boolean(tb.lastSentAt);
+            const cls = !hasSent ? "" : tb.lastOk ? "ok" : "err";
+            const txt = !hasSent
+              ? "Bridge Ready → Staging Arena"
+              : tb.lastOk
+                ? "Live Bridge → Staging Arena"
+                : "Bridge Error (" + (tb.lastError || "failed") + ")";
+            $("pillBridge").className = "pill" + (cls ? " " + cls : "");
+            $("pillBridge").lastElementChild.textContent = txt;
+          }
+        }
+
+        // Sync sliders & advanced controls only when user isn't editing and no newer edit is pending
         const ramping = Boolean(s.config && s.config.autoRamp && s.config.autoRamp.enabled);
         $("rampHint").hidden = !ramping;
+        $("fldLanSplit").hidden = !m.lanUrl;
         if (!sliderPointerActive && expectedEpoch === configEpoch && s.config) {
           if (s.config.subsPerMin > Number($("slSubs").max)) $("slSubs").max = String(s.config.subsPerMin);
           if (s.config.spectatorCount > Number($("slSpec").max)) $("slSpec").max = String(s.config.spectatorCount);
@@ -1252,6 +1724,27 @@
           $("slIde").value = s.config.ideRunsPerMin;
           $("valIde").textContent = s.config.ideRunsPerMin + " / min";
           $("chkRamp").checked = ramping;
+          if (!advDirty) {
+            const mix = s.config.mix || {};
+            $("mixAC").value = mix.ac ?? 50;
+            $("mixWA").value = mix.wa ?? 20;
+            $("mixTLE").value = mix.tle ?? 8;
+            $("mixMLE").value = mix.mle ?? 4;
+            $("mixRTE").value = mix.rte ?? 5;
+            $("mixCE").value = mix.ce ?? 5;
+            $("selPollSec").value = String(s.config.pollIntervalSec || 0);
+            $("numHiddenTab").value = s.config.hiddenTabPct || 0;
+            $("numDupRetry").value = s.config.dupRetryPct || 0;
+            $("numLanSplit").value = s.config.targetRatioLanPct || 0;
+            $("chkFetchPdf").checked = Boolean(s.config.fetchPdf);
+            $("chkReuseMemo").checked = Boolean(s.config.reuseMemo);
+            const ar = s.config.autoRamp || {};
+            $("rampStep").value = ar.stepSubsPerMin || 40;
+            $("rampInt").value = ar.stepIntervalSec || 15;
+            $("rampMax").value = ar.maxSubsPerMin || 1200;
+            $("rampP99").value = ar.maxP99VerdictMs || 8000;
+            $("rampErr").value = ar.maxErrorRatePct || 2.0;
+          }
         }
 
         renderChart(s.series || []);

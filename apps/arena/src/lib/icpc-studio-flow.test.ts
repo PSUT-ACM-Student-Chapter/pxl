@@ -3,8 +3,13 @@ import assert from "node:assert/strict";
 import {
   buildStudioDeepLink,
   evaluateStudioFlow,
+  parseInfraSubTab,
+  parseProblemsSubTab,
+  parseSettingsSubTab,
   parseStudioAnchor,
   parseStudioTab,
+  parseTeamsSubTab,
+  resolveLegacyStudioTarget,
   type StudioFlowInput,
 } from "./icpc-studio-flow";
 
@@ -376,6 +381,135 @@ describe("studio deep-link helpers", () => {
     assert.equal(
       buildStudioDeepLink("psut-2026", "settings", "invalid-anchor", { fromFlow: true }),
       "/icpc/psut-2026/admin?tab=settings&from=flow",
+    );
+  });
+
+  it("supports the infra tab, sub-tabs, and redirects legacy Control Room infra anchors", () => {
+    assert.equal(parseStudioTab("infra"), "infra");
+    assert.equal(parseInfraSubTab("engine"), "engine");
+    assert.equal(parseInfraSubTab("topology"), "topology");
+    assert.equal(parseInfraSubTab("ops"), "ops");
+    assert.equal(parseInfraSubTab("safeguards"), "safeguards");
+    assert.equal(parseInfraSubTab("invalid"), null);
+
+    assert.deepEqual(resolveLegacyStudioTarget("overview", "studio-workers-section"), {
+      tab: "infra",
+      infraSub: "engine",
+      anchorId: "studio-workers-section",
+    });
+    assert.deepEqual(resolveLegacyStudioTarget("overview", "studio-domjudge-ops"), {
+      tab: "infra",
+      infraSub: "safeguards",
+      anchorId: "studio-domjudge-ops",
+    });
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "overview", "studio-domjudge-ops", { fromFlow: true }),
+      "/icpc/psut-2026/admin?tab=infra&sub=safeguards&anchor=studio-domjudge-ops&from=flow",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "infra", undefined, { sub: "topology" }),
+      "/icpc/psut-2026/admin?tab=infra&sub=topology",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "infra", undefined, { sub: "bogus" }),
+      "/icpc/psut-2026/admin?tab=infra",
+    );
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "overview", undefined, { sub: "topology" }),
+      "/icpc/psut-2026/admin?tab=overview",
+    );
+    assert.deepEqual(resolveLegacyStudioTarget("infra", "studio-domjudge-ops", "engine"), {
+      tab: "infra",
+      infraSub: "safeguards",
+      anchorId: "studio-domjudge-ops",
+    });
+    assert.deepEqual(resolveLegacyStudioTarget("settings", "studio-domjudge-ops"), {
+      tab: "settings",
+      infraSub: null,
+      anchorId: "studio-domjudge-ops",
+    });
+  });
+
+  it("redirects legacy #studio-balloon-rules to Settings -> Policy and parses Problems/Teams/Settings sub-tabs", () => {
+    assert.deepEqual(resolveLegacyStudioTarget("ceremony", "studio-balloon-rules"), {
+      tab: "settings",
+      infraSub: null,
+      settingsSub: "policy",
+      anchorId: "studio-balloon-rules",
+    });
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "ceremony", "studio-balloon-rules"),
+      "/icpc/psut-2026/admin?tab=settings&sub=policy&anchor=studio-balloon-rules",
+    );
+    assert.deepEqual(resolveLegacyStudioTarget("settings", "studio-format-registration"), {
+      tab: "settings",
+      infraSub: null,
+      settingsSub: "registration",
+      anchorId: "studio-format-registration",
+    });
+    assert.equal(parseSettingsSubTab("schedule"), "general");
+    assert.equal(parseSettingsSubTab("adjustments"), "policy");
+    assert.equal(parseSettingsSubTab("audit"), "audit");
+    assert.equal(parseSettingsSubTab("invalid"), null);
+    assert.equal(parseProblemsSubTab("import"), "import");
+    assert.equal(parseTeamsSubTab("checkin"), "checkin");
+  });
+
+  it("does not raise DOMjudge launch blockers on pure native contests with skipped DOMjudge health", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "native",
+        domjudgeContestId: null,
+      },
+      domjudge: {
+        ...base.domjudge,
+        configured: true,
+        ok: false,
+        skipped: true,
+        activeJudgehosts: 0,
+        totalJudgehosts: 0,
+        contestLinkStatus: "unlinked",
+        languages: [],
+        state: null,
+      },
+    });
+    assert.equal(report.steps.find((s) => s.id === "domjudge-health")?.status, "done");
+    assert.equal(report.steps.find((s) => s.id === "domjudge-link")?.status, "done");
+    assert.equal(
+      report.launchBlockers.some((b) => b.id === "domjudge-health" || b.id === "domjudge-link"),
+      false,
+    );
+  });
+
+  it("still avoids DOMjudge launch blockers on pure native contests after on-demand DOMjudge probe fails", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "native",
+        domjudgeContestId: null,
+      },
+      domjudge: {
+        ...base.domjudge,
+        configured: true,
+        ok: false,
+        skipped: false,
+        activeJudgehosts: 0,
+        totalJudgehosts: 0,
+        contestLinkStatus: "unlinked",
+        languages: [],
+        state: null,
+      },
+    });
+    assert.equal(report.steps.find((s) => s.id === "domjudge-health")?.status, "done");
+    assert.equal(report.steps.find((s) => s.id === "domjudge-link")?.status, "done");
+    assert.equal(
+      report.launchBlockers.some((b) => b.id === "domjudge-health" || b.id === "domjudge-link"),
+      false,
     );
   });
 });

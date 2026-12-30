@@ -1,17 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
-import { toggleContestLockdownAction, toggleProdDeployPauseAction } from "../../actions";
 import { decideJudgeRequestAction } from "./role-actions";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import type { IcpcHealthReport } from "@/lib/icpc-health";
 import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
+import { resolveAdminLivePollIntervalMs } from "@/lib/icpc-smart-poll";
+import { useSmartPoll, type SmartPollStore } from "./_hooks/useSmartPoll";
 
 export type AdminLiveTelemetry = {
   contest: { status: string; isFrozen: boolean; freezeStartsAtIso?: string | null };
@@ -19,12 +20,15 @@ export type AdminLiveTelemetry = {
   unclaimedClars: number;
   balloonSummary: { unclaimed: number; claimed: number; delivered: number };
   teamsOnlineCount: number;
+  signedInCount?: number;
+  totalTeams?: number;
   pendingPrintJobs: number;
   lockoutAttemptsRecent: number;
-  seenTeamIds: string[];
+  seenTeamIds?: string[];
   pendingJudgeRequests: JudgeRequestItem[];
   domjudge: {
     ok: boolean;
+    skipped?: boolean;
     activeJudgehosts: number;
     totalJudgehosts: number;
     pendingSubmissions: number;
@@ -75,11 +79,15 @@ export function AdminLiveBar({
   initialProdDeployPaused = false,
   canPauseProdDeploys = false,
   toolsOpen = false,
+  judgeBackend = "native",
+  infraTone = "ok",
+  workerOnlineCount = null,
+  workerTotalCount = null,
   onToolsOpenChange,
-  onLockdownChange,
+  onOpenSafeguards,
   onTelemetry,
+  onPollStoreChange,
   onJudgeRequestDecided,
-  onProdDeployPausedChange,
 }: {
   slug: string;
   contestStatus?: string;
@@ -96,11 +104,15 @@ export function AdminLiveBar({
   initialProdDeployPaused?: boolean;
   canPauseProdDeploys?: boolean;
   toolsOpen?: boolean;
+  judgeBackend?: "native" | "domjudge" | "shadow";
+  infraTone?: "ok" | "warn" | "danger";
+  workerOnlineCount?: number | null;
+  workerTotalCount?: number | null;
   onToolsOpenChange?: (open: boolean) => void;
-  onLockdownChange?: (enabled: boolean) => void;
+  onOpenSafeguards?: () => void;
   onTelemetry?: (next: AdminLiveTelemetry) => void;
+  onPollStoreChange?: (store: SmartPollStore) => void;
   onJudgeRequestDecided?: (req: JudgeRequestItem, decision: "approve" | "deny", updated?: JudgeRequestItem) => void;
-  onProdDeployPausedChange?: (paused: boolean) => void;
 }) {
   const [live, setLive] = useState<AdminLiveTelemetry | null>(null);
   const liveRef = useRef<AdminLiveTelemetry | null>(null);
@@ -129,44 +141,12 @@ export function AdminLiveBar({
     liveRef.current = live;
     if (live) onTelemetryRef.current?.(live);
   }, [live]);
-  const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
-  const [lockdownSaving, setLockdownSaving] = useState(false);
-  const [confirmLockdown, setConfirmLockdown] = useState(false);
-  const [lockdownError, setLockdownError] = useState<string | null>(null);
-  const [deployPaused, setDeployPaused] = useState(initialProdDeployPaused);
-  const [deploySaving, setDeploySaving] = useState(false);
-  const [confirmDeployPause, setConfirmDeployPause] = useState(false);
-  const [deployError, setDeployError] = useState<string | null>(null);
-
+  const judgeBackendRef = useRef(judgeBackend);
   useEffect(() => {
-    const t = setTimeout(() => setLockdownOn(initialContestLockdown), 0);
-    return () => clearTimeout(t);
-  }, [initialContestLockdown]);
-
-  useEffect(() => {
-    const t = setTimeout(() => setDeployPaused(initialProdDeployPaused), 0);
-    return () => clearTimeout(t);
-  }, [initialProdDeployPaused]);
-
-  useEffect(() => {
-    if (!confirmLockdown && !confirmDeployPause && !toolsOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (confirmLockdown && !lockdownSaving) {
-        setConfirmLockdown(false);
-        return;
-      }
-      if (confirmDeployPause && !deploySaving) {
-        setConfirmDeployPause(false);
-        return;
-      }
-      if (toolsOpen) {
-        onToolsOpenChange?.(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmLockdown, lockdownSaving, confirmDeployPause, deploySaving, toolsOpen, onToolsOpenChange]);
+    judgeBackendRef.current = judgeBackend;
+  }, [judgeBackend]);
+  const lockdownOn = initialContestLockdown;
+  const deployPaused = initialProdDeployPaused;
 
   const [healthReport, setHealthReport] = useState<IcpcHealthReport | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -249,10 +229,159 @@ export function AdminLiveBar({
     }
   }
 
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const pollContestStatus = live?.contest.status ?? contestStatus;
+  const pollHasActiveAlerts =
+    judgeBackend !== "native" && (live?.domjudge.alerts?.length ?? 0) > 0;
+  const pollIntervalMs = resolveAdminLivePollIntervalMs(pollContestStatus, {
+    hasActiveAlerts: pollHasActiveAlerts,
+  });
+
+  const handleLivePoll = useCallback(
+    async ({ signal, etag }: { signal: AbortSignal; etag: string | null }) => {
+      const headers: Record<string, string> = {};
+      if (etag) headers["If-None-Match"] = etag;
+      const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/admin/live`, {
+        cache: "no-store",
+        headers,
+        signal,
+      });
+      if (signal.aborted) return { ok: true, unchanged: true };
+      const nextEtag = res.headers.get("etag") ?? etag;
+      if (res.status === 304) {
+        try {
+          channelRef.current?.postMessage({ type: "heartbeat", etag: nextEtag });
+        } catch {
+          // ignore channel errors
+        }
+        return { ok: true, unchanged: true, etag: nextEtag };
+      }
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, stop: true, etag: nextEtag };
+      }
+      if (!res.ok) return { ok: false, etag: nextEtag };
+
+      const d = (await res.json()) as {
+        ok?: boolean;
+        clarsOk?: boolean;
+        domjudge?: AdminLiveTelemetry["domjudge"] & { hostsOk?: boolean };
+      } & Partial<Omit<AdminLiveTelemetry, "domjudge">>;
+
+      if (signal.aborted || !d?.ok || !d.contest || !d.balloonSummary || !d.domjudge) {
+        return { ok: false, etag: nextEtag };
+      }
+
+      const dj = d.domjudge;
+      const contestState = d.contest;
+      const balloons = d.balloonSummary;
+      const nextAlerts = Array.isArray(dj.alerts) ? dj.alerts : [];
+      const criticalAlerts = nextAlerts.filter((a) => a.severity === "critical");
+      const newlyCritical = initializedRef.current
+        ? criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code))
+        : [];
+      initializedRef.current = true;
+      seenCriticalRef.current = new Set(criticalAlerts.map((a) => a.code));
+
+      if (judgeBackendRef.current !== "native" && newlyCritical.length > 0) {
+        flashCleanupRef.current?.();
+        flashCleanupRef.current = triggerHubVisualFlash("wrong");
+        playHubChime("wrong");
+        sendStaffOsNotification(
+          `🚨 DOMjudge Alert — ${newlyCritical[0].title}`,
+          newlyCritical[0].detail,
+          `icpc-dj-alert-${slug}`,
+        );
+      }
+
+      const nextPendingJudgeReqs = Array.isArray(d.pendingJudgeRequests) ? d.pendingJudgeRequests : [];
+      const newJudgeReqs = nextPendingJudgeReqs.filter((r) => !seenJudgeReqIdsRef.current.has(r.id));
+      if (newJudgeReqs.length > 0) {
+        for (const r of newJudgeReqs) seenJudgeReqIdsRef.current.add(r.id);
+        setShowJudgeRequests(true);
+        playHubChime("clar");
+        sendStaffOsNotification(
+          `⚖️ Judge Request: ${newJudgeReqs[0].displayName}`,
+          `Code ${newJudgeReqs[0].pairingCode} — approve in Admin Studio.`,
+          `icpc-judge-req-${slug}`,
+        );
+      }
+
+      const prev = liveRef.current;
+      const nextTelemetry: AdminLiveTelemetry = {
+        contest: contestState,
+        unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
+        unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
+        balloonSummary: balloons,
+        teamsOnlineCount: d.teamsOnlineCount ?? prev?.teamsOnlineCount ?? 0,
+        signedInCount:
+          typeof d.signedInCount === "number" ? d.signedInCount : prev?.signedInCount,
+        totalTeams: typeof d.totalTeams === "number" ? d.totalTeams : prev?.totalTeams,
+        pendingPrintJobs:
+          typeof d.pendingPrintJobs === "number" ? d.pendingPrintJobs : (prev?.pendingPrintJobs ?? 0),
+        lockoutAttemptsRecent:
+          typeof d.lockoutAttemptsRecent === "number"
+            ? d.lockoutAttemptsRecent
+            : (prev?.lockoutAttemptsRecent ?? 0),
+        seenTeamIds: Array.isArray(d.seenTeamIds) ? d.seenTeamIds : prev?.seenTeamIds,
+        pendingJudgeRequests: nextPendingJudgeReqs,
+        domjudge: {
+          ok: dj.ok,
+          skipped: dj.skipped,
+          activeJudgehosts: dj.hostsOk
+            ? dj.activeJudgehosts
+            : (prev?.domjudge.activeJudgehosts ?? initialDjRef.current.activeJudgehosts),
+          totalJudgehosts: dj.hostsOk
+            ? dj.totalJudgehosts
+            : (prev?.domjudge.totalJudgehosts ?? initialDjRef.current.totalJudgehosts),
+          pendingSubmissions: dj.ok
+            ? dj.pendingSubmissions
+            : (prev?.domjudge.pendingSubmissions ?? initialDjRef.current.pendingSubmissions),
+          oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
+          pressure: dj.pressure ?? "ok",
+          alerts: nextAlerts,
+        },
+        runtime: d.runtime ?? prev?.runtime,
+      };
+
+      liveRef.current = nextTelemetry;
+      setLive(nextTelemetry);
+      try {
+        channelRef.current?.postMessage({ type: "telemetry", payload: nextTelemetry, etag: nextEtag });
+      } catch {
+        // ignore channel serialization/closed errors
+      }
+      return { ok: true, etag: nextEtag };
+    },
+    [slug],
+  );
+
+  const livePoll = useSmartPoll({
+    resetKey: slug,
+    enabled: true,
+    intervalMs: pollIntervalMs,
+    initialDelayMs: 500,
+    onPoll: handleLivePoll,
+  });
+
+  const onPollStoreChangeRef = useRef(onPollStoreChange);
   useEffect(() => {
-    let cancelled = false;
-    let loopGen = 0;
-    let timerId: ReturnType<typeof setTimeout> | undefined;
+    onPollStoreChangeRef.current = onPollStoreChange;
+  }, [onPollStoreChange]);
+
+  useEffect(() => {
+    onPollStoreChangeRef.current?.(livePoll.store);
+  }, [livePoll.store]);
+
+  const pausedRef = useRef(livePoll.paused);
+  const pollIntervalMsRef = useRef(pollIntervalMs);
+  useEffect(() => {
+    pausedRef.current = livePoll.paused;
+    pollIntervalMsRef.current = pollIntervalMs;
+  }, [livePoll.paused, pollIntervalMs]);
+
+  const { reschedule, markUpdatedNow, syncEtag } = livePoll;
+
+  useEffect(() => {
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       try {
@@ -261,108 +390,31 @@ export function AdminLiveBar({
         channel = null;
       }
     }
-
-    const schedule = (delayMs: number, gen: number) => {
-      if (cancelled || gen !== loopGen) return;
-      if (timerId !== undefined) clearTimeout(timerId);
-      timerId = setTimeout(async () => {
-        if (!document.hidden) await load();
-        if (cancelled || gen !== loopGen) return;
-        schedule(8_000, gen);
-      }, delayMs);
-    };
-
-    const load = async () => {
-      try {
-        const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/admin/live`, {
-          cache: "no-store",
-        });
-        if (cancelled || !res.ok) return;
-        const d = (await res.json()) as {
-          ok?: boolean;
-          clarsOk?: boolean;
-          domjudge?: AdminLiveTelemetry["domjudge"] & { hostsOk?: boolean };
-        } & Partial<Omit<AdminLiveTelemetry, "domjudge">>;
-        if (!cancelled && d?.ok && d.contest && d.balloonSummary && d.domjudge) {
-          const dj = d.domjudge;
-          const contestState = d.contest;
-          const balloons = d.balloonSummary;
-          const nextAlerts = Array.isArray(dj.alerts) ? dj.alerts : [];
-          const criticalAlerts = nextAlerts.filter((a) => a.severity === "critical");
-          const newlyCritical = initializedRef.current
-            ? criticalAlerts.filter((a) => !seenCriticalRef.current.has(a.code))
-            : [];
-          initializedRef.current = true;
-          seenCriticalRef.current = new Set(criticalAlerts.map((a) => a.code));
-
-          if (newlyCritical.length > 0) {
-            flashCleanupRef.current?.();
-            flashCleanupRef.current = triggerHubVisualFlash("wrong");
-            playHubChime("wrong");
-            sendStaffOsNotification(
-              `🚨 DOMjudge Alert — ${newlyCritical[0].title}`,
-              newlyCritical[0].detail,
-              `icpc-dj-alert-${slug}`,
-            );
-          }
-
-          const nextPendingJudgeReqs = Array.isArray(d.pendingJudgeRequests) ? d.pendingJudgeRequests : [];
-          const newJudgeReqs = nextPendingJudgeReqs.filter((r) => !seenJudgeReqIdsRef.current.has(r.id));
-          if (newJudgeReqs.length > 0) {
-            for (const r of newJudgeReqs) seenJudgeReqIdsRef.current.add(r.id);
-            setShowJudgeRequests(true);
-            playHubChime("clar");
-            sendStaffOsNotification(
-              `⚖️ Judge Request: ${newJudgeReqs[0].displayName}`,
-              `Code ${newJudgeReqs[0].pairingCode} — approve in Admin Studio.`,
-              `icpc-judge-req-${slug}`,
-            );
-          }
-
-          const prev = liveRef.current;
-          const nextTelemetry: AdminLiveTelemetry = {
-            contest: contestState,
-            unansweredClars: d.clarsOk ? (d.unansweredClars ?? 0) : (prev?.unansweredClars ?? 0),
-            unclaimedClars: d.clarsOk ? (d.unclaimedClars ?? 0) : (prev?.unclaimedClars ?? 0),
-            balloonSummary: balloons,
-            teamsOnlineCount: d.teamsOnlineCount ?? prev?.teamsOnlineCount ?? 0,
-            pendingPrintJobs: typeof d.pendingPrintJobs === "number" ? d.pendingPrintJobs : (prev?.pendingPrintJobs ?? 0),
-            lockoutAttemptsRecent:
-              typeof d.lockoutAttemptsRecent === "number"
-                ? d.lockoutAttemptsRecent
-                : (prev?.lockoutAttemptsRecent ?? 0),
-            seenTeamIds: Array.isArray(d.seenTeamIds) ? d.seenTeamIds : (prev?.seenTeamIds ?? []),
-            pendingJudgeRequests: nextPendingJudgeReqs,
-            domjudge: {
-              ok: dj.ok,
-              activeJudgehosts: dj.hostsOk ? dj.activeJudgehosts : (prev?.domjudge.activeJudgehosts ?? initialDjRef.current.activeJudgehosts),
-              totalJudgehosts: dj.hostsOk ? dj.totalJudgehosts : (prev?.domjudge.totalJudgehosts ?? initialDjRef.current.totalJudgehosts),
-              pendingSubmissions: dj.ok ? dj.pendingSubmissions : (prev?.domjudge.pendingSubmissions ?? initialDjRef.current.pendingSubmissions),
-              oldestPendingSec: dj.ok ? dj.oldestPendingSec : (prev?.domjudge.oldestPendingSec ?? 0),
-              pressure: dj.pressure ?? "ok",
-              alerts: nextAlerts,
-            },
-          };
-
-          liveRef.current = nextTelemetry;
-          setLive(nextTelemetry);
-          try {
-            channel?.postMessage({ type: "telemetry", payload: nextTelemetry });
-          } catch {
-            // ignore channel serialization/closed errors
-          }
-        }
-      } catch {
-        // ignore transient errors
-      }
-    };
+    channelRef.current = channel;
 
     if (channel) {
       channel.onmessage = (event: MessageEvent) => {
-        if (cancelled) return;
-        const msg = event.data as { type?: string; payload?: AdminLiveTelemetry } | null;
+        if (pausedRef.current) return;
+        const msg = event.data as {
+          type?: string;
+          payload?: AdminLiveTelemetry;
+          etag?: string | null;
+        } | null;
+        if (!msg) return;
+
+        if (msg.type === "heartbeat") {
+          if (msg.etag !== undefined) {
+            syncEtag(msg.etag);
+          }
+          markUpdatedNow();
+          const baseInterval = pollIntervalMsRef.current;
+          if (baseInterval !== null) {
+            reschedule(baseInterval + Math.floor(Math.random() * 1_500));
+          }
+          return;
+        }
+
         if (
-          !msg ||
           msg.type !== "telemetry" ||
           !msg.payload?.contest ||
           !msg.payload.balloonSummary ||
@@ -384,32 +436,27 @@ export function AdminLiveBar({
         }
         liveRef.current = shared;
         setLive(shared);
-        // Reset next poll timer with small jitter so sibling tabs don't hit /admin/live redundantly
-        schedule(8_000 + Math.floor(Math.random() * 1_500), ++loopGen);
+        if (msg.etag !== undefined) {
+          syncEtag(msg.etag);
+        }
+        markUpdatedNow();
+        const baseInterval = pollIntervalMsRef.current;
+        if (baseInterval !== null) {
+          reschedule(baseInterval + Math.floor(Math.random() * 1_500));
+        }
       };
     }
 
-    const onVisChange = () => {
-      if (!document.hidden && !cancelled) {
-        schedule(0, ++loopGen);
-      }
-    };
-
-    schedule(500, ++loopGen);
-    document.addEventListener("visibilitychange", onVisChange);
     return () => {
-      cancelled = true;
-      loopGen++;
-      if (timerId !== undefined) clearTimeout(timerId);
       flashCleanupRef.current?.();
       flashCleanupRef.current = null;
-      document.removeEventListener("visibilitychange", onVisChange);
+      channelRef.current = null;
       if (channel) {
         channel.onmessage = null;
         channel.close();
       }
     };
-  }, [slug]);
+  }, [slug, reschedule, markUpdatedNow, syncEtag]);
 
   const encodedSlug = encodeURIComponent(slug);
   const unclaimedClars = live?.unclaimedClars ?? 0;
@@ -469,48 +516,10 @@ export function AdminLiveBar({
     return () => clearTimeout(t);
   }, [toolsOpen]);
 
-  async function handleConfirmLockdown() {
-    setLockdownSaving(true);
-    setLockdownError(null);
-    try {
-      const res = await toggleContestLockdownAction(slug, !lockdownOn);
-      if (res.ok && res.data) {
-        setLockdownOn(res.data.enabled);
-        onLockdownChange?.(res.data.enabled);
-        setConfirmLockdown(false);
-      } else if (!res.ok) {
-        setLockdownError(res.error);
-      }
-    } catch {
-      setLockdownError("Network error updating Contest Lockdown.");
-    } finally {
-      setLockdownSaving(false);
-    }
-  }
-
-  async function handleConfirmDeployPause() {
-    setDeploySaving(true);
-    setDeployError(null);
-    try {
-      const res = await toggleProdDeployPauseAction(slug, !deployPaused);
-      if (res.ok && res.data) {
-        setDeployPaused(res.data.paused);
-        onProdDeployPausedChange?.(res.data.paused);
-        setConfirmDeployPause(false);
-      } else if (!res.ok) {
-        setDeployError(res.error);
-      }
-    } catch {
-      setDeployError("Network error updating prod auto-deploy pause.");
-    } finally {
-      setDeploySaving(false);
-    }
-  }
-
   const hasUrgentInline =
     Boolean(judgeDecisionFlash && (!showJudgeRequests || pendingJudgeReqs.length === 0)) ||
     pendingJudgeReqs.length > 0 ||
-    alerts.length > 0 ||
+    (judgeBackend !== "native" && alerts.length > 0) ||
     lockdownOn ||
     toolsOpen;
 
@@ -526,8 +535,8 @@ export function AdminLiveBar({
           </span>
           <button
             type="button"
-            onClick={() => onToolsOpenChange?.(true)}
-            className="border border-amber-700 bg-surface px-2.5 py-0.5 text-[11px] font-bold uppercase text-ink hover:border-line"
+            onClick={() => (onOpenSafeguards ? onOpenSafeguards() : onToolsOpenChange?.(true))}
+            className="min-h-8 cursor-pointer border border-amber-700 bg-surface px-2.5 py-1 text-[11px] font-bold uppercase text-ink hover:border-line focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber pointer-coarse:min-h-11"
           >
             Manage →
           </button>
@@ -620,7 +629,7 @@ export function AdminLiveBar({
         )
       )}
 
-      <DomjudgeOpsAlertsBanner alerts={alerts} />
+      {judgeBackend !== "native" && <DomjudgeOpsAlertsBanner alerts={alerts} />}
 
       {/* Collapsible System Health, Safeguards & Alerts Panel */}
       {toolsOpen && (
@@ -633,23 +642,38 @@ export function AdminLiveBar({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-line/20 pb-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="font-pixel text-xs text-title">🩺 SYSTEM HEALTH &amp; SAFEGUARDS</h2>
-              <span
-                className={`border px-2 py-0.5 text-[10px] font-bold uppercase ${
-                  domjudgeDown || pressure === "critical"
+              {(() => {
+                const isPureNative = judgeBackend === "native";
+                const badgeCls = isPureNative
+                  ? infraTone === "danger"
+                    ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
+                    : infraTone === "warn"
+                      ? "border-amber bg-amber/20 text-ink"
+                      : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
+                  : domjudgeDown || pressure === "critical"
                     ? "border-signal bg-signal/15 text-rose-800 dark:text-rose-200"
                     : pressure === "tight"
                       ? "border-amber bg-amber/20 text-ink"
-                      : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
-                }`}
-              >
-                {domjudgeDown
-                  ? "● DOMJUDGE ERROR"
-                  : pressure === "critical"
-                    ? "● CRITICAL LOAD"
-                    : pressure === "tight"
-                      ? "● HIGH LOAD"
-                      : "● HEALTHY"}
-              </span>
+                      : "border-emerald-600/60 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200";
+                const badgeLabel = isPureNative
+                  ? infraTone === "danger"
+                    ? "● WORKER ALERT"
+                    : infraTone === "warn"
+                      ? "● DEGRADED"
+                      : "● HEALTHY"
+                  : domjudgeDown
+                    ? "● DOMJUDGE ERROR"
+                    : pressure === "critical"
+                      ? "● CRITICAL LOAD"
+                      : pressure === "tight"
+                        ? "● HIGH LOAD"
+                        : "● HEALTHY";
+                return (
+                  <span className={`border px-2 py-0.5 text-[10px] font-bold uppercase ${badgeCls}`}>
+                    {badgeLabel}
+                  </span>
+                );
+              })()}
               {effectiveContestStatus === "running" && (
                 <span className="border border-emerald-700/70 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-900 dark:text-emerald-200">
                   ⚡ PRIORITY MODE
@@ -659,7 +683,7 @@ export function AdminLiveBar({
             <button
               type="button"
               onClick={() => onToolsOpenChange?.(false)}
-              className="border border-line/40 bg-surface px-2.5 py-1 text-xs font-bold text-ink hover:border-line"
+              className="min-h-8 cursor-pointer border border-line/40 bg-surface px-2.5 py-1 text-xs font-bold text-ink hover:border-line focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber pointer-coarse:min-h-11"
             >
               ✕ Close
             </button>
@@ -667,29 +691,48 @@ export function AdminLiveBar({
 
           {/* Live Telemetry Strip */}
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`border px-2.5 py-1 ${
-                live !== null && activeHosts === 0
-                  ? "border-signal bg-signal/15 font-bold text-rose-800 dark:text-rose-200"
-                  : totalHosts > 1 && activeHosts < totalHosts
-                    ? "border-amber bg-amber/15 font-bold text-ink"
-                    : "border-line/35 bg-surface text-ink/85"
-              }`}
-            >
-              HOSTS: {activeHosts}/{totalHosts}
-            </span>
-            <span
-              className={`border px-2.5 py-1 ${
-                pendingSubs >= 20 || oldestPendingSec >= 60
-                  ? "border-signal bg-signal/15 font-bold text-rose-800 dark:text-rose-200"
-                  : pendingSubs >= 8 || oldestPendingSec >= 20
-                    ? "border-amber bg-amber/15 font-bold text-ink"
-                    : "border-line/35 bg-surface text-ink/85"
-              }`}
-            >
-              QUEUE: {pendingSubs}
-              {pendingSubs > 0 && oldestPendingSec > 0 ? ` (${oldestPendingSec}s)` : ""}
-            </span>
+            {judgeBackend === "native" ? (
+              workerOnlineCount !== null &&
+              workerTotalCount !== null && (
+                <span
+                  className={`border px-2.5 py-1 ${
+                    infraTone === "danger"
+                      ? "border-signal bg-signal/15 font-bold text-rose-800 dark:text-rose-200"
+                      : infraTone === "warn"
+                        ? "border-amber bg-amber/15 font-bold text-ink"
+                        : "border-line/35 bg-surface text-ink/85"
+                  }`}
+                >
+                  WORKERS: {workerOnlineCount}/{workerTotalCount}
+                </span>
+              )
+            ) : (
+              <>
+                <span
+                  className={`border px-2.5 py-1 ${
+                    live !== null && activeHosts === 0
+                      ? "border-signal bg-signal/15 font-bold text-rose-800 dark:text-rose-200"
+                      : totalHosts > 1 && activeHosts < totalHosts
+                        ? "border-amber bg-amber/15 font-bold text-ink"
+                        : "border-line/35 bg-surface text-ink/85"
+                  }`}
+                >
+                  HOSTS: {activeHosts}/{totalHosts}
+                </span>
+                <span
+                  className={`border px-2.5 py-1 ${
+                    pendingSubs >= 20 || oldestPendingSec >= 60
+                      ? "border-signal bg-signal/15 font-bold text-rose-800 dark:text-rose-200"
+                      : pendingSubs >= 8 || oldestPendingSec >= 20
+                        ? "border-amber bg-amber/15 font-bold text-ink"
+                        : "border-line/35 bg-surface text-ink/85"
+                  }`}
+                >
+                  QUEUE: {pendingSubs}
+                  {pendingSubs > 0 && oldestPendingSec > 0 ? ` (${oldestPendingSec}s)` : ""}
+                </span>
+              </>
+            )}
             {teamsOnline !== null && (
               <span className="border border-line/35 bg-surface px-2.5 py-1 text-ink/85">
                 TEAMS ONLINE: {teamsOnline}
@@ -697,7 +740,7 @@ export function AdminLiveBar({
             )}
             <Link
               href={`/icpc/${encodedSlug}/judge`}
-              className={`border px-2.5 py-1 font-bold ${
+              className={`border px-2.5 py-1 font-bold focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber ${
                 unclaimedClars > 0
                   ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
                   : "border-line/35 bg-surface text-ink/85 hover:border-line"
@@ -707,7 +750,7 @@ export function AdminLiveBar({
             </Link>
             <Link
               href={`/icpc/${encodedSlug}/balloons`}
-              className={`border px-2.5 py-1 font-bold ${
+              className={`border px-2.5 py-1 font-bold focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber ${
                 unclaimedBalloons > 0
                   ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
                   : "border-line/35 bg-surface text-ink/85 hover:border-line"
@@ -717,130 +760,45 @@ export function AdminLiveBar({
             </Link>
           </div>
 
-          {/* Site-Wide Safeguards */}
+          {/* Site-Wide Safeguards Summary (canonical controls live in Infra → Safeguards & Limits) */}
           {(canGlobalManage || canPauseProdDeploys) && (
-            <div className="grid gap-3 md:grid-cols-2">
-              {canGlobalManage && (
-                <div className="border-2 border-line/40 bg-surface p-3.5 space-y-2.5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <p className="font-bold uppercase text-title">Site-Wide Contest Lockdown</p>
-                      <p className="font-term text-sm text-ink/75">
-                        Hides cats, holiday effects, tours &amp; extra nav across Arena &amp; IDE during live contests.
-                      </p>
-                    </div>
-                    {!confirmLockdown && (
-                      <button
-                        type="button"
-                        disabled={lockdownSaving}
-                        onClick={() => setConfirmLockdown(true)}
-                        className={`shrink-0 border-2 px-3 py-1 font-bold uppercase transition-colors disabled:opacity-50 ${
-                          lockdownOn
-                            ? "border-amber-600 bg-amber-500 text-slate-950"
-                            : "border-line/50 bg-panel text-ink hover:border-line"
-                        }`}
-                      >
-                        {lockdownOn ? "🔒 ON" : "🔓 OFF"}
-                      </button>
-                    )}
-                  </div>
-                  {confirmLockdown && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-600 bg-amber-500/15 px-3 py-2">
-                      <span className="font-bold text-amber-950 dark:text-amber-200">
-                        {lockdownOn ? "Disable site-wide lockdown?" : "Enable site-wide lockdown?"}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={lockdownSaving}
-                          onClick={() => void handleConfirmLockdown()}
-                          className="border border-line bg-signal px-2.5 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                        >
-                          {lockdownSaving ? "SAVING…" : "CONFIRM"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={lockdownSaving}
-                          onClick={() => setConfirmLockdown(false)}
-                          className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {lockdownError && (
-                    <p role="alert" className="text-[11px] font-bold text-rose-800 dark:text-rose-200">
-                      {lockdownError}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {canPauseProdDeploys && (
-                <div className="border-2 border-line/40 bg-surface p-3.5 space-y-2.5">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <p className="font-bold uppercase text-title">Daily Prod Auto-Deploys (15:00)</p>
-                      <p className="font-term text-sm text-ink/75">
-                        Pause scheduled 15:00 Amman production auto-deploys so Arena never restarts mid-contest.
-                      </p>
-                    </div>
-                    {!confirmDeployPause && (
-                      <button
-                        type="button"
-                        disabled={deploySaving}
-                        onClick={() => {
-                          setDeployError(null);
-                          setConfirmDeployPause(true);
-                        }}
-                        className={`shrink-0 border-2 px-3 py-1 font-bold uppercase transition-colors disabled:opacity-50 ${
-                          deployPaused
-                            ? "border-amber-600 bg-amber-400 text-slate-950"
-                            : "border-line/50 bg-panel text-ink hover:border-line"
-                        }`}
-                      >
-                        {deployPaused ? "⏸ PAUSED" : "▶ AUTO"}
-                      </button>
-                    )}
-                  </div>
-                  {confirmDeployPause && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber-600 bg-amber-500/15 px-3 py-2">
-                      <span className="font-bold text-ink">
-                        {deployPaused ? "Resume daily prod deploys?" : "Pause daily prod deploys?"}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={deploySaving}
-                          onClick={() => void handleConfirmDeployPause()}
-                          className="border border-line bg-sky-700 px-2.5 py-0.5 font-bold text-white hover:brightness-110 disabled:opacity-50"
-                        >
-                          {deploySaving ? "SAVING…" : "CONFIRM"}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deploySaving}
-                          onClick={() => setConfirmDeployPause(false)}
-                          className="border border-line/40 bg-surface px-2 py-0.5 text-ink hover:border-line"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  {deployError && (
-                    <div
-                      role="alert"
-                      className="flex items-center justify-between gap-2 text-[11px] font-bold text-rose-800 dark:text-rose-200"
-                    >
-                      <span>{deployError}</span>
-                      <button type="button" onClick={() => setDeployError(null)} className="underline">
-                        ×
-                      </button>
-                    </div>
-                  )}
-                </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-line/40 bg-surface px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-bold uppercase text-title">Site Safeguards</span>
+                {canGlobalManage && (
+                  <span
+                    className={`border px-2 py-0.5 font-bold uppercase ${
+                      lockdownOn
+                        ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
+                        : "border-line/35 bg-panel text-ink/75"
+                    }`}
+                  >
+                    Lockdown: {lockdownOn ? "ON" : "OFF"}
+                  </span>
+                )}
+                {canPauseProdDeploys && (
+                  <span
+                    className={`border px-2 py-0.5 font-bold uppercase ${
+                      deployPaused
+                        ? "border-amber-600 bg-amber-500/20 text-amber-950 dark:text-amber-200"
+                        : "border-line/35 bg-panel text-ink/75"
+                    }`}
+                  >
+                    Prod Deploys: {deployPaused ? "PAUSED" : "AUTO"}
+                  </span>
+                )}
+              </div>
+              {onOpenSafeguards && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToolsOpenChange?.(false);
+                    onOpenSafeguards();
+                  }}
+                  className="min-h-8 cursor-pointer border-2 border-line/50 bg-panel px-2.5 py-1 font-mono text-[11px] font-bold uppercase text-ink hover:border-line focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber pointer-coarse:min-h-11"
+                >
+                  Manage Safeguards →
+                </button>
               )}
             </div>
           )}

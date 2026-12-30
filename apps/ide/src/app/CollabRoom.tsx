@@ -14,6 +14,8 @@ import {
 import type { Jump, SearchSignal } from "@/components/Editor";
 import { ThemeMenu } from "@/components/FileMenu";
 import { OutputDiff } from "@/components/OutputDiff";
+import { captureIdeEvent } from "@/components/PostHogAnalytics";
+import { classifyIdeOutputMatched, classifyIdeRunOutcome, type IdeRunnerKind } from "@/lib/posthog";
 import { useVimMode } from "@/lib/vim-mode";
 import { syncTrashedRoomToCloud } from "@/lib/cloud-sync";
 import { CollabClient, type CollabState } from "@/lib/collab-client";
@@ -534,6 +536,8 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     };
     const onTrashChange = () => syncTrash();
 
+    let prevPhase: CollabState["phase"] | null = null;
+    let joinedTracked = false;
     const unsub = client.subscribe((st) => {
       setCollabState(st);
       if (st.role) {
@@ -541,6 +545,17 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         setCachedRole(st.role);
       }
       if (st.phase === "connected") {
+        if (!joinedTracked && st.synced && st.role !== null) {
+          joinedTracked = true;
+          captureIdeEvent("ide_room_joined", {
+            peer_count: Math.max(1, st.peers.length),
+            role: st.role,
+          });
+        } else if (joinedTracked && prevPhase && prevPhase !== "connected") {
+          captureIdeEvent("ide_room_reconnected", {
+            peer_count: Math.max(1, st.peers.length),
+          });
+        }
         admittedOnce = true;
         if (st.synced) {
           const canPushEdits =
@@ -557,7 +572,16 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           }
           schedulePersist();
         }
+      } else if (
+        (prevPhase === "connected" &&
+          (st.phase === "reconnecting" || st.phase === "error" || st.phase === "kicked")) ||
+        (st.phase === "kicked" && prevPhase !== null && prevPhase !== "kicked")
+      ) {
+        captureIdeEvent("ide_room_disconnected", {
+          reason: st.phase,
+        });
       }
+      prevPhase = st.phase;
       if (st.phase === "kicked" || st.phase === "denied" || st.phase === "not_found") {
         revoked = true;
         unsyncedOfflineRef.current = false;
@@ -791,8 +815,19 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const cacheKey = `${file.language}\0${liveCode}\0${file.input}`;
     const cachedRun = lastRunRef.current;
 
-    const publish = (data: RunResult) => {
+    const startedAt = performance.now();
+    const publish = (data: RunResult, runnerKind?: IdeRunnerKind) => {
       setFileRunResultInDoc(doc, file.id, { by: runnerName, at: Date.now(), language: file.language, data });
+      if (runnerKind) {
+        captureIdeEvent("ide_room_run", {
+          language: file.language,
+          runner_kind: runnerKind,
+          outcome: classifyIdeRunOutcome(data),
+          duration_ms: Math.max(0, Math.round(performance.now() - startedAt)),
+          has_expected: expected !== undefined,
+          output_matched: classifyIdeOutputMatched(data, expected !== undefined),
+        });
+      }
     };
 
     if (cachedRun && cachedRun.key === cacheKey && cachedRun.data.ok && cachedRun.data.runs[0]) {
@@ -828,7 +863,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       );
       if (local) {
         lastRunRef.current = { key: cacheKey, data: local };
-        publish(local);
+        publish(local, "cpp_wasm");
         if (reason === "offline") {
           setNote({ text: "Compiled & ran offline in your browser (Clang 22 WASM)." });
         } else if (reason === "arena-down") {
@@ -846,14 +881,14 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         const local = await runPythonInBrowser(liveCode, file.input, expected);
         if (local) {
           lastRunRef.current = { key: cacheKey, data: local };
-          publish(local);
+          publish(local, "pyodide_local");
           return;
         }
         if (typeof navigator !== "undefined" && navigator.onLine === false) {
           setBrowserOffline(true);
           const msg = "You're offline and Python's offline runtime isn't cached yet — run Python once while online to cache it.";
           setNote({ text: msg });
-          publish({ ok: false, error: msg });
+          publish({ ok: false, error: msg }, "pyodide_local");
           return;
         }
       }
@@ -863,7 +898,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           if (await tryLocalCpp("offline")) return;
           const msg = "You're offline and Offline C++ isn't cached yet — open the local IDE and click Prefs ▸ Cache offline C++ once while online.";
           setNote({ text: msg });
-          publish({ ok: false, error: msg });
+          publish({ ok: false, error: msg }, "cpp_wasm");
           return;
         }
         if (readPreferLocalCpp()) {
@@ -888,9 +923,9 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         setNote({ text: "Ran on backup runner — Arena is currently unreachable." });
       }
       if (outcome.data.ok) lastRunRef.current = { key: cacheKey, data: outcome.data };
-      publish(outcome.data);
+      publish(outcome.data, outcome.usedFallback ? "fallback_runner" : "native_worker");
     } catch {
-      publish({ ok: false, error: "Couldn't reach the runner. Check your connection and try again." });
+      publish({ ok: false, error: "Couldn't reach the runner. Check your connection and try again." }, "native_worker");
     } finally {
       setRunning(false);
     }

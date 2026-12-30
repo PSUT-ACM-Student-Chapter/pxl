@@ -2,7 +2,8 @@ import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { evaluateDeps } from "@/lib/health-deps";
 import { countOnlineIdeWorkers } from "@/lib/icpc-worker-scheduler";
-import { isNativeIdeWorkerPoolEnabled, runnerStatus } from "@/lib/ide-runner";
+import { runnerStatus } from "@/lib/ide-runner";
+import { isNativeIdeWorkerPoolLiveEnabled } from "@/lib/runtime-settings";
 import { lastSyncAt } from "@/lib/sync";
 
 export const dynamic = "force-dynamic";
@@ -57,7 +58,7 @@ async function checkNativeIdeWorkers(): Promise<number> {
 // so a Codeforces outage or Piston restart never blocks Coolify rolling deploys.
 export async function GET() {
   const pistonConfigured = Boolean(process.env.IDE_RUNNER_URL?.trim());
-  const nativeIdePoolEnabled = isNativeIdeWorkerPoolEnabled();
+  const nativeIdePoolEnabled = await isNativeIdeWorkerPoolLiveEnabled();
 
   const [dbOk, pistonOk, nativeWorkersOnline, syncedAt] = await Promise.all([
     db

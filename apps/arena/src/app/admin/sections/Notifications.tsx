@@ -126,6 +126,9 @@ export async function Notifications() {
           tracks={trackList}
           initialReach={initialReach}
           discordInviteUrl={config.discordInviteUrl ?? null}
+          socialLinks={config.socialLinks}
+          replyToEmail={config.replyToEmail ?? null}
+          emailFooterNote={config.emailFooterNote ?? null}
         />
       </Window>
 

@@ -119,6 +119,13 @@ export function ShopFloor({
   const dropCountdown = formatDropCountdown(nextDropMs - serverNowMs);
   const perSolve = Math.max(15, perGitgud);
 
+  const selectTab = (next: Tab) => {
+    if (next !== tab) {
+      captureArenaEvent("shop_slot_selected", { slot: next });
+    }
+    setTab(next);
+  };
+
   const act = (fn: () => Promise<ShopResult>) => {
     if (!writable) return;
     start(async () => {
@@ -184,7 +191,7 @@ export function ShopFloor({
         {tab !== "featured" && (
           <button
             type="button"
-            onClick={() => setTab("featured")}
+            onClick={() => selectTab("featured")}
             className={`cursor-pointer rounded-[2px] px-1.5 py-1 font-semibold text-acm-dark underline hover:text-title ${FOCUS_RING}`}
           >
             See this week&apos;s drop →
@@ -250,7 +257,7 @@ export function ShopFloor({
             <Link href="/gitgud" className="btn btn-danger">
               ▶ EARN GP: GITGUD
             </Link>
-            <button type="button" onClick={() => setTab("owned")} className="btn btn-ghost">
+            <button type="button" onClick={() => selectTab("owned")} className="btn btn-ghost">
               MY STUFF ({owned.size})
             </button>
           </div>
@@ -320,7 +327,7 @@ export function ShopFloor({
             <li key={t.slot}>
               <button
                 type="button"
-                onClick={() => setTab(t.slot)}
+                onClick={() => selectTab(t.slot)}
                 aria-pressed={tab === t.slot}
                 className={`flex min-h-10 cursor-pointer items-center gap-2 border-2 border-line px-3 py-1.5 text-sm font-semibold ${FOCUS_RING} ${tab === t.slot ? "bg-navy text-paper" : "bg-panel text-ink hover:bg-sky/60"}`}
               >
