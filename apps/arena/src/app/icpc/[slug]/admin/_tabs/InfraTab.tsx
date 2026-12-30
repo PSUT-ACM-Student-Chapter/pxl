@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { Badge, Button, Card } from "@/components/ui";
+import { CollapsibleCard } from "@/components/ui/CollapsibleCard";
 import { SubTabs } from "@/components/ui/SubTabs";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ContestDayModeConfig } from "@/lib/contest-day-mode-core";
@@ -285,32 +286,47 @@ export function InfraTab({
           </div>
 
           <div id="studio-cluster-topology" className="scroll-mt-24">
-            {infraLoading || (!infraLoaded && !infraError) ? (
-              <PanelLoading label="Cluster Topology" />
-            ) : clusterTopology ? (
-              <ClusterTopologyPanel
-                slug={contest.slug}
-                origin={baseUrl}
-                topology={clusterTopology}
-                serverNowMs={effectiveNowMs}
-                canManageGlobal={canGlobalManage}
-                initialProtectionMode={protectionMode}
-                onProtectionModeChange={onProtectionModeChange}
-                onNotify={onNotify}
-              />
-            ) : (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
-              >
-                <span>Could not load Cluster Topology &amp; LAN Sync telemetry.</span>
-                {onRetryInfra && (
-                  <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
-                    Retry
-                  </Button>
-                )}
-              </div>
-            )}
+            {(() => {
+              const clusterContent =
+                infraLoading || (!infraLoaded && !infraError) ? (
+                  <PanelLoading label="Cluster Topology" />
+                ) : clusterTopology ? (
+                  <ClusterTopologyPanel
+                    slug={contest.slug}
+                    origin={baseUrl}
+                    topology={clusterTopology}
+                    serverNowMs={effectiveNowMs}
+                    canManageGlobal={canGlobalManage}
+                    initialProtectionMode={protectionMode}
+                    onProtectionModeChange={onProtectionModeChange}
+                    onNotify={onNotify}
+                  />
+                ) : (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
+                  >
+                    <span>Could not load Cluster Topology &amp; LAN Sync telemetry.</span>
+                    {onRetryInfra && (
+                      <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                );
+              if (!canGlobalManage) {
+                return (
+                  <CollapsibleCard
+                    title="Global Cluster Topology (Read-Only)"
+                    subtitle="Managed by global ICPC administrators — expand only if you need to inspect cluster sync status."
+                    unmountWhenClosed
+                  >
+                    {clusterContent}
+                  </CollapsibleCard>
+                );
+              }
+              return clusterContent;
+            })()}
           </div>
         </div>
       )}
@@ -354,47 +370,80 @@ export function InfraTab({
           className="space-y-6"
         >
           <div id="studio-safeguards" className="scroll-mt-24 space-y-6">
-            <div id="studio-contest-day-mode" className="scroll-mt-24">
-              <ContestDayModePanel
-                slug={contest.slug}
-                canManageGlobal={canGlobalManage}
-                canPauseProdDeploys={canPauseProdDeploys}
-                initialDayMode={contestDayMode}
-                initialProdDeployPaused={prodDeployPaused}
-                initialContestLockdown={lockdownOn}
-                initialProtectionMode={protectionMode}
-                onDayModeChange={onDayModeChange}
-                onLockdownChange={onLockdownChange}
-                onProdDeployPausedChange={onProdDeployPausedChange}
-                onProtectionModeChange={onProtectionModeChange}
-                onNotify={onNotify}
-              />
-            </div>
-
-            <div id="studio-scaling-limits" className="scroll-mt-24">
-              {infraLoading || (!infraLoaded && !infraError) ? (
-                <PanelLoading label="Scaling & Limits" />
-              ) : !infraLoaded ? (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
-                >
-                  <span>Could not load Scaling &amp; Limits settings.</span>
-                  {onRetryInfra && (
-                    <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
-                      Retry
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <ScalingLimitsPanel
+            {(() => {
+              const dayModePanel = (
+                <ContestDayModePanel
                   slug={contest.slug}
-                  initialSettings={initialScalingSettings}
                   canManageGlobal={canGlobalManage}
+                  canPauseProdDeploys={canPauseProdDeploys}
+                  initialDayMode={contestDayMode}
+                  initialProdDeployPaused={prodDeployPaused}
+                  initialContestLockdown={lockdownOn}
+                  initialProtectionMode={protectionMode}
+                  onDayModeChange={onDayModeChange}
+                  onLockdownChange={onLockdownChange}
+                  onProdDeployPausedChange={onProdDeployPausedChange}
+                  onProtectionModeChange={onProtectionModeChange}
                   onNotify={onNotify}
                 />
-              )}
-            </div>
+              );
+              const scalingPanel =
+                infraLoading || (!infraLoaded && !infraError) ? (
+                  <PanelLoading label="Scaling & Limits" />
+                ) : !infraLoaded ? (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center justify-between gap-2 border-2 border-signal bg-signal/10 px-4 py-3 font-mono text-xs text-rose-800 dark:text-rose-200"
+                  >
+                    <span>Could not load Scaling &amp; Limits settings.</span>
+                    {onRetryInfra && (
+                      <Button type="button" variant="ghost" size="sm" onClick={onRetryInfra}>
+                        Retry
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <ScalingLimitsPanel
+                    slug={contest.slug}
+                    initialSettings={initialScalingSettings}
+                    canManageGlobal={canGlobalManage}
+                    onNotify={onNotify}
+                  />
+                );
+
+              if (!canGlobalManage) {
+                return (
+                  <div id="studio-contest-day-mode" className="scroll-mt-24">
+                    <div id="studio-scaling-limits" className="scroll-mt-24">
+                      <CollapsibleCard
+                        title="Global Safeguards & Scaling Limits (Read-Only)"
+                        subtitle={`Contest Day Mode: ${contestDayMode.enabled ? "ON" : "OFF"} · Lockdown: ${lockdownOn ? "ON" : "OFF"} · Managed by global ICPC administrators.`}
+                        badge={
+                          <Badge tone={contestDayMode.enabled ? "live" : "neutral"}>
+                            {contestDayMode.enabled ? "Day Mode ON" : "Standard"}
+                          </Badge>
+                        }
+                        unmountWhenClosed
+                        bodyClassName="space-y-5"
+                      >
+                        {dayModePanel}
+                        {scalingPanel}
+                      </CollapsibleCard>
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <>
+                  <div id="studio-contest-day-mode" className="scroll-mt-24">
+                    {dayModePanel}
+                  </div>
+                  <div id="studio-scaling-limits" className="scroll-mt-24">
+                    {scalingPanel}
+                  </div>
+                </>
+              );
+            })()}
 
             {/* Optional Backup Engine (DOMjudge) — collapsed disclosure on pure Native contests */}
             {domjudge.configured && (

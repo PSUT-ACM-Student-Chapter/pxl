@@ -1,7 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FlowManualStepKey } from "@/lib/icpc-studio-flow";
+import {
+  createPresetWorkspacePrefs,
+  DEFAULT_STUDIO_WORKSPACE_PREFS,
+  parseStudioWorkspacePrefs,
+  toggleStudioStation,
+  toggleStudioWidget,
+  type StudioPresetId,
+  type StudioStationId,
+  type StudioWidgetId,
+  type StudioWorkspacePrefs,
+} from "@/lib/icpc-studio-prefs";
 
 type FlowPrefsState = {
   manualChecks: Partial<Record<FlowManualStepKey, boolean>>;
@@ -10,6 +21,7 @@ type FlowPrefsState = {
 const DEFAULT_PREFS: FlowPrefsState = { manualChecks: {} };
 
 const STORAGE_PREFIX = "pxl:icpc-flow:";
+const WORKSPACE_PREFS_STORAGE_KEY = "pxl:icpc-studio-prefs:v1";
 
 function parseStoredFlowPrefs(raw: string | null): FlowPrefsState {
   if (!raw) return DEFAULT_PREFS;
@@ -28,6 +40,69 @@ function parseStoredFlowPrefs(raw: string | null): FlowPrefsState {
   } catch {
     return DEFAULT_PREFS;
   }
+}
+
+// Module-level external store for per-user workspace prefs so client snapshots are
+// immediately synchronous on hydration (avoiding child-effect fetch races) and stay
+// consistent across hooks and browser tabs.
+const workspaceListeners = new Set<() => void>();
+let cachedRawPrefs: string | null | undefined = undefined;
+let cachedParsedPrefs: StudioWorkspacePrefs = DEFAULT_STUDIO_WORKSPACE_PREFS;
+
+function notifyWorkspaceListeners() {
+  for (const listener of workspaceListeners) listener();
+}
+
+function getWorkspaceSnapshot(): StudioWorkspacePrefs {
+  if (typeof window === "undefined") return DEFAULT_STUDIO_WORKSPACE_PREFS;
+  if (cachedRawPrefs !== undefined) return cachedParsedPrefs;
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_PREFS_STORAGE_KEY);
+    cachedRawPrefs = raw;
+    cachedParsedPrefs = raw
+      ? parseStudioWorkspacePrefs(JSON.parse(raw) as unknown)
+      : DEFAULT_STUDIO_WORKSPACE_PREFS;
+    return cachedParsedPrefs;
+  } catch {
+    cachedRawPrefs = null;
+    cachedParsedPrefs = DEFAULT_STUDIO_WORKSPACE_PREFS;
+    return cachedParsedPrefs;
+  }
+}
+
+function getServerWorkspaceSnapshot(): StudioWorkspacePrefs {
+  return DEFAULT_STUDIO_WORKSPACE_PREFS;
+}
+
+function subscribeWorkspacePrefs(listener: () => void): () => void {
+  workspaceListeners.add(listener);
+  if (typeof window === "undefined") {
+    return () => {
+      workspaceListeners.delete(listener);
+    };
+  }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== WORKSPACE_PREFS_STORAGE_KEY) return;
+    cachedRawPrefs = undefined;
+    notifyWorkspaceListeners();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    workspaceListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function writeWorkspacePrefs(next: StudioWorkspacePrefs) {
+  const serialized = JSON.stringify(next);
+  cachedRawPrefs = serialized;
+  cachedParsedPrefs = next;
+  try {
+    window.localStorage.setItem(WORKSPACE_PREFS_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore storage errors (private mode / quota)
+  }
+  notifyWorkspaceListeners();
 }
 
 /**
@@ -54,8 +129,8 @@ export function useStudioFlowPrefs(contestId: string) {
     }, 0);
 
     const onStorage = (event: StorageEvent) => {
-      if (event.key !== storageKey) return;
-      const synced = parseStoredFlowPrefs(event.newValue);
+      if (event.key !== null && event.key !== storageKey) return;
+      const synced = parseStoredFlowPrefs(event.key === null ? null : event.newValue);
       prefsRef.current = synced;
       setPrefs(synced);
     };
@@ -88,5 +163,56 @@ export function useStudioFlowPrefs(contestId: string) {
   return {
     manualChecks: prefs.manualChecks,
     toggleManualCheck,
+  };
+}
+
+/**
+ * Persists per-user ICPC Admin Studio workspace preferences (role preset, Control Room
+ * widget visibility, pinned sidebar Live Stations, density, and lab-tools override)
+ * in localStorage via useSyncExternalStore for synchronous client hydration and
+ * cross-tab synchronization.
+ */
+export function useStudioWorkspacePrefs() {
+  const prefs = useSyncExternalStore(
+    subscribeWorkspacePrefs,
+    getWorkspaceSnapshot,
+    getServerWorkspaceSnapshot,
+  );
+
+  const applyPreset = useCallback((preset: StudioPresetId) => {
+    const cur = getWorkspaceSnapshot();
+    const base = createPresetWorkspacePrefs(preset);
+    writeWorkspacePrefs({ ...base, showLabToolsOverride: cur.showLabToolsOverride });
+  }, []);
+
+  const resetToPreset = useCallback(() => {
+    const cur = getWorkspaceSnapshot();
+    writeWorkspacePrefs(createPresetWorkspacePrefs(cur.preset));
+  }, []);
+
+  const toggleWidget = useCallback((id: StudioWidgetId) => {
+    writeWorkspacePrefs(toggleStudioWidget(getWorkspaceSnapshot(), id));
+  }, []);
+
+  const toggleStation = useCallback((id: StudioStationId) => {
+    writeWorkspacePrefs(toggleStudioStation(getWorkspaceSnapshot(), id));
+  }, []);
+
+  const setCompactDensity = useCallback((compactDensity: boolean) => {
+    writeWorkspacePrefs({ ...getWorkspaceSnapshot(), compactDensity });
+  }, []);
+
+  const setShowLabToolsOverride = useCallback((override: boolean | null) => {
+    writeWorkspacePrefs({ ...getWorkspaceSnapshot(), showLabToolsOverride: override });
+  }, []);
+
+  return {
+    prefs,
+    applyPreset,
+    resetToPreset,
+    toggleWidget,
+    toggleStation,
+    setCompactDensity,
+    setShowLabToolsOverride,
   };
 }
