@@ -10,6 +10,7 @@ import { listClusterTopology, type ClusterTopologySummary } from "./icpc-cluster
 import { getIcpcContestantListenerCount } from "./icpc-contestant-events";
 import { evaluateDiskHealth, type DiskHealthCheck } from "./icpc-health";
 import { getIcpcJudgeListenerCount } from "./icpc-judge-events";
+import { isLoadTestEnvironmentAllowed } from "./icpc-loadtest-core";
 import { localClusterNodeId } from "./icpc-native-judge";
 import { getGlobalTtlCache } from "./icpc-runtime-cache";
 import { getWarmScoreboardTelemetry } from "./icpc-scoreboard-delta";
@@ -554,7 +555,7 @@ export async function collectContestTopologySnapshot(params: {
         contestSlug: params.contestSlug,
         contestStatus: params.contestStatus,
         judgeBackend: params.judgeBackend,
-        isNonProd: process.env.NODE_ENV !== "production",
+        isNonProd: isLoadTestEnvironmentAllowed(),
         protectionMode,
         traffic: {
           subsPerMin: recentSubCountRow,

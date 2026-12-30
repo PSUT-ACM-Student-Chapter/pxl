@@ -192,6 +192,7 @@ export function AdminContestStudio({
   canPauseProdDeploys = false,
   initialScalingSettings: ssrScalingSettings = DEFAULT_ICPC_SCALING_SETTINGS,
   initialContestDayMode = DEFAULT_CONTEST_DAY_MODE,
+  isNonProd = false,
 }: {
   initialTab?: StudioTab;
   initialInfraSub?: InfraSubTab;
@@ -248,6 +249,7 @@ export function AdminContestStudio({
   canPauseProdDeploys?: boolean;
   initialScalingSettings?: IcpcScalingSettings;
   initialContestDayMode?: ContestDayModeConfig;
+  isNonProd?: boolean;
 }) {
   const lazySections = useStudioLazySections({
     slug: contest.slug,
@@ -2450,6 +2452,7 @@ export function AdminContestStudio({
           workerTotalCount={infraHealth.totalWorkers}
           infraAlertTone={infraHealth.tone}
           contestDayModeActive={contestDayMode.enabled}
+          isNonProd={isNonProd}
         />
 
         <div className="min-w-0 flex-1 space-y-6">

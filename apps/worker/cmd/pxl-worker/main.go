@@ -619,6 +619,8 @@ func runLoadtest(args []string) error {
 	problemFlag := fs.String("problem-id", "", "Optional problem UUID for submissions (auto-discovered from /state if empty)")
 	fetchPDFFlag := fs.Bool("fetch-pdf", true, "Download kickoff statement/problemset PDF once per team")
 	hiddenFracFlag := fs.Float64("hidden-tab-fraction", 0.25, "Fraction of teams simulating hidden-tab SSE pause/resume (0..1)")
+	reportURLFlag := fs.String("report-url", strings.TrimSpace(os.Getenv("PXL_LOADTEST_REPORT_URL")), "Optional staging Arena telemetry bridge URL (/api/icpc/<slug>/loadtest/telemetry)")
+	runTokenFlag := fs.String("run-token", strings.TrimSpace(os.Getenv("PXL_LOADTEST_RUN_TOKEN")), "Optional Bearer token for --report-url (prefer PXL_LOADTEST_RUN_TOKEN env var)")
 	jsonFlag := fs.Bool("json", false, "Emit machine-readable JSON report")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -654,6 +656,8 @@ func runLoadtest(args []string) error {
 		SubmitProblemID:   *problemFlag,
 		FetchPDF:          *fetchPDFFlag,
 		HiddenTabFraction: *hiddenFracFlag,
+		ReportURL:         *reportURLFlag,
+		RunToken:          *runTokenFlag,
 	})
 	if err != nil {
 		return err

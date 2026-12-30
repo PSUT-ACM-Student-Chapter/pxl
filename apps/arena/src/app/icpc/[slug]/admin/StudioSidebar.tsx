@@ -30,6 +30,7 @@ export type StudioSidebarProps = {
   workerTotalCount?: number | null;
   infraAlertTone?: "ok" | "warn" | "danger";
   contestDayModeActive?: boolean;
+  isNonProd?: boolean;
 };
 
 type NavItem = {
@@ -78,6 +79,7 @@ export function StudioSidebar({
   workerTotalCount = null,
   infraAlertTone = "ok",
   contestDayModeActive = false,
+  isNonProd = false,
 }: StudioSidebarProps) {
   const [mobileLinksOpen, setMobileLinksOpen] = useState(false);
 
@@ -262,6 +264,9 @@ export function StudioSidebar({
       : []),
     ...(showDomjudgeStation
       ? [{ href: "/api/judge-auth/login?next=/jury", label: "DOMjudge Jury UI", external: true }]
+      : []),
+    ...(isNonProd
+      ? [{ href: `/icpc/${encodedSlug}/admin/load-test`, label: "Load-Test Studio", badge: "STAGE" }]
       : []),
   ];
 

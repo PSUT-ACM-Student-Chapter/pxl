@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -33,8 +35,11 @@ type Config struct {
 	SubmitLanguage    string
 	SubmitCode        string
 	FetchPDF          bool
-	HiddenTabFraction float64 // Fraction of teams simulating hidden-tab SSE pause/resume (0..1)
+	HiddenTabFraction float64       // Fraction of teams simulating hidden-tab SSE pause/resume (0..1)
 	HTTPTimeout       time.Duration
+	ReportURL         string        // Optional staging Arena /api/icpc/<slug>/loadtest/telemetry URL
+	RunToken          string        // Optional Bearer token for ReportURL telemetry bridge
+	ReportInterval    time.Duration // Optional telemetry push cadence (default 2s)
 }
 
 // EndpointSummary holds latency percentiles and HTTP status counts for one endpoint bucket.
@@ -60,6 +65,8 @@ type Report struct {
 	CacheHitRatioPct float64                    `json:"cacheHitRatioPct"`
 	TotalRequests    int64                      `json:"totalRequests"`
 	TotalErrors      int64                      `json:"totalErrors"`
+	IdeShed503       int64                      `json:"ideShed503,omitempty"`
+	IdeRate429       int64                      `json:"ideRate429,omitempty"`
 	Endpoints        map[string]EndpointSummary `json:"endpoints"`
 }
 
@@ -97,18 +104,21 @@ func (b *bucket) record(status int, latencyMs float64, err error) {
 
 func (b *bucket) summarize() EndpointSummary {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	out := EndpointSummary{
 		Count:     b.count,
 		OK2xx:     b.ok2xx,
 		NotMod304: b.notMod304,
 		Errors:    b.errors,
 	}
-	if len(b.samples) == 0 {
+	var cp []float64
+	if len(b.samples) > 0 {
+		cp = make([]float64, len(b.samples))
+		copy(cp, b.samples)
+	}
+	b.mu.Unlock()
+	if len(cp) == 0 {
 		return out
 	}
-	cp := make([]float64, len(b.samples))
-	copy(cp, b.samples)
 	sort.Float64s(cp)
 	out.P50Ms = percentile(cp, 0.50)
 	out.P95Ms = percentile(cp, 0.95)
@@ -136,6 +146,8 @@ type metrics struct {
 	loggedInTeams atomic.Int64
 	sseConnected  atomic.Int64
 	sseDrops      atomic.Int64
+	ideShed503    atomic.Int64
+	ideRate429    atomic.Int64
 }
 
 func newMetrics() *metrics {
@@ -143,6 +155,12 @@ func newMetrics() *metrics {
 }
 
 func (m *metrics) record(name string, status int, d time.Duration, err error) {
+	// Intentional IDE load-shedding (503/429 under Protection Mode) is expected behavior,
+	// not a server/network error — matches tools/icpc-lab playbook grading.
+	effectiveStatus := status
+	if name == "ide_run" && err == nil && (status == http.StatusServiceUnavailable || status == http.StatusTooManyRequests) {
+		effectiveStatus = http.StatusOK
+	}
 	m.mu.Lock()
 	b, ok := m.buckets[name]
 	if !ok {
@@ -150,7 +168,112 @@ func (m *metrics) record(name string, status int, d time.Duration, err error) {
 		m.buckets[name] = b
 	}
 	m.mu.Unlock()
-	b.record(status, float64(d.Microseconds())/1000.0, err)
+	b.record(effectiveStatus, float64(d.Microseconds())/1000.0, err)
+}
+
+var awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	if awsIPv6IMDS != nil && ip.Equal(awsIPv6IMDS) {
+		return true
+	}
+	return false
+}
+
+func validateTargetURL(raw, label string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%s URL is empty", label)
+	}
+	parsed, err := url.ParseRequestURI(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid %s URL: %w", label, err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", fmt.Errorf("%s URL must use http or https", label)
+	}
+	if parsed.User != nil {
+		return "", fmt.Errorf("%s URL must not contain embedded credentials", label)
+	}
+	host := strings.ToLower(strings.TrimRight(parsed.Hostname(), "."))
+	if host == "" {
+		return "", fmt.Errorf("%s URL has no hostname", label)
+	}
+	// Hard-block primary production domains so staging load tests never hit live contests.
+	if host == "psutacm.com" || host == "www.psutacm.com" || host == "arena.psutacm.com" || host == "judge.psutacm.com" {
+		return "", fmt.Errorf("refusing to target production host %q for %s", host, label)
+	}
+	if host == "metadata.google.internal" || host == "metadata" || strings.HasSuffix(host, ".internal") {
+		return "", fmt.Errorf("refusing to target internal metadata host %q for %s", host, label)
+	}
+	if ip := net.ParseIP(host); ip != nil && isBlockedIP(ip) {
+		return "", fmt.Errorf("refusing to target link-local/IMDS/unspecified IP %q for %s", host, label)
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
+func safeDialContext(base *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if isBlockedIP(ip) {
+				return nil, fmt.Errorf("refusing connection to blocked IP %q", host)
+			}
+			return base.DialContext(ctx, network, addr)
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ipAddr := range ips {
+			if isBlockedIP(ipAddr.IP) {
+				return nil, fmt.Errorf("refusing connection to host %q resolving to blocked IP %s", host, ipAddr.IP.String())
+			}
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("host %q resolved to no IP addresses", host)
+		}
+		var lastErr error
+		for _, ipAddr := range ips {
+			conn, dialErr := base.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+}
+
+func safeRedirectCheck(label string) func(req *http.Request, via []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("stopped after 5 redirects")
+		}
+		if _, err := validateTargetURL(req.URL.String(), label); err != nil {
+			return err
+		}
+		if len(via) > 0 {
+			prev := via[len(via)-1].URL
+			if !strings.EqualFold(prev.Scheme, req.URL.Scheme) || !strings.EqualFold(prev.Host, req.URL.Host) {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+			}
+		}
+		return nil
+	}
 }
 
 type teamSession struct {
@@ -165,16 +288,31 @@ type teamSession struct {
 
 // Run executes the configured virtual-team load test until ctx is canceled or cfg.Duration elapses.
 func Run(ctx context.Context, cfg Config) (*Report, error) {
-	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	cfg.Slug = strings.TrimSpace(cfg.Slug)
-	if cfg.BaseURL == "" || cfg.Slug == "" {
+	if strings.TrimSpace(cfg.BaseURL) == "" || cfg.Slug == "" {
 		return nil, fmt.Errorf("baseUrl and slug are required")
 	}
+	cleanBase, err := validateTargetURL(cfg.BaseURL, "baseUrl")
+	if err != nil {
+		return nil, err
+	}
+	cfg.BaseURL = cleanBase
+
+	cfg.ReportURL = strings.TrimSpace(cfg.ReportURL)
+	cfg.RunToken = strings.TrimSpace(cfg.RunToken)
+	if cfg.ReportURL != "" {
+		cleanReport, err := validateTargetURL(cfg.ReportURL, "reportUrl")
+		if err != nil {
+			return nil, err
+		}
+		cfg.ReportURL = cleanReport
+		if cfg.RunToken == "" {
+			return nil, fmt.Errorf("--run-token (or PXL_LOADTEST_RUN_TOKEN) is required when --report-url is set")
+		}
+	}
+
 	if len(cfg.Tokens) == 0 && strings.TrimSpace(cfg.Password) == "" {
 		return nil, fmt.Errorf("either --password (or PXL_LOADTEST_PASSWORD) or --tokens-file is required")
-	}
-	if _, err := url.ParseRequestURI(cfg.BaseURL); err != nil {
-		return nil, fmt.Errorf("invalid baseUrl: %w", err)
 	}
 	if cfg.Teams <= 0 {
 		cfg.Teams = 300
@@ -187,6 +325,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	if cfg.HTTPTimeout <= 0 {
 		cfg.HTTPTimeout = 15 * time.Second
+	}
+	if cfg.ReportInterval <= 0 {
+		cfg.ReportInterval = 2 * time.Second
 	}
 	if cfg.SubmitLanguage == "" {
 		cfg.SubmitLanguage = "cpp"
@@ -201,17 +342,59 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Duration)
 	defer cancel()
 
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
+		DialContext:         safeDialContext(dialer),
 		MaxIdleConns:        cfg.Teams*2 + 32,
 		MaxIdleConnsPerHost: cfg.Teams*2 + 32,
 		MaxConnsPerHost:     cfg.Teams*2 + 64,
 		IdleConnTimeout:     60 * time.Second,
 	}
-	httpClient := &http.Client{Transport: transport, Timeout: cfg.HTTPTimeout}
-	sseClient := &http.Client{Transport: transport} // no fixed request timeout for SSE streams
+	httpClient := &http.Client{
+		Transport:     transport,
+		Timeout:       cfg.HTTPTimeout,
+		CheckRedirect: safeRedirectCheck("baseUrl"),
+	}
+	sseClient := &http.Client{
+		Transport:     transport,
+		CheckRedirect: safeRedirectCheck("baseUrl"),
+	}
+	reportClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext:     safeDialContext(dialer),
+			IdleConnTimeout: 30 * time.Second,
+		},
+		Timeout: 3 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	m := newMetrics()
 	started := time.Now()
+
+	// Optional live telemetry bridge back to Arena Staging Load-Test Studio (#783).
+	var bridgeWarned atomic.Bool
+	var reportDone chan struct{}
+	var reportStop context.CancelFunc
+	if cfg.ReportURL != "" && cfg.RunToken != "" {
+		reportCtx, rCancel := context.WithCancel(runCtx)
+		reportStop = rCancel
+		reportDone = make(chan struct{})
+		go func() {
+			defer close(reportDone)
+			ticker := time.NewTicker(cfg.ReportInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-reportCtx.Done():
+					return
+				case <-ticker.C:
+					pushTelemetry(reportCtx, reportClient, cfg, buildReport(cfg, started, m), m.ideShed503.Load(), m.ideRate429.Load(), false, &bridgeWarned)
+				}
+			}
+		}()
+	}
 
 	sessions := make([]*teamSession, cfg.Teams)
 	var authMu sync.Mutex
@@ -376,8 +559,23 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 
 	wg.Wait()
+	if reportStop != nil {
+		reportStop()
+		<-reportDone
+	}
 	transport.CloseIdleConnections()
 
+	rep := buildReport(cfg, started, m)
+	if cfg.ReportURL != "" && cfg.RunToken != "" {
+		finalCtx, finalCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer finalCancel()
+		pushTelemetry(finalCtx, reportClient, cfg, rep, m.ideShed503.Load(), m.ideRate429.Load(), true, &bridgeWarned)
+	}
+	reportClient.CloseIdleConnections()
+	return rep, nil
+}
+
+func buildReport(cfg Config, started time.Time, m *metrics) *Report {
 	rep := &Report{
 		BaseURL:       cfg.BaseURL,
 		Slug:          cfg.Slug,
@@ -386,12 +584,20 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		LoggedInTeams: m.loggedInTeams.Load(),
 		SSEConnected:  m.sseConnected.Load(),
 		SSEDrops:      m.sseDrops.Load(),
+		IdeShed503:    m.ideShed503.Load(),
+		IdeRate429:    m.ideRate429.Load(),
 		Endpoints:     make(map[string]EndpointSummary),
 	}
 
-	var pollTotal, poll304 int64
 	m.mu.Lock()
-	for name, b := range m.buckets {
+	snapshotBuckets := make(map[string]*bucket, len(m.buckets))
+	for k, v := range m.buckets {
+		snapshotBuckets[k] = v
+	}
+	m.mu.Unlock()
+
+	var pollTotal, poll304 int64
+	for name, b := range snapshotBuckets {
 		sum := b.summarize()
 		rep.Endpoints[name] = sum
 		rep.TotalRequests += sum.Count
@@ -401,11 +607,108 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			poll304 += sum.NotMod304
 		}
 	}
-	m.mu.Unlock()
 	if pollTotal > 0 {
 		rep.CacheHitRatioPct = float64(poll304) * 100.0 / float64(pollTotal)
 	}
-	return rep, nil
+	return rep
+}
+
+type telemetryPayload struct {
+	Source           string                     `json:"source"`
+	Running          bool                       `json:"running"`
+	Final            bool                       `json:"final"`
+	SentAt           string                     `json:"sentAt"`
+	Teams            int                        `json:"teams"`
+	LoggedInTeams    int64                      `json:"loggedInTeams"`
+	SSEConnected     int64                      `json:"sseConnected"`
+	SSEDrops         int64                      `json:"sseDrops"`
+	CacheHitRatioPct float64                    `json:"cacheHitRatioPct"`
+	TotalRequests    int64                      `json:"totalRequests"`
+	TotalErrors      int64                      `json:"totalErrors"`
+	SubsPerMinTarget int                        `json:"subsPerMinTarget"`
+	SubsPerMinActual float64                    `json:"subsPerMinActual"`
+	SubmittedOK      int64                      `json:"submittedOk"`
+	SubmitP95Ms      float64                    `json:"submitP95Ms"`
+	StateP95Ms       float64                    `json:"stateP95Ms"`
+	ScoreboardP95Ms  float64                    `json:"scoreboardP95Ms"`
+	PdfRequests      int64                      `json:"pdfRequests"`
+	PdfErrors        int64                      `json:"pdfErrors"`
+	IdeOK            int64                      `json:"ideOk"`
+	IdeShed503       int64                      `json:"ideShed503"`
+	ErrorRatePct     float64                    `json:"errorRatePct"`
+	Endpoints        map[string]EndpointSummary `json:"endpoints,omitempty"`
+}
+
+func pushTelemetry(ctx context.Context, cli *http.Client, cfg Config, rep *Report, ideShed503, ideRate429 int64, final bool, warned *atomic.Bool) {
+	if rep == nil || cfg.ReportURL == "" || cfg.RunToken == "" {
+		return
+	}
+	submitEp := rep.Endpoints["submit"]
+	stateEp := rep.Endpoints["state"]
+	boardEp := rep.Endpoints["scoreboard"]
+	pdfEp := rep.Endpoints["pdf"]
+	ideEp := rep.Endpoints["ide_run"]
+
+	var subsActual float64
+	if rep.ElapsedMs > 0 && submitEp.OK2xx > 0 {
+		subsActual = float64(submitEp.OK2xx) * 60000.0 / float64(rep.ElapsedMs)
+	}
+	var errRate float64
+	if rep.TotalRequests > 0 {
+		errRate = float64(rep.TotalErrors) * 100.0 / float64(rep.TotalRequests)
+	}
+
+	ideOk := max(0, ideEp.OK2xx-ideShed503-ideRate429)
+	payload := telemetryPayload{
+		Source:           "pxl-worker",
+		Running:          !final,
+		Final:            final,
+		SentAt:           time.Now().UTC().Format(time.RFC3339),
+		Teams:            rep.Teams,
+		LoggedInTeams:    rep.LoggedInTeams,
+		SSEConnected:     rep.SSEConnected,
+		SSEDrops:         rep.SSEDrops,
+		CacheHitRatioPct: rep.CacheHitRatioPct,
+		TotalRequests:    rep.TotalRequests,
+		TotalErrors:      rep.TotalErrors,
+		SubsPerMinTarget: cfg.SubmitsPerMin,
+		SubsPerMinActual: subsActual,
+		SubmittedOK:      submitEp.OK2xx,
+		SubmitP95Ms:      submitEp.P95Ms,
+		StateP95Ms:       stateEp.P95Ms,
+		ScoreboardP95Ms:  boardEp.P95Ms,
+		PdfRequests:      pdfEp.Count,
+		PdfErrors:        pdfEp.Errors,
+		IdeOK:            ideOk,
+		IdeShed503:       ideShed503,
+		ErrorRatePct:     errRate,
+		Endpoints:        rep.Endpoints,
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.ReportURL, bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cfg.RunToken)
+	resp, err := cli.Do(req)
+	if err != nil {
+		if ctx.Err() == nil && warned != nil && warned.CompareAndSwap(false, true) {
+			fmt.Fprintf(os.Stderr, "[loadtest] telemetry bridge push failed: %v\n", err)
+		}
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		if warned != nil && warned.CompareAndSwap(false, true) {
+			fmt.Fprintf(os.Stderr, "[loadtest] telemetry bridge returned HTTP %d (check --report-url and --run-token)\n", resp.StatusCode)
+		}
+	}
 }
 
 func applyAuth(req *http.Request, s *teamSession) {
@@ -674,6 +977,11 @@ func sendIdeRun(ctx context.Context, cli *http.Client, cfg Config, s *teamSessio
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		m.ideShed503.Add(1)
+	} else if resp.StatusCode == http.StatusTooManyRequests {
+		m.ideRate429.Add(1)
+	}
 	m.record("ide_run", resp.StatusCode, d, nil)
 }
 

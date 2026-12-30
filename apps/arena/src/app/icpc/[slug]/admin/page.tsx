@@ -53,6 +53,7 @@ import {
   normalizeRegistrationMode,
 } from "@/lib/icpc-registration";
 import { DEFAULT_ICPC_SCALING_SETTINGS } from "@/lib/icpc-scaling-settings";
+import { isLoadTestEnvironmentAllowed } from "@/lib/icpc-loadtest-core";
 import { SourceRatingPublishBox } from "@/components/SourceRatingPublishBox";
 import { AdminContestStudio } from "./AdminContestStudio";
 import { createIdleDomjudgeHealth, loadDomjudgeHealth } from "./domjudge-health";
@@ -366,6 +367,7 @@ export default async function IcpcAdminStudioPage({
         canPauseProdDeploys={Boolean(user.isAdmin && !isTestUser(user))}
         initialScalingSettings={infraExtras.scalingSettings}
         initialContestDayMode={contestDayMode}
+        isNonProd={isLoadTestEnvironmentAllowed(process.env, [origin])}
       />
       {contest.participantMode === "solo" && contest.arenaRated && arenaRatingConfig ? (
         <SourceRatingPublishBox
