@@ -16,6 +16,8 @@ import {
   type TopologyWorkerNode,
 } from "@/lib/icpc-topology-rules";
 import { buildWorkerJoinCommands } from "@/lib/icpc-worker-policy";
+import { resolveTopologyPollIntervalMs } from "@/lib/icpc-smart-poll";
+import { useSmartPoll } from "./_hooks/useSmartPoll";
 
 type InspectorSelection =
   | { kind: "node"; id: string }
@@ -60,7 +62,6 @@ type SiteBox = {
   count: number;
 };
 
-const POLL_INTERVAL_MS = 2_500;
 const NODE_W = 192;
 const NODE_H = 74;
 
@@ -758,6 +759,7 @@ function buildGraph(
 export function TopologyCanvasPanel({
   slug,
   origin,
+  contestStatus = "running",
   canManageGlobal,
   defaultExpanded = false,
   loadTelemetry = null,
@@ -769,6 +771,7 @@ export function TopologyCanvasPanel({
 }: {
   slug: string;
   origin: string;
+  contestStatus?: string;
   canManageGlobal: boolean;
   defaultExpanded?: boolean;
   loadTelemetry?: LoadTestTelemetrySnapshot | null;
@@ -787,6 +790,7 @@ export function TopologyCanvasPanel({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lens, setLens] = useState<TopologyLens>("load");
   const [frozen, setFrozen] = useState(false);
+  const [isActiveLoad, setIsActiveLoad] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [selection, setSelection] = useState<InspectorSelection | null>(null);
@@ -817,44 +821,60 @@ export function TopologyCanvasPanel({
   const sectionRef = useRef<HTMLElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isActiveLoadRef = useRef(false);
   const onSnapshotChangeRef = useRef(onSnapshotChange);
   useEffect(() => {
     onSnapshotChangeRef.current = onSnapshotChange;
   }, [onSnapshotChange]);
 
   const fetchTopology = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, etag: string | null = null) => {
       try {
+        const headers: Record<string, string> = {};
+        if (etag) headers["If-None-Match"] = etag;
         const res = await fetch(`/api/icpc/${encodeURIComponent(slug)}/topology`, {
           cache: "no-store",
+          headers,
           signal,
         });
-        if (signal?.aborted) return;
+        if (signal?.aborted) return { ok: true, unchanged: true, etag };
+        const nextEtag = res.headers.get("etag") ?? etag;
+        if (res.status === 304) {
+          setLoadError(null);
+          return { ok: true, unchanged: true, etag: nextEtag };
+        }
+        if (res.status === 401 || res.status === 403) {
+          setLoadError(`Telemetry unavailable (HTTP ${res.status})`);
+          return { ok: false, stop: true, etag: nextEtag };
+        }
         if (!res.ok) {
           setLoadError(`Telemetry unavailable (HTTP ${res.status})`);
-          return;
+          return { ok: false, etag: nextEtag };
         }
         const body = (await res.json()) as {
           ok?: boolean;
           snapshot?: TopologySnapshot;
           error?: string;
         };
-        if (signal?.aborted) return;
+        if (signal?.aborted) return { ok: true, unchanged: true, etag: nextEtag };
         if (!body.ok || !body.snapshot) {
           setLoadError(body.error ?? "Invalid topology response.");
-          return;
+          return { ok: false, etag: nextEtag };
         }
-        isActiveLoadRef.current =
+        setIsActiveLoad(
           body.snapshot.queue.pendingTotal > 0 ||
-          body.snapshot.queue.running > 0 ||
-          body.snapshot.traffic.subsPerMin > 0;
+            body.snapshot.queue.running > 0 ||
+            body.snapshot.traffic.subsPerMin > 0,
+        );
         setSnapshot(body.snapshot);
         onSnapshotChangeRef.current?.(body.snapshot);
         setLoadError(null);
+        return { ok: true, etag: nextEtag };
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError" || signal?.aborted) return;
+        if ((err as { name?: string })?.name === "AbortError" || signal?.aborted) {
+          return { ok: true, unchanged: true, etag };
+        }
         setLoadError("Network error while fetching topology telemetry.");
+        return { ok: false, etag };
       }
     },
     [slug],
@@ -875,58 +895,21 @@ export function TopologyCanvasPanel({
     return () => observer.disconnect();
   }, []);
 
-  // Poll every 2.5s when active (4.5s when idle), ONLY when expanded, on-screen, not frozen, and tab is visible.
-  useEffect(() => {
-    if (!expanded || frozen || !inViewport) return;
+  const pollIntervalMs = resolveTopologyPollIntervalMs(contestStatus, isActiveLoad);
+  const handleTopologyPoll = useCallback(
+    ({ signal, etag }: { signal: AbortSignal; etag: string | null }) =>
+      fetchTopology(signal, etag),
+    [fetchTopology],
+  );
 
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let activeAbort: AbortController | null = null;
-
-    const clearPending = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (activeAbort) {
-        activeAbort.abort();
-        activeAbort = null;
-      }
-    };
-
-    const pollOnce = () => {
-      if (cancelled) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      clearPending();
-      const ctrl = new AbortController();
-      activeAbort = ctrl;
-      void fetchTopology(ctrl.signal).finally(() => {
-        if (cancelled || ctrl.signal.aborted) return;
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-        const delayMs = isActiveLoadRef.current ? POLL_INTERVAL_MS : 4_500;
-        timer = setTimeout(pollOnce, delayMs);
-      });
-    };
-
-    const initTimer = setTimeout(pollOnce, 0);
-
-    const onVisibility = () => {
-      if (cancelled) return;
-      if (document.visibilityState === "hidden") {
-        clearPending();
-      } else {
-        pollOnce();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(initTimer);
-      clearPending();
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [expanded, frozen, inViewport, fetchTopology]);
+  // Poll ONLY when expanded, on-screen, not frozen, and browser tab is visible; uses ETag/304.
+  const topologyPoll = useSmartPoll({
+    resetKey: slug,
+    enabled: expanded && inViewport,
+    paused: frozen,
+    intervalMs: pollIntervalMs,
+    onPoll: handleTopologyPoll,
+  });
 
   useEffect(() => {
     return () => {
@@ -1001,7 +984,7 @@ export function TopologyCanvasPanel({
         const res = await manageIcpcWorkerAction(slug, workerId, action);
         onNotify?.(res);
         if (res.ok) {
-          await fetchTopology();
+          topologyPoll.refreshNow();
           router.refresh();
         }
       } catch {
@@ -1021,7 +1004,7 @@ export function TopologyCanvasPanel({
         const res = await toggleContestProtectionModeAction(slug, next);
         onNotify?.(res);
         if (res.ok) {
-          await fetchTopology();
+          topologyPoll.refreshNow();
           router.refresh();
         }
       } catch {
