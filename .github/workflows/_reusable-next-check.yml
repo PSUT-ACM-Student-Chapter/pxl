@@ -1,0 +1,51 @@
+# Reusable read-only CI checks for PSUT ACM PXL Next.js apps (`analytics`, `reviews`, `site`, `ide`).
+#
+# Kept strictly read-only (`contents: read`) so fork pull requests on this public repo
+# always pass GitHub Actions' graph-expansion permission validation.
+name: reusable-next-check
+
+on:
+  workflow_call:
+    inputs:
+      app_dir:
+        description: Relative directory of the Next.js app (e.g. apps/analytics)
+        required: true
+        type: string
+      run_test:
+        description: Run `npm test` during check
+        required: false
+        default: true
+        type: boolean
+      run_build:
+        description: Run `SKIP_TYPECHECK=1 npm run build` during check
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Next.js checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.app_dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ inputs.app_dir }}/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - if: inputs.run_test
+        run: npm test
+      - if: inputs.run_build
+        run: SKIP_TYPECHECK=1 npm run build
