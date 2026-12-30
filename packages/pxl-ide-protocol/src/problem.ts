@@ -198,11 +198,12 @@ export function analyticsProblemKey(
 
 /** Derive a safe, extension-free IDE workspace filename for a problem context (e.g. "1950C"). */
 export function ideProblemFilename(ctx: Pick<IdeProblemContext, "key" | "isPrivate">): string {
-  const base = ctx.key
-    .trim()
-    .replace(/[^A-Za-z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 32);
+  const sanitized = ctx.key.trim().slice(0, 64).replace(/[^A-Za-z0-9_-]+/g, "_");
+  let start = 0;
+  let end = sanitized.length;
+  while (start < end && sanitized[start] === "_") start++;
+  while (end > start && sanitized[end - 1] === "_") end--;
+  const base = sanitized.slice(start, end).slice(0, 32);
   return base || "problem";
 }
 

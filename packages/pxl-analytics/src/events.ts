@@ -323,7 +323,7 @@ export const PXL_EVENT_CATALOG = [
     label: "Gitgud Rerolled",
     category: "practice",
     description: "Member rerolled their active Gitgud challenge.",
-    commonProperties: ["source"],
+    commonProperties: ["source", "rating_delta"],
   },
   {
     event: "gitgud_version_switched",

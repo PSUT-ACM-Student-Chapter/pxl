@@ -1225,7 +1225,7 @@ export function IcpcCockpit({
       format: effectiveStmtFormat === "pdf" ? "pdf" : "html",
       dock: statementDock,
     });
-  }, [problemViewVisible, activeProblemLetter, hasLoadedContestState, creds.slug, effectiveStmtFormat, statementDock]);
+  }, [problemViewVisible, activeProblemLetter, hasLoadedContestState, creds.slug, effectiveStmtFormat]);
 
   // Load structured statement JSON with instant in-memory LRU + bounded localStorage cache
   useEffect(() => {
