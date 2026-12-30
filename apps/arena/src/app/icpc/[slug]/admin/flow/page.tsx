@@ -35,6 +35,8 @@ export default async function IcpcAdminFlowPage({
         letter: icpcProblems.letter,
         title: icpcProblems.title,
         domjudgeProblemId: icpcProblems.domjudgeProblemId,
+        manifestSha256: icpcProblems.manifestSha256,
+        judgeSpecHash: icpcProblems.judgeSpecHash,
         statementPath: icpcProblems.statementPath,
       })
       .from(icpcProblems)
@@ -133,6 +135,7 @@ export default async function IcpcAdminFlowPage({
         letter: p.letter,
         title: p.title,
         domjudgeProblemId: p.domjudgeProblemId ?? null,
+        casReady: Boolean(p.manifestSha256 && p.judgeSpecHash),
         hasStatementPdf: Boolean(p.statementPath),
         solutions: solutionsByProblem.get(p.id) ?? [],
       }))}
@@ -148,6 +151,7 @@ export default async function IcpcAdminFlowPage({
       domjudge={{
         configured: domjudge.configured,
         ok: domjudge.ok,
+        skipped: domjudge.skipped,
         activeJudgehosts: domjudge.activeJudgehosts,
         totalJudgehosts: domjudge.totalJudgehosts,
         pendingSubmissions: domjudge.pendingSubmissions,

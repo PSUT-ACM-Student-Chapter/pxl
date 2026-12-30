@@ -73,6 +73,7 @@ export type StudioProblem = {
   letter: string;
   title: string;
   domjudgeProblemId: string | null;
+  casReady?: boolean;
   balloonColor: string;
   balloonLabel: string;
   timeLimitMs: number;

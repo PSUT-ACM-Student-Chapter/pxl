@@ -6,6 +6,7 @@ import path from "node:path";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission, UUID_RE } from "@/lib/icpc";
 import { importProblemArchive, isSameOriginPost, VALID_PROBLEM_LETTER_RE } from "@/lib/icpc-persist";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
 
 // Idempotent 8 MB chunked HTTPS upload endpoint.
 // Each chunk writes its own `${contestId}_${userId}_${uploadId}.${chunkIndex}.part` file so
@@ -211,7 +212,7 @@ export async function POST(
   const result = await importProblemArchive({
     slug,
     contestId: contest.id,
-    domjudgeContestId: contest.domjudgeContestId,
+    domjudgeContestId: effectiveDomjudgeContestId(contest),
     userId: user.id,
     rawBytes: assembled, // Buffer is a Uint8Array (zero-copy)
     letter,

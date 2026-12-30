@@ -101,6 +101,7 @@ import {
 import { guardFeatureWrite, policyForUser } from "@/lib/policy";
 import { patchCdpZip } from "@/lib/icpc-package";
 import { domjudgeProblemExternalId } from "@/lib/icpc-persist";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
 import { upsolvingPolicyKvKey, validateUpsolvingPolicy } from "@/lib/icpc-upsolving";
 import { codeArchivePolicyKvKey, validateCodeArchivePolicy } from "@/lib/icpc-code-policy";
 import { standingsPolicyKvKey, validateStandingsPolicy } from "@/lib/icpc-standings-policy";
@@ -1199,8 +1200,12 @@ export async function updateIcpcContestSettingsAction(
     after(() => syncJudgeAccessBestEffort());
   }
   const djSyncErrors: string[] = [];
-  const effectiveDjId = nextDjId !== undefined ? nextDjId : contest.domjudgeContestId;
-  const dj = getDomjudgeClient();
+  const rawEffectiveDjId = nextDjId !== undefined ? nextDjId : contest.domjudgeContestId;
+  const effectiveDjId = effectiveDomjudgeContestId({
+    judgeBackend: contest.judgeBackend,
+    domjudgeContestId: rawEffectiveDjId,
+  });
+  const dj = effectiveDjId ? getDomjudgeClient() : null;
 
   if (dj && effectiveDjId) {
     if (startsAtChanged || (djLinkChanged && effectiveDjId)) {
@@ -1227,7 +1232,7 @@ export async function updateIcpcContestSettingsAction(
 
   invalidateIcpcCache();
   invalidateContestScoreboardCache(contest.id);
-  invalidateContestDomjudgeCaches(effectiveDjId);
+  invalidateContestDomjudgeCaches(rawEffectiveDjId);
   if (
     clean.isFrozen !== undefined ||
     clean.freezeMinutesBeforeEnd !== undefined ||
@@ -1630,13 +1635,14 @@ export async function tweakIcpcProblemAction(slug: string, formData: FormData): 
 
       // Upload to DOMjudge BEFORE mutating local disk/DB so a DOMjudge rejection leaves state consistent.
       const dj = getDomjudgeClient();
-      if (dj && contest.domjudgeContestId) {
+      const effectiveDjId = effectiveDomjudgeContestId(contest);
+      if (dj && effectiveDjId) {
         const externalId = domjudgeProblemExternalId(
-          contest.domjudgeContestId,
+          effectiveDjId,
           problem.letter,
           problem.domjudgeProblemId,
         );
-        const uploaded = await dj.uploadProblemZip(contest.domjudgeContestId, patched.cdpZip, {
+        const uploaded = await dj.uploadProblemZip(effectiveDjId, patched.cdpZip, {
           problemId: problem.domjudgeProblemId ?? undefined,
           filename: `${externalId}.zip`,
         });
@@ -2133,34 +2139,72 @@ export async function previewTimeLimitImpactAction(
   );
 
   let teamImpact: TimeLimitImpactReport | null = null;
-  const dj = getDomjudgeClient();
-  if (dj && contest.domjudgeContestId && problem.domjudgeProblemId) {
+  const { isNativeBackedContest } = await import("@/lib/icpc-native-judge");
+  if (isNativeBackedContest(contest.judgeBackend)) {
     try {
-      const [subs, judgements] = await Promise.all([
-        dj.listSubmissions(contest.domjudgeContestId),
-        dj.listJudgements(contest.domjudgeContestId),
-      ]);
-      const probSubIds = new Set(subs.filter((s) => s.problem_id === problem.domjudgeProblemId).map((s) => s.id));
-      const teamBySub = new Map(subs.map((s) => [s.id, s.team_id]));
-      const latestBySub = latestJudgementsBySubmission(judgements);
-      const relevant = Array.from(probSubIds)
-        .map((subId) => {
-          const j = latestBySub.get(subId);
-          if (!j) return null;
-          return {
-            submissionId: subId,
-            teamId: teamBySub.get(subId),
-            judgementTypeId: j.verdict,
-            maxRunTimeSec: j.maxRunTimeMs !== null ? j.maxRunTimeMs / 1000 : null,
-            valid: true,
-          };
+      const nativeSubs = await db
+        .select({
+          id: icpcSubmissions.id,
+          teamId: icpcSubmissions.teamId,
+          effectiveVerdict: icpcSubmissions.effectiveVerdict,
+          maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
         })
-        .filter((x): x is NonNullable<typeof x> => x !== null);
-      teamImpact = analyzeTimeLimitImpact(relevant, proposedTimeLimitMs / 1000, {
-        oldTimeLimitSec: problem.timeLimitMs / 1000,
-      });
+        .from(icpcSubmissions)
+        .where(
+          and(
+            eq(icpcSubmissions.contestId, contest.id),
+            eq(icpcSubmissions.problemId, problem.id),
+          ),
+        )
+        .limit(2000);
+      const relevant = nativeSubs
+        .filter((s) => s.effectiveVerdict !== "PENDING")
+        .map((s) => ({
+          submissionId: s.id,
+          teamId: s.teamId ?? undefined,
+          judgementTypeId: s.effectiveVerdict,
+          maxRunTimeSec: s.maxRunTimeMs !== null ? s.maxRunTimeMs / 1000 : null,
+          valid: true,
+        }));
+      if (relevant.length > 0) {
+        teamImpact = analyzeTimeLimitImpact(relevant, proposedTimeLimitMs / 1000, {
+          oldTimeLimitSec: problem.timeLimitMs / 1000,
+        });
+      }
     } catch {
       teamImpact = null;
+    }
+  } else {
+    const dj = getDomjudgeClient();
+    const effectiveDjId = effectiveDomjudgeContestId(contest);
+    if (dj && effectiveDjId && problem.domjudgeProblemId) {
+      try {
+        const [subs, judgements] = await Promise.all([
+          dj.listSubmissions(effectiveDjId),
+          dj.listJudgements(effectiveDjId),
+        ]);
+        const probSubIds = new Set(subs.filter((s) => s.problem_id === problem.domjudgeProblemId).map((s) => s.id));
+        const teamBySub = new Map(subs.map((s) => [s.id, s.team_id]));
+        const latestBySub = latestJudgementsBySubmission(judgements);
+        const relevant = Array.from(probSubIds)
+          .map((subId) => {
+            const j = latestBySub.get(subId);
+            if (!j) return null;
+            return {
+              submissionId: subId,
+              teamId: teamBySub.get(subId),
+              judgementTypeId: j.verdict,
+              maxRunTimeSec: j.maxRunTimeMs !== null ? j.maxRunTimeMs / 1000 : null,
+              valid: true,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        teamImpact = analyzeTimeLimitImpact(relevant, proposedTimeLimitMs / 1000, {
+          oldTimeLimitSec: problem.timeLimitMs / 1000,
+        });
+      } catch {
+        teamImpact = null;
+      }
     }
   }
 
@@ -2231,9 +2275,10 @@ export async function deleteIcpcProblemAction(slug: string, problemId: string): 
   if (!problem) return { ok: false, error: "Problem not found in this contest." };
 
   const dj = getDomjudgeClient();
-  if (dj && contest.domjudgeContestId && problem.domjudgeProblemId) {
+  const effectiveDjId = effectiveDomjudgeContestId(contest);
+  if (dj && effectiveDjId && problem.domjudgeProblemId) {
     try {
-      await dj.unlinkProblem(contest.domjudgeContestId, problem.domjudgeProblemId);
+      await dj.unlinkProblem(effectiveDjId, problem.domjudgeProblemId);
     } catch (err) {
       if (!(err instanceof DomjudgeApiError && err.status === 404)) {
         console.error("[icpc] unlinkProblem failed:", err);
@@ -2822,7 +2867,7 @@ export async function syncLinkedFormRosterAction(slug: string): Promise<ActionRe
   try {
     const res = await syncLinkedFormToIcpcContest(contest.id);
     const syncNote =
-      res.createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+      res.createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, effectiveDomjudgeContestId(contest)) : "";
     const dupNote =
       res.skippedDuplicateMembers > 0
         ? ` Skipped ${res.skippedDuplicateMembers} duplicate registration${res.skippedDuplicateMembers === 1 ? "" : "s"} (member already registered).`
@@ -3042,7 +3087,8 @@ export async function importTeamsFromFormAction(slug: string, formData: FormData
     );
     await db.update(icpcContests).set({ sourceFormId: formId, updatedAt: new Date() }).where(eq(icpcContests.id, contest.id));
 
-    const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+    const syncNote =
+      createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, effectiveDomjudgeContestId(contest)) : "";
     const linkedNote = linkedUserCount > 0 ? ` (${linkedUserCount} Arena account(s) linked)` : "";
     const dupNote =
       skippedDuplicateMembers > 0
@@ -3082,7 +3128,8 @@ export async function importTeamsCsvAction(slug: string, formData: FormData): Pr
 
   try {
     const { createdCount } = await insertIcpcTeamDrafts(contest.id, drafts, { usernameMode, prefix, labSpecText });
-    const syncNote = createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, contest.domjudgeContestId) : "";
+    const syncNote =
+      createdCount > 0 ? await autoSyncImportedTeamsNote(contest.id, effectiveDomjudgeContestId(contest)) : "";
 
     invalidateIcpcCache();
     revalidatePath(`/icpc/${slug}/admin`, "layout");
@@ -3128,11 +3175,12 @@ export async function createWalkInTeamAction(
     );
 
     const dj = getDomjudgeClient();
-    if (dj && contest.domjudgeContestId && firstTeamId) {
+    const effectiveDjId = effectiveDomjudgeContestId(contest);
+    if (dj && effectiveDjId && firstTeamId) {
       try {
-        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, effectiveDjId);
         const location = formatDomjudgeTeamLocation(lab, seat);
-        const synced = await dj.upsertTeam(contest.domjudgeContestId, {
+        const synced = await dj.upsertTeam(effectiveDjId, {
           id: domjudgeTeamExternalId(name, firstTeamId),
           name,
           display_name: name,
@@ -3199,11 +3247,12 @@ export async function registerSingleTeamAction(
 
     let syncedDj = false;
     const dj = getDomjudgeClient();
-    if (dj && contest.domjudgeContestId && firstTeamId) {
+    const effectiveDjId = effectiveDomjudgeContestId(contest);
+    if (dj && effectiveDjId && firstTeamId) {
       try {
-        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, contest.domjudgeContestId);
+        const groupIds = await resolveDefaultDomjudgeGroupIds(dj, effectiveDjId);
         const location = formatDomjudgeTeamLocation(lab, seat);
-        const synced = await dj.upsertTeam(contest.domjudgeContestId, {
+        const synced = await dj.upsertTeam(effectiveDjId, {
           id: domjudgeTeamExternalId(name, firstTeamId),
           name,
           display_name: name,

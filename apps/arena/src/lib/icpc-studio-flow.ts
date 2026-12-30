@@ -245,6 +245,7 @@ export type StudioFlowInput = {
     letter: string;
     title: string;
     domjudgeProblemId: string | null;
+    casReady?: boolean;
     hasStatementPdf: boolean;
     solutions: Array<{
       id: string;
@@ -331,7 +332,9 @@ export function summarizeModelSolutions(
     domjudgeProblemId: string | null;
     solutions: ReadonlyArray<{ expectedVerdict: string; lastVerdict: string | null }>;
   }>,
+  options?: { isPureNative?: boolean },
 ): ModelSolutionsSummary {
+  const isPureNative = Boolean(options?.isPureNative);
   let total = 0;
   let ran = 0;
   let mismatched = 0;
@@ -341,7 +344,7 @@ export function summarizeModelSolutions(
   const mismatchedLettersSet = new Set<string>();
 
   for (const p of problems) {
-    const synced = Boolean(p.domjudgeProblemId);
+    const synced = !isPureNative && Boolean(p.domjudgeProblemId);
     for (const s of p.solutions) {
       total++;
       if (synced) runnable++;
@@ -398,13 +401,17 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
       : [];
 
   const isPureNative = contest.judgeBackend === "native";
-  const djSkipped = isPureNative || Boolean(domjudge.skipped);
+  const djNotLoaded = !isPureNative && Boolean(domjudge.skipped);
 
   let djHealthStatus: FlowStepStatus = "done";
-  let djHealthDetail = djSkipped
+  let djHealthDetail = isPureNative
     ? "Native PXL judge engine active — optional DOMjudge backup is on standby."
-    : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
-  if (!djSkipped) {
+    : djNotLoaded
+      ? "DOMjudge health not checked yet — run a fresh check or inspect DOMjudge operations."
+      : `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts} judgehost(s) online & polling.`;
+  if (djNotLoaded) {
+    djHealthStatus = "todo";
+  } else if (!isPureNative) {
     if (!domjudge.configured) {
       djHealthStatus = "blocker";
       djHealthDetail = "DOMjudge API credentials are not configured on this server (Coolify env vars).";
@@ -430,34 +437,41 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     id: "domjudge-health",
     phase: "setup",
     order: 1,
-    title: djSkipped ? "Verify judge engine & workers" : "Verify DOMjudge & active judgehosts",
-    why: djSkipped
+    title: isPureNative ? "Verify judge engine & workers" : "Verify DOMjudge & active judgehosts",
+    why: isPureNative
       ? "Native PXL workers grade submissions directly without needing DOMjudge."
       : "Submissions stay stuck on PENDING if DOMjudge is unreachable or has 0 active judgehosts.",
     status: djHealthStatus,
     detail: djHealthDetail,
     launchBlocker: djHealthStatus === "blocker",
-    primaryAction: djSkipped
+    primaryAction: isPureNative
       ? { kind: "tab", tab: "infra", anchorId: "studio-native-engine", label: "INSPECT ENGINE →" }
-      : djHealthStatus === "done"
-        ? { kind: "health", label: "RE-CHECK HEALTH" }
-        : !domjudge.configured
-          ? { kind: "health", label: "CHECK HEALTH" }
-          : { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
+      : djNotLoaded
+        ? { kind: "health", label: "CHECK HEALTH" }
+        : djHealthStatus === "done"
+          ? { kind: "health", label: "RE-CHECK HEALTH" }
+          : !domjudge.configured
+            ? { kind: "health", label: "CHECK HEALTH" }
+            : { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "INSPECT JUDGEHOSTS →" },
     secondaryAction:
-      !djSkipped && djHealthStatus !== "done" && domjudge.configured ? { kind: "health", label: "CHECK HEALTH" } : undefined,
+      !isPureNative && !djNotLoaded && djHealthStatus !== "done" && domjudge.configured
+        ? { kind: "health", label: "CHECK HEALTH" }
+        : undefined,
   };
 
   let djLinkStatus: FlowStepStatus = "done";
-  let djLinkDetail = djSkipped
+  let djLinkDetail = isPureNative
     ? contest.domjudgeContestId
       ? `Native PXL primary · optional backup DOMjudge ID "${contest.domjudgeContestId}" saved.`
       : "Not required on pure Native PXL contests."
     : `Linked & verified in DOMjudge (${contest.domjudgeContestId}).`;
-  if (!djSkipped) {
+  if (!isPureNative) {
     if (!contest.domjudgeContestId) {
       djLinkStatus = "blocker";
       djLinkDetail = "No DOMjudge Contest ID linked yet. Click + CREATE IN DOMJUDGE or link an existing one.";
+    } else if (djNotLoaded) {
+      djLinkStatus = "todo";
+      djLinkDetail = `DOMjudge Contest ID "${contest.domjudgeContestId}" saved — verify link once DOMjudge status loads.`;
     } else if (domjudge.ok && domjudge.contestLinkStatus === "not_found") {
       djLinkStatus = "blocker";
       djLinkDetail = `DOMjudge contest "${contest.domjudgeContestId}" was not found. Clear & recreate or fix the ID.`;
@@ -474,17 +488,27 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     id: "domjudge-link",
     phase: "setup",
     order: 2,
-    title: "Link or create DOMjudge contest",
-    why: "Problems, teams, and live submissions all sync against this DOMjudge contest ID.",
+    title: isPureNative ? "Optional backup judge link" : "Link or create DOMjudge contest",
+    why: isPureNative
+      ? "Native PXL grades submissions directly without DOMjudge; linking a backup DOMjudge contest is optional."
+      : "Problems, teams, and live submissions all sync against this DOMjudge contest ID.",
     status: djLinkStatus,
     detail: djLinkDetail,
     launchBlocker: djLinkStatus === "blocker",
-    primaryAction: {
-      kind: "tab",
-      tab: "settings",
-      anchorId: "studio-domjudge-link",
-      label: !contest.domjudgeContestId ? "LINK / CREATE CONTEST →" : "REVIEW LINK →",
-    },
+    optional: isPureNative,
+    primaryAction: isPureNative
+      ? {
+          kind: "tab",
+          tab: "infra",
+          anchorId: "studio-native-engine",
+          label: "INSPECT ENGINE →",
+        }
+      : {
+          kind: "tab",
+          tab: "settings",
+          anchorId: "studio-domjudge-link",
+          label: !contest.domjudgeContestId ? "LINK / CREATE CONTEST →" : "REVIEW LINK →",
+        },
   };
 
   let scheduleStatus: FlowStepStatus = "done";
@@ -518,13 +542,21 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   };
 
   // ── Phase 2: Problems & Verification ───────────────────────────────────────
-  const unsyncedProblems = problems.filter((p) => !p.domjudgeProblemId);
+  const unsyncedProblems = isPureNative ? [] : problems.filter((p) => !p.domjudgeProblemId);
+  const unindexedNativeProblems = isPureNative
+    ? problems.filter((p) => p.casReady === false)
+    : [];
   let problemsSyncStatus: FlowStepStatus = "done";
-  let problemsSyncDetail = `${problems.length} problem${problems.length === 1 ? "" : "s"} imported & synced to DOMjudge.`;
+  let problemsSyncDetail = isPureNative
+    ? `${problems.length} problem${problems.length === 1 ? "" : "s"} imported & ready on Native PXL.`
+    : `${problems.length} problem${problems.length === 1 ? "" : "s"} imported & synced to DOMjudge.`;
   if (problems.length === 0) {
     problemsSyncStatus = "blocker";
     problemsSyncDetail = "No problems imported yet. Pull from Codeforces Polygon or upload ZIP packages.";
-  } else if (unsyncedProblems.length > 0) {
+  } else if (isPureNative && unindexedNativeProblems.length > 0) {
+    problemsSyncStatus = "warning";
+    problemsSyncDetail = `${unindexedNativeProblems.length} of ${problems.length} problem(s) not indexed for Native PXL yet (${formatLetterList(unindexedNativeProblems.map((p) => p.letter))}) — sync package cache in Infra & Judging.`;
+  } else if (!isPureNative && unsyncedProblems.length > 0) {
     problemsSyncStatus = "blocker";
     problemsSyncDetail = `${unsyncedProblems.length} of ${problems.length} problem(s) not synced to DOMjudge yet (${formatLetterList(unsyncedProblems.map((p) => p.letter))}).`;
   }
@@ -533,24 +565,45 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     id: "problems-sync",
     phase: "problems",
     order: 4,
-    title: "Import & sync problemset to DOMjudge",
-    why: "Teams can only submit to problems that are imported and synced to the linked DOMjudge contest.",
+    title: isPureNative ? "Import problemset" : "Import & sync problemset to DOMjudge",
+    why: isPureNative
+      ? "Teams submit directly to imported problems on Native PXL workers — no DOMjudge sync needed."
+      : "Teams can only submit to problems that are imported and synced to the linked DOMjudge contest.",
     status: problemsSyncStatus,
     detail: problemsSyncDetail,
     launchBlocker: problemsSyncStatus === "blocker",
-    primaryAction: {
-      kind: "tab",
-      tab: "problems",
-      anchorId: problems.length === 0 ? "studio-problems-import" : "studio-problems-list",
-      label: problems.length === 0 ? "IMPORT PROBLEMS →" : unsyncedProblems.length > 0 ? "SYNC PROBLEMS →" : "VIEW PROBLEMS",
-    },
+    primaryAction:
+      isPureNative && unindexedNativeProblems.length > 0
+        ? {
+            kind: "tab",
+            tab: "infra",
+            anchorId: "studio-native-engine",
+            label: "SYNC PACKAGES →",
+          }
+        : {
+            kind: "tab",
+            tab: "problems",
+            anchorId: problems.length === 0 ? "studio-problems-import" : "studio-problems-list",
+            label:
+              problems.length === 0
+                ? "IMPORT PROBLEMS →"
+                : unsyncedProblems.length > 0
+                  ? "SYNC PROBLEMS →"
+                  : "VIEW PROBLEMS",
+          },
   };
 
   const missingPdfProblems = problems.filter((p) => !p.hasStatementPdf);
-  const solSummary = summarizeModelSolutions(problems);
+  const solSummary = summarizeModelSolutions(problems, { isPureNative });
 
   let verifyStatus: FlowStepStatus = "done";
-  let verifyDetail = `All ${problems.length} PDFs ready · ${solSummary.ran}/${solSummary.total} model solution(s) verified with matching verdicts.`;
+  let verifyDetail = isPureNative
+    ? solSummary.ran > 0
+      ? `All ${problems.length} PDFs ready · ${solSummary.ran}/${solSummary.total} model solution(s) verified.`
+      : solSummary.total > 0
+        ? `All ${problems.length} statement PDFs ready · ${solSummary.total} model solution(s) attached.`
+        : `All ${problems.length} statement PDFs ready.`
+    : `All ${problems.length} PDFs ready · ${solSummary.ran}/${solSummary.total} model solution(s) verified with matching verdicts.`;
 
   if (problems.length === 0) {
     verifyStatus = "todo";
@@ -561,10 +614,10 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   } else if (missingPdfProblems.length > 0) {
     verifyStatus = "warning";
     verifyDetail = `${missingPdfProblems.length} problem(s) missing a statement PDF (${formatLetterList(missingPdfProblems.map((p) => p.letter))}).`;
-  } else if (solSummary.total === 0) {
+  } else if (!isPureNative && solSummary.total === 0) {
     verifyStatus = "todo";
     verifyDetail = `All ${problems.length} PDFs ready, but 0 model solutions tested on DOMjudge yet.`;
-  } else if (solSummary.ran < solSummary.total) {
+  } else if (!isPureNative && solSummary.ran < solSummary.total) {
     verifyStatus = "todo";
     verifyDetail =
       solSummary.ran === 0
@@ -573,7 +626,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   }
 
   const canRunModelsNow =
-    Boolean(contest.domjudgeContestId) && domjudge.ok && solSummary.runnable > 0;
+    !isPureNative && Boolean(contest.domjudgeContestId) && domjudge.ok && solSummary.runnable > 0;
   const shouldPromoteRunModels =
     canRunModelsNow && (solSummary.unranRunnable > 0 || solSummary.mismatchedRunnable > 0);
 
@@ -581,7 +634,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     id: "problems-verify",
     phase: "problems",
     order: 5,
-    title: "Verify PDFs & run model solutions",
+    title: isPureNative ? "Verify problem statements" : "Verify PDFs & run model solutions",
     why: "Catching broken statements, wrong time limits, or judge mismatches before launch saves mid-contest rejudges.",
     status: verifyStatus,
     detail: verifyDetail,
@@ -617,13 +670,15 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   };
 
   // ── Phase 3: Teams, Credentials & Venue Prep ───────────────────────────────
-  const unsyncedTeams = teams.filter((t) => !t.domjudgeTeamId);
+  const unsyncedTeams = isPureNative ? [] : teams.filter((t) => !t.domjudgeTeamId);
   let teamsSyncStatus: FlowStepStatus = "done";
-  let teamsSyncDetail = `${teams.length} team${teams.length === 1 ? "" : "s"} registered & synced to DOMjudge.`;
+  let teamsSyncDetail = isPureNative
+    ? `${teams.length} team${teams.length === 1 ? "" : "s"} registered & ready on Native PXL.`
+    : `${teams.length} team${teams.length === 1 ? "" : "s"} registered & synced to DOMjudge.`;
   if (teams.length === 0) {
     teamsSyncStatus = "blocker";
     teamsSyncDetail = "No teams registered yet. Import from an Arena Form, paste CSV, or add a Walk-In team.";
-  } else if (unsyncedTeams.length > 0) {
+  } else if (!isPureNative && unsyncedTeams.length > 0) {
     teamsSyncStatus = "blocker";
     teamsSyncDetail = `${unsyncedTeams.length} of ${teams.length} team(s) not synced to DOMjudge yet — click SYNC TO DOMJUDGE.`;
   }
@@ -632,8 +687,10 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     id: "teams-sync",
     phase: "teams",
     order: 6,
-    title: "Register teams & sync to DOMjudge",
-    why: "Unsynced teams cannot submit code to DOMjudge once the contest starts.",
+    title: isPureNative ? "Register contest teams" : "Register teams & sync to DOMjudge",
+    why: isPureNative
+      ? "Registered teams sign in and submit directly on Native PXL — no DOMjudge sync needed."
+      : "Unsynced teams cannot submit code to DOMjudge once the contest starts.",
     status: teamsSyncStatus,
     detail: teamsSyncDetail,
     launchBlocker: teamsSyncStatus === "blocker",
@@ -778,7 +835,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
   let liveOpsStatus: FlowStepStatus = isPostContest ? "done" : "todo";
   let liveOpsDetail = "During the contest: monitor judge queue, answer clarifications, dispatch balloons, and freeze the scoreboard.";
   if (contest.status === "running") {
-    if (domjudge.pressure === "critical") {
+    if (!isPureNative && domjudge.pressure === "critical") {
       liveOpsStatus = "blocker";
       liveOpsDetail = `Judge pressure CRITICAL (${domjudge.activeJudgehosts} hosts, ${domjudge.pendingSubmissions} pending). Check DOMjudge Operations immediately!`;
     } else if (inFreezeWindow && !contest.isFrozen) {
@@ -786,10 +843,14 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
       liveOpsDetail = `Inside the last ${contest.freezeMinutesBeforeEnd}m freeze window — freeze the scoreboard if not auto-frozen!`;
     } else if (balloonSummary.unclaimed > 0) {
       liveOpsStatus = "warning";
-      liveOpsDetail = `${balloonSummary.unclaimed} balloon${balloonSummary.unclaimed === 1 ? "" : "s"} waiting for pickup · ${checkedInCount}/${teams.length} teams seen · queue ${domjudge.pressure.toUpperCase()}.`;
+      liveOpsDetail = isPureNative
+        ? `${balloonSummary.unclaimed} balloon${balloonSummary.unclaimed === 1 ? "" : "s"} waiting for pickup · ${checkedInCount}/${teams.length} teams seen · Native PXL.`
+        : `${balloonSummary.unclaimed} balloon${balloonSummary.unclaimed === 1 ? "" : "s"} waiting for pickup · ${checkedInCount}/${teams.length} teams seen · queue ${domjudge.pressure.toUpperCase()}.`;
     } else {
       liveOpsStatus = "done";
-      liveOpsDetail = `Live & healthy · ${checkedInCount}/${teams.length} teams seen · ${balloonSummary.delivered} balloon(s) delivered · queue ${domjudge.pressure.toUpperCase()}.`;
+      liveOpsDetail = isPureNative
+        ? `Live & healthy · ${checkedInCount}/${teams.length} teams seen · ${balloonSummary.delivered} balloon(s) delivered · Native PXL.`
+        : `Live & healthy · ${checkedInCount}/${teams.length} teams seen · ${balloonSummary.delivered} balloon(s) delivered · queue ${domjudge.pressure.toUpperCase()}.`;
     }
   } else if (isPostContest) {
     liveOpsDetail = `Contest live phase completed (${balloonSummary.delivered} balloons delivered).`;
@@ -805,7 +866,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     detail: liveOpsDetail,
     launchBlocker: false,
     primaryAction:
-      domjudge.pressure === "critical"
+      !isPureNative && domjudge.pressure === "critical"
         ? { kind: "tab", tab: "infra", anchorId: "studio-domjudge-ops", label: "CHECK JUDGE QUEUE →" }
         : inFreezeWindow && !contest.isFrozen
           ? { kind: "tab", tab: "overview", anchorId: "studio-live-controls", label: "FREEZE SCOREBOARD →" }
@@ -818,7 +879,7 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
         : undefined,
   };
 
-  const djStillFrozen = Boolean(domjudge.state?.frozen && !domjudge.state?.thawed);
+  const djStillFrozen = !isPureNative && Boolean(domjudge.state?.frozen && !domjudge.state?.thawed);
   const scoreboardStillFrozen = contest.isFrozen || djStillFrozen;
   const pendingBalloons = balloonSummary.unclaimed + balloonSummary.claimed;
 

@@ -31,6 +31,18 @@ describe("icpc-canary evaluators", () => {
     assert.match(warn.detail, /1 problem\(s\) not synced/);
     assert.match(warn.detail, /2 team\(s\) not synced/);
     assert.match(warn.detail, /5 team\(s\) missing lab\/seat/);
+
+    const nativeOk = evaluateRosterReadiness({
+      problemsTotal: 13,
+      problemsLinked: 0,
+      problemsWithStatement: 13,
+      teamsTotal: 40,
+      teamsLinked: 0,
+      teamsSeated: 40,
+      requireDomjudgeSync: false,
+    });
+    assert.equal(nativeOk.status, "pass");
+    assert.doesNotMatch(nativeOk.detail, /DOMjudge|synced/i);
   });
 
   it("evaluates DOMjudge enabled languages", () => {

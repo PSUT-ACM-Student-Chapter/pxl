@@ -119,7 +119,9 @@ export function StudioSidebar({
         problemsReady
           ? `✓ ${problemsCount}`
           : unsyncedProblemsCount > 0
-            ? `${unsyncedProblemsCount} unsynced`
+            ? judgeBackend === "native"
+              ? `${unsyncedProblemsCount} unindexed`
+              : `${unsyncedProblemsCount} unsynced`
             : `${problemsCount}`,
       badgeTone: problemsReady
         ? "ok"

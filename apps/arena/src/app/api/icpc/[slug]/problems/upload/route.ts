@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { importProblemArchive, isSameOriginPost, VALID_PROBLEM_LETTER_RE } from "@/lib/icpc-persist";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
 
 // Dedicated multipart upload endpoint for small (<= 8 MB) Polygon/CDP problem ZIPs.
 // Large files (> 8 MB) automatically use /api/icpc/[slug]/problems/upload/chunk.
@@ -76,7 +77,7 @@ export async function POST(
   const result = await importProblemArchive({
     slug,
     contestId: contest.id,
-    domjudgeContestId: contest.domjudgeContestId,
+    domjudgeContestId: effectiveDomjudgeContestId(contest),
     userId: user.id,
     rawBytes,
     letter,

@@ -21,8 +21,10 @@ import {
   parseJudgeHandoffNotes,
   updateJudgeSubmissionPresence,
 } from "@/lib/icpc-judge-presence";
+import { isNativeBackedContest } from "@/lib/icpc-native-judge";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
 import { getKv } from "@/lib/kv";
 
 const LIVE_AUX_TTL_MS = 3_000;
@@ -166,17 +168,17 @@ export async function GET(
     return new Response(null, { status: 304, headers });
   }
 
-  if (contest.domjudgeContestId && data.submissions.length > 0) {
-    const djContestId = contest.domjudgeContestId.trim();
-    if (djContestId) {
-      after(() =>
-        preWarmPendingManualSubmissions({
-          contestId: contest.id,
-          djContestId,
-          submissions: data.submissions,
-        }),
-      );
-    }
+  const djContestId = isNativeBackedContest(contest.judgeBackend)
+    ? null
+    : effectiveDomjudgeContestId(contest);
+  if (djContestId && data.submissions.length > 0) {
+    after(() =>
+      preWarmPendingManualSubmissions({
+        contestId: contest.id,
+        djContestId,
+        submissions: data.submissions,
+      }),
+    );
   }
 
   return new Response(`{"serverNowMs":${nowMs},${stableJson.slice(1)}`, {

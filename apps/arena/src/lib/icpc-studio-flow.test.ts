@@ -512,5 +512,174 @@ describe("studio deep-link helpers", () => {
       false,
     );
   });
-});
 
+  it("is ready to launch on pure native contests when problems and teams have no DOMjudge IDs", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "native",
+        domjudgeContestId: null,
+      },
+      problems: [
+        {
+          id: "p1",
+          letter: "A",
+          title: "Native Problem A",
+          domjudgeProblemId: null,
+          casReady: true,
+          hasStatementPdf: true,
+          solutions: [
+            { id: "s1", name: "main.cpp", expectedVerdict: "AC", lastVerdict: null },
+          ],
+        },
+        {
+          id: "p2",
+          letter: "B",
+          title: "Native Problem B",
+          domjudgeProblemId: null,
+          casReady: true,
+          hasStatementPdf: true,
+          solutions: [],
+        },
+      ],
+      teams: [
+        {
+          id: "t1",
+          name: "Team Alpha",
+          lab: "Lab 1",
+          seat: "PC-01",
+          domjudgeTeamId: null,
+          lastSeenAt: null,
+        },
+      ],
+      domjudge: {
+        ...base.domjudge,
+        configured: false,
+        ok: false,
+        skipped: true,
+        activeJudgehosts: 0,
+        totalJudgehosts: 0,
+        pressure: "critical",
+        contestLinkStatus: "unlinked",
+        languages: [],
+        state: null,
+      },
+    });
+
+    assert.equal(report.readyToLaunch, true);
+    assert.equal(report.launchBlockers.length, 0);
+    assert.equal(report.steps.find((s) => s.id === "problems-sync")?.status, "done");
+    assert.equal(report.steps.find((s) => s.id === "teams-sync")?.status, "done");
+    assert.equal(report.steps.find((s) => s.id === "problems-verify")?.status, "done");
+    assert.doesNotMatch(report.steps.find((s) => s.id === "problems-sync")?.detail ?? "", /DOMjudge/i);
+    assert.doesNotMatch(report.steps.find((s) => s.id === "teams-sync")?.detail ?? "", /DOMjudge/i);
+    assert.doesNotMatch(report.steps.find((s) => s.id === "problems-verify")?.detail ?? "", /DOMjudge|0\/1.*verified/i);
+    assert.match(report.steps.find((s) => s.id === "problems-verify")?.detail ?? "", /1 model solution\(s\) attached/);
+  });
+
+  it("does not mislabel skipped DOMjudge health as Native PXL on domjudge/shadow contests", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "shadow",
+      },
+      domjudge: {
+        ...base.domjudge,
+        ok: false,
+        skipped: true,
+      },
+    });
+    const djHealth = report.steps.find((s) => s.id === "domjudge-health");
+    assert.equal(djHealth?.status, "todo");
+    assert.doesNotMatch(djHealth?.detail ?? "", /Native PXL/i);
+  });
+
+  it("warns without blocking when a pure native problem is not indexed into CAS yet", () => {
+    const base = makeBaseInput();
+    const report = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        judgeBackend: "native",
+        domjudgeContestId: null,
+      },
+      problems: [
+        {
+          id: "p1",
+          letter: "A",
+          title: "Unindexed Problem",
+          domjudgeProblemId: null,
+          casReady: false,
+          hasStatementPdf: true,
+          solutions: [],
+        },
+      ],
+      teams: [
+        {
+          id: "t1",
+          name: "Team Alpha",
+          lab: "Lab 1",
+          seat: "PC-01",
+          domjudgeTeamId: null,
+          lastSeenAt: null,
+        },
+      ],
+      domjudge: { ...base.domjudge, ok: false, skipped: true },
+    });
+
+    assert.equal(report.readyToLaunch, true);
+    const probStep = report.steps.find((s) => s.id === "problems-sync");
+    assert.equal(probStep?.status, "warning");
+    assert.match(probStep?.detail ?? "", /not indexed for Native PXL/i);
+    assert.equal(probStep?.primaryAction.kind, "tab");
+    if (probStep?.primaryAction.kind === "tab") {
+      assert.equal(probStep.primaryAction.tab, "infra");
+    }
+  });
+
+  it("ignores DOMjudge pressure and DOMjudge frozen state during live/wrapup on pure native contests", () => {
+    const base = makeBaseInput();
+    const running = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        status: "running",
+        judgeBackend: "native",
+        domjudgeContestId: null,
+        isFrozen: false,
+      },
+      domjudge: {
+        ...base.domjudge,
+        ok: false,
+        skipped: true,
+        pressure: "critical",
+        state: { started: null, ended: null, frozen: "2026-12-12T13:00:00Z", thawed: null },
+      },
+    });
+    const liveStep = running.steps.find((s) => s.id === "live-ops");
+    assert.equal(liveStep?.status, "done");
+    assert.match(liveStep?.detail ?? "", /Native PXL/);
+
+    const archived = evaluateStudioFlow({
+      ...base,
+      contest: {
+        ...base.contest,
+        status: "archived",
+        judgeBackend: "native",
+        domjudgeContestId: null,
+        isFrozen: false,
+      },
+      domjudge: {
+        ...base.domjudge,
+        ok: false,
+        skipped: true,
+        state: { started: null, ended: null, frozen: "2026-12-12T13:00:00Z", thawed: null },
+      },
+    });
+    assert.equal(archived.steps.find((s) => s.id === "wrap-up")?.status, "done");
+  });
+});

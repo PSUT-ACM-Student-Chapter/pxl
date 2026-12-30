@@ -162,6 +162,7 @@ export function ContestFlowPageClient({
     letter: string;
     title: string;
     domjudgeProblemId: string | null;
+    casReady?: boolean;
     hasStatementPdf: boolean;
     solutions: Array<{
       id: string;
@@ -225,8 +226,13 @@ export function ContestFlowPageClient({
     [contest, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
   );
 
-  const modelsSummary = useMemo(() => summarizeModelSolutions(problems), [problems]);
+  const isPureNative = contest.judgeBackend === "native";
+  const modelsSummary = useMemo(
+    () => summarizeModelSolutions(problems, { isPureNative }),
+    [problems, isPureNative],
+  );
   const syncedProblems = problems.filter((p) => Boolean(p.domjudgeProblemId)).length;
+  const readyNativeProblems = problems.filter((p) => p.casReady !== false).length;
   const syncedTeams = teams.filter((t) => Boolean(t.domjudgeTeamId)).length;
   const seatedTeams = teams.filter((t) => Boolean(t.lab?.trim() && t.seat?.trim())).length;
   const checkedInTeams = teams.filter((t) => Boolean(t.lastSeenAt)).length;
@@ -464,68 +470,106 @@ export function ContestFlowPageClient({
         </div>
 
         {/* Judge Backend */}
-        <div
-          className={`border-2 bg-panel p-4 shadow-pixel-sm space-y-2 ${
-            !domjudge.ok || domjudge.activeJudgehosts === 0 ? "border-signal" : "border-line"
-          }`}
-        >
-          <div className="flex items-center justify-between font-mono text-[11px] font-bold uppercase text-ink/65">
-            <span>DOMjudge Backend</span>
-            <button
-              type="button"
-              disabled={healthChecking}
-              onClick={() => void runHealthCheck()}
-              className="text-acm-dark underline disabled:opacity-50"
-            >
-              {healthChecking ? "Checking…" : "Re-check"}
-            </button>
+        {isPureNative ? (
+          <Link
+            href={buildStudioDeepLink(contest.slug, "infra", "studio-native-engine", { fromFlow: true })}
+            className="block border-2 border-line bg-panel p-4 shadow-pixel-sm space-y-2 transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
+          >
+            <div className="flex items-center justify-between font-mono text-[11px] font-bold uppercase text-ink/65">
+              <span>Judge Engine</span>
+              <span className="text-acm-dark">Inspect →</span>
+            </div>
+            <p className="font-mono text-2xl font-black text-title">
+              NATIVE PXL
+            </p>
+            <p className="font-mono text-[11px] text-ink/75">
+              {domjudge.configured
+                ? "Workers grade directly · DOMjudge backup optional"
+                : "Workers grade directly · no DOMjudge required"}
+            </p>
+          </Link>
+        ) : (
+          <div
+            className={`border-2 bg-panel p-4 shadow-pixel-sm space-y-2 ${
+              !domjudge.ok || domjudge.activeJudgehosts === 0 ? "border-signal" : "border-line"
+            }`}
+          >
+            <div className="flex items-center justify-between font-mono text-[11px] font-bold uppercase text-ink/65">
+              <span>DOMjudge Backend</span>
+              <button
+                type="button"
+                disabled={healthChecking}
+                onClick={() => void runHealthCheck()}
+                className="text-acm-dark underline disabled:opacity-50"
+              >
+                {healthChecking ? "Checking…" : "Re-check"}
+              </button>
+            </div>
+            <p className="font-mono text-2xl font-black text-title tabular-nums">
+              {domjudge.ok ? `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts}` : "OFFLINE"}
+              {domjudge.ok && (
+                <span className="ml-1.5 text-xs font-semibold text-ink/65">hosts online</span>
+              )}
+            </p>
+            <p className="font-mono text-[11px] text-ink/75">
+              Contest link:{" "}
+              <strong
+                className={
+                  domjudge.contestLinkStatus === "ok"
+                    ? "text-emerald-700 dark:text-emerald-300"
+                    : "text-signal"
+                }
+              >
+                {domjudge.contestLinkStatus === "ok"
+                  ? contest.domjudgeContestId
+                  : domjudge.contestLinkStatus === "unlinked"
+                    ? "Not linked"
+                    : domjudge.contestLinkStatus === "not_found"
+                      ? "Missing in DOMjudge"
+                      : "Unverified"}
+              </strong>
+            </p>
           </div>
-          <p className="font-mono text-2xl font-black text-title tabular-nums">
-            {domjudge.ok ? `${domjudge.activeJudgehosts}/${domjudge.totalJudgehosts}` : "OFFLINE"}
-            {domjudge.ok && (
-              <span className="ml-1.5 text-xs font-semibold text-ink/65">hosts online</span>
-            )}
-          </p>
-          <p className="font-mono text-[11px] text-ink/75">
-            Contest link:{" "}
-            <strong
-              className={
-                domjudge.contestLinkStatus === "ok"
-                  ? "text-emerald-700 dark:text-emerald-300"
-                  : "text-signal"
-              }
-            >
-              {domjudge.contestLinkStatus === "ok"
-                ? contest.domjudgeContestId
-                : domjudge.contestLinkStatus === "unlinked"
-                  ? "Not linked"
-                  : domjudge.contestLinkStatus === "not_found"
-                    ? "Missing in DOMjudge"
-                    : "Unverified"}
-            </strong>
-          </p>
-        </div>
+        )}
 
         {/* Problems */}
         <Link
-          href={buildStudioDeepLink(contest.slug, "problems", "studio-problems-list", { fromFlow: true })}
-          className="block border-2 border-line bg-panel p-4 shadow-pixel-sm space-y-2 transition-transform hover:-translate-y-0.5"
+          href={
+            isPureNative && readyNativeProblems < problems.length
+              ? buildStudioDeepLink(contest.slug, "infra", "studio-native-engine", { fromFlow: true })
+              : buildStudioDeepLink(contest.slug, "problems", "studio-problems-list", { fromFlow: true })
+          }
+          className={`block border-2 bg-panel p-4 shadow-pixel-sm space-y-2 transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm ${
+            isPureNative && readyNativeProblems < problems.length ? "border-amber-600/80" : "border-line"
+          }`}
         >
           <div className="flex items-center justify-between font-mono text-[11px] font-bold uppercase text-ink/65">
             <span>Problemset</span>
-            <span className="text-acm-dark">Manage →</span>
+            <span className="text-acm-dark">
+              {isPureNative && readyNativeProblems < problems.length ? "Sync cache →" : "Manage →"}
+            </span>
           </div>
           <p className="font-mono text-2xl font-black text-title tabular-nums">
-            {syncedProblems}/{problems.length}
-            <span className="ml-1.5 text-xs font-semibold text-ink/65">synced</span>
+            {isPureNative ? `${readyNativeProblems}/${problems.length}` : `${syncedProblems}/${problems.length}`}
+            <span className="ml-1.5 text-xs font-semibold text-ink/65">
+              {isPureNative ? "ready" : "synced"}
+            </span>
           </p>
           <p className="font-mono text-[11px] text-ink/75">
             {problems.length === 0 ? (
               "No problems imported yet"
+            ) : isPureNative && readyNativeProblems < problems.length ? (
+              <strong className="text-amber-800 dark:text-amber-200">
+                {problems.length - readyNativeProblems} problem(s) need Native PXL indexing
+              </strong>
             ) : modelsSummary.mismatched > 0 ? (
               <strong className="text-signal">
                 {modelsSummary.mismatched} model verdict mismatch(es)
               </strong>
+            ) : isPureNative ? (
+              modelsSummary.ran > 0
+                ? `${modelsSummary.ran}/${modelsSummary.total} model solution(s) verified`
+                : `${problems.length} problem${problems.length === 1 ? "" : "s"} ready on Native PXL`
             ) : (
               `${modelsSummary.ran}/${modelsSummary.total} model solution(s) verified`
             )}
@@ -535,15 +579,17 @@ export function ContestFlowPageClient({
         {/* Teams & Venue */}
         <Link
           href={buildStudioDeepLink(contest.slug, "teams", "studio-teams-roster", { fromFlow: true })}
-          className="block border-2 border-line bg-panel p-4 shadow-pixel-sm space-y-2 transition-transform hover:-translate-y-0.5"
+          className="block border-2 border-line bg-panel p-4 shadow-pixel-sm space-y-2 transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-acm"
         >
           <div className="flex items-center justify-between font-mono text-[11px] font-bold uppercase text-ink/65">
             <span>Teams &amp; Venue</span>
             <span className="text-acm-dark">Manage →</span>
           </div>
           <p className="font-mono text-2xl font-black text-title tabular-nums">
-            {syncedTeams}/{teams.length}
-            <span className="ml-1.5 text-xs font-semibold text-ink/65">synced</span>
+            {isPureNative ? `${teams.length}` : `${syncedTeams}/${teams.length}`}
+            <span className="ml-1.5 text-xs font-semibold text-ink/65">
+              {isPureNative ? "registered" : "synced"}
+            </span>
           </p>
           <p className="font-mono text-[11px] text-ink/75">
             {teams.length === 0
