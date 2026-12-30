@@ -21,6 +21,7 @@ import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-
 import type { StudioSectionKey } from "@/lib/icpc-studio-sections";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
 import { AdminLiveBar, type AdminLiveTelemetry } from "./AdminLiveBar";
+import type { SmartPollStore } from "./_hooks/useSmartPoll";
 import { useStudioLazySections } from "./_hooks/useStudioLazySections";
 import type { NativeEngineSummaryData } from "./NativeEnginePanel";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
@@ -293,6 +294,7 @@ export function AdminContestStudio({
   }, [contest.projectorKey]);
 
   const [liveTelemetry, setLiveTelemetry] = useState<AdminLiveTelemetry | null>(null);
+  const [livePollStore, setLivePollStore] = useState<SmartPollStore | null>(null);
   const [systemToolsOpen, setSystemToolsOpen] = useState(false);
   const [lockdownOn, setLockdownOn] = useState(initialContestLockdown);
   useEffect(() => {
@@ -2313,6 +2315,7 @@ export function AdminContestStudio({
         initialProdDeployPaused={prodDeployPaused}
         canPauseProdDeploys={canPauseProdDeploys}
         onTelemetry={setLiveTelemetry}
+        onPollStoreChange={setLivePollStore}
         onJudgeRequestDecided={handleJudgeRequestDecided}
       />
 
@@ -3185,6 +3188,7 @@ export function AdminContestStudio({
               contestDayMode={contestDayMode}
               lockdownOn={lockdownOn}
               prodDeployPaused={prodDeployPaused}
+              livePollStore={livePollStore}
               onInspectInfra={(sub, anchorId) => {
                 jumpToStudioSection("infra", anchorId, sub);
               }}
