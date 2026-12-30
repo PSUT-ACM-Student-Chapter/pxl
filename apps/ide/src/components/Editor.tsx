@@ -692,7 +692,7 @@ export function Editor({
           if (cb.current.onPasteText?.(text) === false) e.preventDefault();
         }
       }}
-      className="relative z-0 isolate h-full min-h-[420px] overflow-hidden border-2 border-line bg-surface md:min-h-0"
+      className="relative z-0 isolate h-full min-h-[280px] overflow-hidden border-2 border-line bg-surface md:min-h-0"
     />
   );
 }

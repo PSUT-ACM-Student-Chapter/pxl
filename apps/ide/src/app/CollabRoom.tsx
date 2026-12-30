@@ -125,6 +125,11 @@ const newId = () => randomId();
 const langShort = (l: Language) => (l === "cpp" ? "C++" : l === "java" ? "Java" : "Py");
 const clampPanel = (w: number) => Math.round(Math.min(Math.max(w, 280), (typeof window === "undefined" ? 1600 : window.innerWidth) * 0.6));
 const clampExplorer = (w: number) => Math.round(Math.min(Math.max(w, 170), 380));
+const clampIoHeight = (h: number) => {
+  const vh = typeof window === "undefined" ? 900 : window.innerHeight;
+  const max = Math.max(180, Math.min(Math.round(vh * 0.58), vh - 260));
+  return Math.round(Math.min(Math.max(h, 150), max));
+};
 
 export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.ReactNode }) {
   const router = useRouter();
@@ -169,7 +174,11 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
   const [renameDraft, setRenameDraft] = useState("");
   const [pendingDelete, setPendingDelete] = useState<CollabFile | null>(null);
   const [showIo, setShowIo] = useState(true);
+  const [ioHeight, setIoHeight] = useState(240);
   const [showExplorer, setShowExplorer] = useState(true);
+  const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
+  const mobileExplorerBtnRef = useRef<HTMLButtonElement>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement>(null);
   const [explorerWidth, setExplorerWidth] = useState(224);
   const [panel, setPanel] = useState(420);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -1010,12 +1019,75 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
       document.body.style.cursor = "";
     };
     document.body.style.cursor = "col-resize";
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
+
+  const startIoHeightResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = ioHeight;
+    const move = (ev: PointerEvent) => setIoHeight(clampIoHeight(startH + (startY - ev.clientY)));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.style.cursor = "";
+    };
+    document.body.style.cursor = "row-resize";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  useEffect(() => {
+    const onResize = () => setIoHeight((h) => clampIoHeight(h));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const closeMobileExplorer = useCallback((restoreFocus = false) => {
+    setMobileExplorerOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        if (mobileExplorerBtnRef.current && mobileExplorerBtnRef.current.offsetParent !== null) {
+          mobileExplorerBtnRef.current.focus();
+        }
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!mobileExplorerOpen) return;
+    const focusTimer = requestAnimationFrame(() => {
+      const target = mobileDrawerRef.current?.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (target ?? mobileDrawerRef.current)?.focus();
+    });
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onMqChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setMobileExplorerOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMobileExplorer(true);
+      }
+    };
+    mq.addEventListener("change", onMqChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(focusTimer);
+      mq.removeEventListener("change", onMqChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [mobileExplorerOpen, closeMobileExplorer]);
 
   const startExplorerResize = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -1023,11 +1095,13 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
       document.body.style.cursor = "";
     };
     document.body.style.cursor = "col-resize";
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   const activeYText =
@@ -1132,7 +1206,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       <style>{`.out{max-height:24rem;overflow:auto;border:2px solid var(--color-line);background:var(--color-surface);padding:.5rem;font-family:var(--font-plex-mono),monospace;font-size:.8rem;white-space:pre-wrap}`}</style>
 
       {/* Title bar */}
-      <header className="relative z-30 flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-3 sm:px-3">
+      <header className="relative z-30 flex h-11 shrink-0 items-center gap-1 border-b-[3px] border-line bg-navy px-1.5 text-paper sm:gap-2.5 sm:px-3">
         <button type="button" onClick={leaveRoom} className="flex shrink-0 items-center gap-2 hover:text-phosphor" title="Back to local IDE">
           {logo}
           <span className="font-pixel hidden text-[9px] lg:inline">
@@ -1146,7 +1220,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           value={file.language}
           disabled={isViewer}
           onChange={(e) => update({ language: e.target.value as Language })}
-          className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-60"
+          className="h-8 min-w-0 max-w-[4.75rem] border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-60 sm:max-w-[8rem] md:max-w-none"
         >
           {(Object.keys(LANGUAGES) as Language[]).map((l) => (
             <option key={l} value={l}>{LANGUAGES[l].label}</option>
@@ -1155,7 +1229,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
         <ThemeMenu />
 
-        <button type="button" onClick={download} className="hidden h-8 shrink-0 items-center border-2 border-paper/40 px-2 font-term text-lg hover:text-phosphor sm:inline-flex">
+        <button type="button" onClick={download} className="hidden h-8 shrink-0 items-center border-2 border-paper/40 px-2 font-term text-lg hover:text-phosphor md:inline-flex">
           download
         </button>
 
@@ -1171,12 +1245,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           }}
         />
 
-        <span className="ml-auto flex items-center gap-2 font-term text-lg sm:gap-3">
+        <span className="ml-auto flex min-w-0 items-center gap-1 font-term text-lg sm:gap-2">
           {isViewer && <span className="hidden border-2 border-amber/70 px-1.5 py-0.5 font-pixel text-[8px] text-amber sm:inline">VIEW ONLY</span>}
           <button
             type="button"
             onClick={() => setShowRoomPanel(true)}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 border-2 border-phosphor px-2 text-phosphor hover:bg-phosphor hover:text-navy"
+            className="inline-flex h-8 shrink-0 items-center gap-1 border-2 border-phosphor px-1.5 text-phosphor hover:bg-phosphor hover:text-navy sm:gap-1.5 sm:px-2"
             title="Live room people, permissions & settings"
           >
             <span className="h-2 w-2 rounded-full bg-current" />
@@ -1186,7 +1260,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           <button
             type="button"
             onClick={() => void copyRoomLink()}
-            className="hidden h-8 shrink-0 items-center border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor sm:inline-flex"
+            className="hidden h-8 shrink-0 items-center border-2 border-paper/40 px-2 hover:border-phosphor hover:text-phosphor md:inline-flex"
             title="Copy workspace invite link"
           >
             copy link
@@ -1198,7 +1272,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
               disabled={runBusy || policyRunDisabled}
               aria-busy={runBusy}
               title={policyRunDisabled ? ideFeatureMessage(runPolicy, "Code execution is temporarily paused.") : "Compile & run code"}
-              className={`inline-flex h-8 shrink-0 items-center gap-1.5 border-2 px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+              className={`inline-flex h-8 shrink-0 items-center gap-1 border-2 px-2 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber sm:gap-1.5 sm:px-3 ${
                 policyRunDisabled
                   ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
                   : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-60"
@@ -1345,6 +1419,129 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         </div>
       )}
 
+      {mobileExplorerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Room files"
+          className="fixed inset-0 z-40 flex bg-navy/55 md:hidden"
+          onClick={() => closeMobileExplorer(true)}
+        >
+          <div
+            ref={mobileDrawerRef}
+            tabIndex={-1}
+            className="flex h-full w-[min(18rem,85vw)] flex-col border-r-[3px] border-line bg-panel shadow-[6px_0_24px_rgba(0,0,0,0.28)] outline-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-1 border-b border-line/20 px-3 py-2">
+              <span className="font-pixel text-[8px] tracking-widest text-ink/70">FILES</span>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    download();
+                    setMobileExplorerOpen(false);
+                  }}
+                  className="border border-line/50 bg-surface px-1.5 py-0.5 font-mono text-[11px] hover:border-acm hover:text-acm"
+                >
+                  download
+                </button>
+                {!isViewer && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileExplorerOpen(false);
+                        uploadRef.current?.click();
+                      }}
+                      className="border border-line/50 bg-surface px-1.5 py-0.5 font-mono text-[11px] hover:border-acm hover:text-acm"
+                    >
+                      upload
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addFile();
+                        setMobileExplorerOpen(false);
+                      }}
+                      className="inline-flex h-7 w-7 items-center justify-center border border-line/50 bg-surface text-sm leading-none hover:border-acm hover:text-acm"
+                      aria-label="New file"
+                    >
+                      +
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => closeMobileExplorer(true)}
+                  className="inline-flex h-7 w-7 items-center justify-center font-mono text-base text-ink/60 hover:text-acm pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                  aria-label="Close files drawer"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <ul className="min-h-0 flex-1 overflow-y-auto py-1">
+              {files.map((f) => {
+                const filePeers = peersByFile.get(f.id) ?? [];
+                return (
+                  <li key={f.id}>
+                    <div className={`flex items-center ${f.id === file.id ? "bg-acm/20 font-semibold" : "hover:bg-ink/5"}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveId(f.id);
+                          setMobileExplorerOpen(false);
+                        }}
+                        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left font-mono text-sm"
+                      >
+                        <span className="w-8 shrink-0 font-term text-base text-acm">{langShort(f.language)}</span>
+                        <span className="truncate">{f.name || "untitled"}</span>
+                        {filePeers.length > 0 && (
+                          <span className="ml-auto flex shrink-0 items-center gap-0.5 pr-1" title={filePeers.map((p) => p.name).join(", ")}>
+                            {filePeers.slice(0, 3).map((p) => (
+                              <span key={p.clientId} className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
+                            ))}
+                          </span>
+                        )}
+                      </button>
+                      {!isViewer && f.id !== "__loading__" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileExplorerOpen(false);
+                            setPendingDelete(f);
+                          }}
+                          aria-label={`Remove ${f.name}`}
+                          className="mr-1.5 flex h-8 w-8 shrink-0 items-center justify-center font-mono text-sm text-ink/55 hover:bg-signal/15 hover:text-signal"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex items-center justify-end border-t-2 border-line/30 px-2.5 py-2 font-mono text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileExplorerOpen(false);
+                  setShowTrash(true);
+                }}
+                className="inline-flex items-center gap-1.5 border border-line/40 bg-surface px-2 py-1 text-ink/85 hover:border-acm hover:text-acm"
+                aria-label={`Open room trash (${collabTrash.length} deleted file${collabTrash.length === 1 ? "" : "s"})`}
+              >
+                <span>🗑</span>
+                <span>Trash</span>
+                {collabTrash.length > 0 && <span className="bg-acm px-1 text-[10px] font-bold text-white">{collabTrash.length}</span>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* Explorer */}
         {!showExplorer ? (
@@ -1354,7 +1551,7 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           </button>
         ) : (
           <>
-            <aside aria-label="Files" className="hidden shrink-0 flex-col bg-panel md:flex md:w-[var(--explorer)]" style={{ "--explorer": `${explorerWidth}px` } as React.CSSProperties}>
+            <aside aria-label="Files" className="hidden shrink-0 flex-col bg-panel md:flex md:w-[min(var(--explorer),28vw)] lg:w-[var(--explorer)]" style={{ "--explorer": `${explorerWidth}px` } as React.CSSProperties}>
               <div className="flex items-center justify-between gap-1 border-b border-line/20 px-3 py-2">
                 <span className="font-pixel text-[8px] tracking-widest text-ink/70">EXPLORER</span>
                 <span className="flex items-center gap-1">
@@ -1437,9 +1634,21 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
           </>
         )}
 
+        {/* Editor + I/O: stacked with side-by-side bottom I/O on phones & tablets (<lg), side-by-side on desktop (lg+) */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
         {/* Tabs + Editor */}
-        <section aria-label="Editor" className="flex min-h-[55dvh] min-w-0 flex-1 flex-col md:min-h-0">
+        <section aria-label="Editor" className="flex min-h-[46dvh] min-w-0 flex-1 flex-col md:min-h-0">
           <div role="tablist" aria-label="Open files" className="flex shrink-0 overflow-x-auto border-b-2 border-line/40 bg-panel">
+            <button
+              ref={mobileExplorerBtnRef}
+              type="button"
+              onClick={() => setMobileExplorerOpen(true)}
+              aria-label="Open room files"
+              title="Room files, upload & download"
+              className="inline-flex shrink-0 items-center border-r border-line/30 px-2.5 py-1.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+            >
+              <span aria-hidden="true">📁</span>
+            </button>
             {files.map((f) => {
               const filePeers = peersByFile.get(f.id) ?? [];
               return (
@@ -1523,101 +1732,143 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         </section>
 
         {/* I/O Panel */}
-        {showIo && <div role="separator" aria-orientation="vertical" onPointerDown={startResize} className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm md:block" />}
+        {showIo && (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize the bottom input and output panel"
+            aria-valuemin={150}
+            aria-valuemax={600}
+            aria-valuenow={Math.round(ioHeight)}
+            tabIndex={0}
+            onPointerDown={startIoHeightResize}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setIoHeight((h) => clampIoHeight(h + 24));
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setIoHeight((h) => clampIoHeight(h - 24));
+              }
+            }}
+            className="hidden h-1.5 shrink-0 cursor-row-resize bg-line/30 hover:bg-acm focus:bg-acm md:block lg:hidden"
+          />
+        )}
+        {showIo && <div role="separator" aria-orientation="vertical" onPointerDown={startResize} className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm lg:block" />}
         {!showIo ? (
-          <button type="button" onClick={() => setShowIo(true)} className="hidden w-8 shrink-0 flex-col items-center justify-start gap-2 border-l-2 border-line/40 bg-panel pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm md:flex" aria-label="Show I/O">
-            <span className="font-mono text-base leading-none">‹</span>
-            <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
-          </button>
-        ) : (
-          <section aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0" style={{ "--panel": `${panel}px` } as React.CSSProperties}>
-            <div className="flex shrink-0 flex-col gap-1 border-b-2 border-line/30 p-2">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="collab-stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
-                <span className="flex items-center gap-2">
-                  <label className="flex items-center gap-1.5 text-xs">
-                    <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} /> compare with expected
-                  </label>
-                  <button type="button" onClick={() => setShowIo(false)} className="hidden h-5 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex" aria-label="Collapse I/O">›</button>
-                </span>
-              </div>
-              <textarea id="collab-stdin" value={file.input} readOnly={isViewer} onChange={(e) => update({ input: e.target.value })} rows={6} spellCheck={false} placeholder="what your program reads (stdin)" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
-              {showExpected && (
-                <>
-                  <textarea value={file.expected} readOnly={isViewer} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" aria-label="Expected output" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
-                  <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
-                </>
-              )}
+          <>
+            <div className="flex h-8 shrink-0 items-center border-t-2 border-line/40 bg-panel px-2.5 lg:hidden">
+              <button type="button" onClick={() => setShowIo(true)} className="inline-flex h-6 items-center gap-1.5 font-mono text-xs font-semibold text-ink/80 hover:text-acm" aria-label="Show I/O">
+                <span className="text-sm leading-none">⌃</span>
+                <span className="font-pixel text-[8px] tracking-widest">I/O</span>
+              </button>
             </div>
-            <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
-                {file.runningBy ? (
-                  <span className="font-mono text-xs text-acm">{file.runningBy} is running…</span>
-                ) : activeResult ? (
-                  <span className="font-mono text-[11px] text-ink/60">run by {activeResult.by}</span>
-                ) : null}
+            <button type="button" onClick={() => setShowIo(true)} className="hidden w-8 shrink-0 flex-col items-center justify-start gap-2 border-l-2 border-line/40 bg-panel pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm lg:flex" aria-label="Show I/O">
+              <span className="font-mono text-base leading-none">‹</span>
+              <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
+            </button>
+          </>
+        ) : (
+          <section aria-label="Input and output" className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t-2 border-line/40 bg-panel md:h-[var(--io-h)] md:border-t-0 lg:h-auto lg:w-[min(var(--panel),40vw)]" style={{ "--panel": `${panel}px`, "--io-h": `${ioHeight}px` } as React.CSSProperties}>
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/30 px-2.5 py-1.5">
+              <div className="flex items-center gap-2">
+                <span className="font-pixel text-[8px] tracking-widest text-ink/75 lg:hidden">INPUT / OUTPUT</span>
+                <span aria-hidden="true" className="hidden font-pixel text-[8px] tracking-widest text-ink/70 lg:inline">INPUT</span>
+                <label className="flex cursor-pointer items-center gap-1.5 py-0.5 font-mono text-[11px] text-ink/75">
+                  <input type="checkbox" className="shrink-0" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
+                  <span>compare with expected</span>
+                </label>
               </div>
-              {!activeResult ? (
-                <p className="px-1 py-4 text-center text-sm text-ink/60">
-                  {isViewer ? "Output from live runs will show up here." : "Press ▶ Run (Ctrl/⌘+Enter) and the output shows up here."}
-                </p>
-              ) : !activeResult.data.ok ? (
-                activeResult.data.compile ? (
-                  <>
-                    <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${VERDICT["compile-error"].tone}`}>COMPILE ERROR</span>
-                    <pre className="out">{activeResult.data.compile}</pre>
-                  </>
-                ) : (
-                  <p className="border-2 border-line bg-amber/40 px-3 py-2 text-sm">{activeResult.data.error}</p>
-                )
-              ) : out ? (() => {
-                const canCompare = out.verdict === "ok" || out.verdict === "accepted" || out.verdict === "wrong-answer";
-                const expectedForDiff = showExpected && file.expected.trim() ? file.expected : undefined;
-                const diff =
-                  canCompare && expectedForDiff !== undefined
-                    ? firstDiff(expectedForDiff, out.stdout, compareOpts)
-                    : null;
-                const effectiveVerdict =
-                  canCompare
-                    ? expectedForDiff !== undefined
-                      ? diff === null
-                        ? "accepted"
-                        : "wrong-answer"
-                      : "ok"
-                    : out.verdict;
-                const compareSummary = describeCompareOptions(compareOpts);
-                return (
-                  <>
-                    <p className="flex flex-wrap items-center gap-2">
-                      <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${VERDICT[effectiveVerdict]?.tone ?? "bg-surface"}`}>{VERDICT[effectiveVerdict]?.label ?? effectiveVerdict}</span>
-                      {compareSummary && (effectiveVerdict === "accepted" || effectiveVerdict === "wrong-answer") && (
-                        <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-acm">
-                          {compareSummary}
-                        </span>
-                      )}
-                      <span className="font-term text-lg">{out.ms} ms</span>
+              <button type="button" onClick={() => setShowIo(false)} className="inline-flex h-7 w-7 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm pointer-coarse:min-h-10 pointer-coarse:min-w-10" aria-label="Collapse I/O">
+                <span className="lg:hidden">⌄</span>
+                <span className="hidden lg:inline">›</span>
+              </button>
+            </div>
+            <div className="grid min-h-0 flex-1 grid-cols-2 overflow-y-auto lg:flex lg:flex-col lg:divide-y lg:divide-line/30 lg:overflow-hidden">
+              <div className="order-1 flex min-h-0 min-w-0 flex-col gap-1.5 border-r border-line/30 p-1.5 sm:p-2 lg:shrink-0 lg:flex-none lg:overflow-y-auto lg:border-r-0">
+                <label htmlFor="collab-stdin" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70 lg:sr-only">INPUT</label>
+                <textarea id="collab-stdin" value={file.input} readOnly={isViewer} onChange={(e) => update({ input: e.target.value })} rows={5} spellCheck={false} placeholder="what your program reads (stdin)" className="ph-no-capture ph-mask min-h-24 w-full flex-1 resize-none border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm lg:flex-none lg:resize-y" />
+              </div>
+              {showExpected && (
+                <div className="order-3 col-span-2 flex min-h-0 min-w-0 flex-col gap-1.5 border-t border-line/30 p-1.5 pb-12 sm:p-2 sm:pb-12 lg:order-2 lg:col-span-1 lg:shrink-0 lg:overflow-y-auto lg:border-t-0 lg:pb-2">
+                  <label htmlFor="collab-expected" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">EXPECTED</label>
+                  <textarea id="collab-expected" value={file.expected} readOnly={isViewer} onChange={(e) => update({ expected: e.target.value })} rows={3} spellCheck={false} placeholder="expected output" className="ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono text-sm outline-none focus:border-acm" />
+                  <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
+                </div>
+              )}
+              <div aria-live="polite" className="ph-no-capture ph-mask order-2 flex min-h-24 min-w-0 flex-col gap-1.5 p-1.5 pb-12 sm:p-2 sm:pb-12 md:min-h-0 lg:order-3 lg:flex-1 lg:overflow-y-auto">
+                <div className="flex shrink-0 items-center justify-between gap-2">
+                  <p className="font-pixel text-[8px] leading-none tracking-widest text-ink/70">OUTPUT</p>
+                  {file.runningBy ? (
+                    <span className="truncate font-mono text-xs text-acm">{file.runningBy} is running…</span>
+                  ) : activeResult ? (
+                    <span className="truncate font-mono text-[11px] text-ink/60">run by {activeResult.by}</span>
+                  ) : null}
+                </div>
+                <div className="min-h-0 flex-1 space-y-2">
+                  {!activeResult ? (
+                    <p className="px-1 py-4 text-center text-sm text-ink/60">
+                      {isViewer ? "Output from live runs will show up here." : "Press ▶ Run (Ctrl/⌘+Enter) and the output shows up here."}
                     </p>
-                    {effectiveVerdict === "wrong-answer" && expectedForDiff !== undefined && (
-                      <OutputDiff expected={expectedForDiff} got={out.stdout} options={compareOpts} diff={diff} />
-                    )}
-                    <pre className="out min-h-16">{out.stdout || "(nothing printed)"}</pre>
-                    {out.stderr && (
+                  ) : !activeResult.data.ok ? (
+                    activeResult.data.compile ? (
                       <>
-                        {diagnostics.slice(0, 6).map((d, i) => (
-                          <button key={i} type="button" onClick={() => goTo(d)} className="w-full border-2 border-line bg-surface px-2 py-1 text-left font-mono text-xs hover:bg-sky/60">
-                            <strong>line {d.line}{d.col ? `:${d.col}` : ""}</strong> {d.message}
-                          </button>
-                        ))}
-                        <pre className="out !border-signal">{out.stderr}</pre>
+                        <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${VERDICT["compile-error"].tone}`}>COMPILE ERROR</span>
+                        <pre className="out">{activeResult.data.compile}</pre>
                       </>
-                    )}
-                  </>
-                );
-              })() : null}
+                    ) : (
+                      <p className="border-2 border-line bg-amber/40 px-3 py-2 text-sm">{activeResult.data.error}</p>
+                    )
+                  ) : out ? (() => {
+                    const canCompare = out.verdict === "ok" || out.verdict === "accepted" || out.verdict === "wrong-answer";
+                    const expectedForDiff = showExpected && file.expected.trim() ? file.expected : undefined;
+                    const diff =
+                      canCompare && expectedForDiff !== undefined
+                        ? firstDiff(expectedForDiff, out.stdout, compareOpts)
+                        : null;
+                    const effectiveVerdict =
+                      canCompare
+                        ? expectedForDiff !== undefined
+                          ? diff === null
+                            ? "accepted"
+                            : "wrong-answer"
+                          : "ok"
+                        : out.verdict;
+                    const compareSummary = describeCompareOptions(compareOpts);
+                    return (
+                      <>
+                        <p className="flex flex-wrap items-center gap-2">
+                          <span className={`inline-block border-2 border-line px-2 py-0.5 font-pixel text-[8px] ${VERDICT[effectiveVerdict]?.tone ?? "bg-surface"}`}>{VERDICT[effectiveVerdict]?.label ?? effectiveVerdict}</span>
+                          {compareSummary && (effectiveVerdict === "accepted" || effectiveVerdict === "wrong-answer") && (
+                            <span className="border border-acm/60 bg-acm/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-acm">
+                              {compareSummary}
+                            </span>
+                          )}
+                          <span className="font-term text-lg">{out.ms} ms</span>
+                        </p>
+                        {effectiveVerdict === "wrong-answer" && expectedForDiff !== undefined && (
+                          <OutputDiff expected={expectedForDiff} got={out.stdout} options={compareOpts} diff={diff} />
+                        )}
+                        <pre className="out min-h-16">{out.stdout || "(nothing printed)"}</pre>
+                        {out.stderr && (
+                          <>
+                            {diagnostics.slice(0, 6).map((d, i) => (
+                              <button key={i} type="button" onClick={() => goTo(d)} className="w-full border-2 border-line bg-surface px-2 py-1 text-left font-mono text-xs hover:bg-sky/60">
+                                <strong>line {d.line}{d.col ? `:${d.col}` : ""}</strong> {d.message}
+                              </button>
+                            ))}
+                            <pre className="out !border-signal">{out.stderr}</pre>
+                          </>
+                        )}
+                      </>
+                    );
+                  })() : null}
+                </div>
+              </div>
             </div>
           </section>
         )}
+        </div>
       </div>
 
       {/* Status bar */}
