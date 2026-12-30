@@ -18,12 +18,26 @@ export const VALID_STUDIO_TABS = new Set<StudioTab>([
 ]);
 
 export type InfraSubTab = "engine" | "topology" | "ops" | "safeguards";
+export type ProblemsSubTab = "problemset" | "import";
+export type TeamsSubTab = "roster" | "import" | "checkin";
+export type RolesSubTab = "staff" | "permissions" | "notifications";
+export type SettingsSubTab = "general" | "registration" | "policy" | "audit";
 
 export const VALID_INFRA_SUB_TABS = new Set<InfraSubTab>([
   "engine",
   "topology",
   "ops",
   "safeguards",
+]);
+
+export const VALID_PROBLEMS_SUB_TABS = new Set<ProblemsSubTab>(["problemset", "import"]);
+export const VALID_TEAMS_SUB_TABS = new Set<TeamsSubTab>(["roster", "import", "checkin"]);
+export const VALID_ROLES_SUB_TABS = new Set<RolesSubTab>(["staff", "permissions", "notifications"]);
+export const VALID_SETTINGS_SUB_TABS = new Set<SettingsSubTab>([
+  "general",
+  "registration",
+  "policy",
+  "audit",
 ]);
 
 const VALID_STUDIO_ANCHOR_RE = /^studio-[a-z0-9-]+$/;
@@ -39,6 +53,29 @@ export function parseInfraSubTab(raw: string | null | undefined): InfraSubTab | 
   if (!raw) return null;
   const trimmed = raw.trim();
   return VALID_INFRA_SUB_TABS.has(trimmed as InfraSubTab) ? (trimmed as InfraSubTab) : null;
+}
+
+/** Parse an arbitrary query string sub-tab value for the Settings tab (including legacy names). */
+export function parseSettingsSubTab(raw: string | null | undefined): SettingsSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "schedule") return "general";
+  if (trimmed === "adjustments") return "policy";
+  return VALID_SETTINGS_SUB_TABS.has(trimmed as SettingsSubTab) ? (trimmed as SettingsSubTab) : null;
+}
+
+/** Parse an arbitrary query string sub-tab value for the Problems tab. */
+export function parseProblemsSubTab(raw: string | null | undefined): ProblemsSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_PROBLEMS_SUB_TABS.has(trimmed as ProblemsSubTab) ? (trimmed as ProblemsSubTab) : null;
+}
+
+/** Parse an arbitrary query string sub-tab value for the Teams tab. */
+export function parseTeamsSubTab(raw: string | null | undefined): TeamsSubTab | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return VALID_TEAMS_SUB_TABS.has(trimmed as TeamsSubTab) ? (trimmed as TeamsSubTab) : null;
 }
 
 /** Validate a deep-link anchor id (e.g. "studio-teams-import") so untrusted query values are ignored. */
@@ -60,21 +97,54 @@ const LEGACY_INFRA_ANCHOR_SUB: Record<string, InfraSubTab> = {
   "studio-domjudge-ops": "safeguards",
 };
 
+const SETTINGS_ANCHOR_SUB: Record<string, SettingsSubTab> = {
+  "studio-schedule": "general",
+  "studio-format-registration": "registration",
+  "studio-domjudge-link": "policy",
+  "studio-adjustments": "policy",
+  "studio-balloon-rules": "policy",
+  "studio-audit-log": "audit",
+};
+
 /**
- * Resolve legacy `?tab=overview&anchor=studio-*` links that pointed to infrastructure
- * panels before they moved into the dedicated `infra` tab with sub-tabs.
+ * Resolve legacy `?tab=overview&anchor=studio-*` and `?tab=ceremony&anchor=studio-balloon-rules`
+ * links that moved into dedicated tabs & sub-tabs.
  */
 export function resolveLegacyStudioTarget(
   tab: StudioTab,
   anchorId?: string | null,
   explicitSub?: string | null,
-): { tab: StudioTab; infraSub: InfraSubTab | null; anchorId: string | null } {
+): {
+  tab: StudioTab;
+  infraSub: InfraSubTab | null;
+  settingsSub?: SettingsSubTab | null;
+  anchorId: string | null;
+} {
   const safeAnchor = parseStudioAnchor(anchorId);
   const mappedInfraSub = safeAnchor ? (LEGACY_INFRA_ANCHOR_SUB[safeAnchor] ?? null) : null;
   if (mappedInfraSub && (tab === "overview" || tab === "infra")) {
     return {
       tab: "infra",
       infraSub: mappedInfraSub,
+      anchorId: safeAnchor,
+    };
+  }
+  // Legacy Balloon Delivery Rules moved from Ceremony -> Settings -> Penalties & Policy.
+  if (safeAnchor === "studio-balloon-rules" && (tab === "ceremony" || tab === "settings" || tab === "overview")) {
+    return {
+      tab: "settings",
+      infraSub: null,
+      settingsSub: "policy",
+      anchorId: safeAnchor,
+    };
+  }
+  if (tab === "settings") {
+    const mappedSettingsSub = safeAnchor ? (SETTINGS_ANCHOR_SUB[safeAnchor] ?? null) : null;
+    const resolvedSettingsSub = mappedSettingsSub ?? parseSettingsSubTab(explicitSub);
+    return {
+      tab: "settings",
+      infraSub: null,
+      ...(resolvedSettingsSub ? { settingsSub: resolvedSettingsSub } : {}),
       anchorId: safeAnchor,
     };
   }
@@ -95,7 +165,15 @@ export function buildStudioDeepLink(
   const resolved = resolveLegacyStudioTarget(tab, anchorId, options?.sub);
   const qs = new URLSearchParams();
   qs.set("tab", resolved.tab);
-  if (resolved.infraSub) qs.set("sub", resolved.infraSub);
+  const subParam =
+    resolved.infraSub ??
+    resolved.settingsSub ??
+    (resolved.tab === "problems"
+      ? parseProblemsSubTab(options?.sub)
+      : resolved.tab === "teams"
+        ? parseTeamsSubTab(options?.sub)
+        : null);
+  if (subParam) qs.set("sub", subParam);
   if (resolved.anchorId) qs.set("anchor", resolved.anchorId);
   if (options?.fromFlow) qs.set("from", "flow");
   return `/icpc/${encodeURIComponent(slug)}/admin?${qs.toString()}`;
@@ -638,9 +716,9 @@ export function evaluateStudioFlow(input: StudioFlowInput): StudioFlowReport {
     },
     secondaryAction: {
       kind: "tab",
-      tab: "ceremony",
+      tab: "settings",
       anchorId: "studio-balloon-rules",
-      label: "CEREMONY & BALLOONS",
+      label: "BALLOON RULES",
     },
   };
 
