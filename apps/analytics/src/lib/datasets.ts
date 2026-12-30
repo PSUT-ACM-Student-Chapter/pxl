@@ -65,6 +65,15 @@ export type DatasetId =
   | "ph_experiment_variants"
   | "ph_funnel"
   | "ph_ide_languages"
+  | "ph_ide_time_to_first_run"
+  | "ph_ide_verdicts"
+  | "ph_ide_engines_latency"
+  | "ph_ide_exit_classification"
+  | "ph_ide_feature_adoption"
+  | "ph_arena_feature_roi"
+  | "ph_gitgud_delta_outcomes"
+  | "ph_arena_to_ide_funnel"
+  | "ph_ide_to_arena_acquisition"
   | "ph_discord_commands"
   | "pg_arena_solves_daily"
   | "pg_arena_solves_by_band"
@@ -155,6 +164,87 @@ export const DATASET_CATALOG: readonly DatasetMeta[] = [
     sourceLabel: "PostHog",
     description: "Code executions in PXL IDE grouped by programming language.",
     defaultViz: "bar",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_ide_time_to_first_run",
+    label: "IDE Time-to-First-Run (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "p50 & p90 wall-clock and active seconds before a user's first run in an IDE session, by language & source.",
+    defaultViz: "bar",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_ide_verdicts",
+    label: "IDE Run Outcomes / Verdicts (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "IDE execution breakdown by outcome (ok, output_match, compile_error, runtime_error, tle, infra_error).",
+    defaultViz: "bar",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_ide_engines_latency",
+    label: "IDE Runner Engines & Latency (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Execution volume, p50/p95 duration (ms), and offline share grouped by runner engine.",
+    defaultViz: "table",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_ide_exit_classification",
+    label: "IDE Session Exit Classification (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Classifies IDE exits into AC/sample-match, problem switch, copied code, stuck/error, or zero-run bounce.",
+    defaultViz: "bar",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_ide_feature_adoption",
+    label: "IDE Feature Adoption Leaderboard (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Unique users and usage counts across IDE tools, multi-peer Collab rooms, Share links, Cloud Sync, and ICPC Cockpit.",
+    defaultViz: "table",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_arena_feature_roi",
+    label: "Arena Feature ROI — Reach vs. Repeatability (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Reach (% of active users) and average uses per active user across Arena pillars and IDE.",
+    defaultViz: "table",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_gitgud_delta_outcomes",
+    label: "Gitgud Outcomes by Difficulty Delta (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Gitgud solve, abandon, and reroll rates plus median completion time bucketed by problem-minus-user rating delta.",
+    defaultViz: "bar",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_arena_to_ide_funnel",
+    label: "Arena → IDE → Solve Funnel (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Cross-app progression from clicking Open in IDE on Arena to running code, copying, and solving on Codeforces.",
+    defaultViz: "funnel",
+    joinKey: "dimension",
+  },
+  {
+    id: "ph_ide_to_arena_acquisition",
+    label: "Anonymous IDE → Arena Sign-In Funnel (PostHog)",
+    source: "posthog",
+    sourceLabel: "PostHog",
+    description: "Conversion of anonymous PXL IDE visitors into signed-in or newly created Arena accounts.",
+    defaultViz: "funnel",
     joinKey: "dimension",
   },
   {
@@ -305,6 +395,7 @@ export type CompiledQuery = {
   yColumns: string[];
   pivotColumn?: string;
   valueColumn?: string;
+  funnelSteps?: readonly string[];
   maxRows?: number;
   sourceLabel: string;
 };
@@ -339,14 +430,57 @@ function buildHogqlFilters(
   const values: Record<string, string | number | boolean | null> = {};
 
   if (filters.app && filters.app !== "all") {
-    whereClauses.push("properties.pxl_app = {pxl_app}");
-    values.pxl_app = filters.app;
+    whereClauses.push("coalesce(nullIf(toString(properties.app), ''), toString(properties.pxl_app)) = {app}");
+    values.app = filters.app;
   }
   if (filters.ratingTier && filters.ratingTier !== "all") {
     whereClauses.push("person.properties.cf_rating_tier = {rating_tier}");
     values.rating_tier = filters.ratingTier;
   }
   return { whereClauses, values };
+}
+
+function compileOrderedEventFunnel(
+  days: number,
+  filters: GlobalDashboardFilters,
+  steps: readonly string[],
+): CompiledQuery {
+  const { whereClauses, values } = buildHogqlFilters(days, filters);
+  const stepPlaceholders = steps.map((ev, idx) => {
+    const key = `step_${idx}`;
+    values[key] = ev;
+    return `{${key}}`;
+  });
+  whereClauses.push(`event IN (${stepPlaceholders.join(", ")})`);
+
+  // Use `min(if(..., timestamp, NULL))` so ClickHouse/HogQL produces Nullable(DateTime64) NULL
+  // rather than epoch zero (1970-01-01) when a person has not fired that step.
+  const minTsExprs = steps.map((_, idx) => `min(if(event = {step_${idx}}, timestamp, NULL)) AS t_${idx}`);
+  const countExprs = steps.map((_, idx) => {
+    const conds = [`t_0 IS NOT NULL`];
+    for (let k = 1; k <= idx; k++) {
+      conds.push(`t_${k} IS NOT NULL`, `t_${k} >= t_${k - 1}`);
+    }
+    return `countIf(${conds.join(" AND ")}) AS step_${idx}`;
+  });
+
+  return {
+    engine: "hogql",
+    query: `WITH per_person AS (
+  SELECT person_id, ${minTsExprs.join(", ")}
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+  GROUP BY person_id
+)
+SELECT ${countExprs.join(", ")}
+FROM per_person
+LIMIT 1`,
+    hogqlValues: values,
+    xColumn: "step",
+    yColumns: ["users"],
+    funnelSteps: steps,
+    sourceLabel: "PostHog",
+  };
 }
 
 /**
@@ -409,7 +543,7 @@ LIMIT ${limit}`,
       whereClauses.push("event NOT LIKE '$%'");
       return {
         engine: "hogql",
-        query: `SELECT coalesce(nullIf(toString(properties.pxl_app), ''), 'arena') AS app, count() AS events, count(DISTINCT person_id) AS unique_users
+        query: `SELECT coalesce(nullIf(toString(properties.app), ''), nullIf(toString(properties.pxl_app), ''), 'arena') AS app, count() AS events, count(DISTINCT person_id) AS unique_users
 FROM events
 WHERE ${whereClauses.join(" AND ")}
 GROUP BY app
@@ -495,41 +629,7 @@ LIMIT 20`,
 
     case "ph_funnel": {
       const steps = resolveFunnelSteps(spec.funnelSteps);
-      const { whereClauses, values } = buildHogqlFilters(days, filters);
-      const stepPlaceholders = steps.map((ev, idx) => {
-        const key = `step_${idx}`;
-        values[key] = ev;
-        return `{${key}}`;
-      });
-      whereClauses.push(`event IN (${stepPlaceholders.join(", ")})`);
-
-      // Use `min(if(..., timestamp, NULL))` so ClickHouse/HogQL produces Nullable(DateTime64) NULL
-      // rather than epoch zero (1970-01-01) when a person has not fired that step.
-      const minTsExprs = steps.map((_, idx) => `min(if(event = {step_${idx}}, timestamp, NULL)) AS t_${idx}`);
-      const countExprs = steps.map((_, idx) => {
-        const conds = [`t_0 IS NOT NULL`];
-        for (let k = 1; k <= idx; k++) {
-          conds.push(`t_${k} IS NOT NULL`, `t_${k} >= t_${k - 1}`);
-        }
-        return `countIf(${conds.join(" AND ")}) AS step_${idx}`;
-      });
-
-      return {
-        engine: "hogql",
-        query: `WITH per_person AS (
-  SELECT person_id, ${minTsExprs.join(", ")}
-  FROM events
-  WHERE ${whereClauses.join(" AND ")}
-  GROUP BY person_id
-)
-SELECT ${countExprs.join(", ")}
-FROM per_person
-LIMIT 1`,
-        hogqlValues: values,
-        xColumn: "step",
-        yColumns: ["users"],
-        sourceLabel: "PostHog",
-      };
+      return compileOrderedEventFunnel(days, filters, steps);
     }
 
     case "ph_ide_languages": {
@@ -548,6 +648,420 @@ LIMIT 15`,
         hogqlValues: values,
         xColumn: "language",
         yColumns: ["runs", "unique_users"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_ide_time_to_first_run": {
+      const { whereClauses, values } = buildHogqlFilters(days, filters);
+      whereClauses.push(
+        "event = 'ide_run'",
+        "toInt64OrNull(toString(properties.run_index_in_session)) = 1",
+        "toFloat64OrNull(toString(properties.time_since_open_sec)) IS NOT NULL",
+      );
+      return {
+        engine: "hogql",
+        query: `WITH raw AS (
+  SELECT concat(
+      coalesce(nullIf(toString(properties.language), ''), 'unknown'),
+      ' · ',
+      coalesce(nullIf(toString(properties.problem_source), ''), 'standalone')
+    ) AS segment,
+    count() AS first_runs,
+    quantile(0.5)(toFloat64OrNull(toString(properties.time_since_open_sec))) AS raw_p50_wall,
+    quantile(0.9)(toFloat64OrNull(toString(properties.time_since_open_sec))) AS raw_p90_wall,
+    quantile(0.5)(toFloat64OrNull(toString(properties.active_sec_before_run))) AS raw_p50_active,
+    quantile(0.9)(toFloat64OrNull(toString(properties.active_sec_before_run))) AS raw_p90_active
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+  GROUP BY segment
+)
+SELECT segment,
+  first_runs,
+  if(raw_p50_active IS NOT NULL AND isFinite(raw_p50_active), round(raw_p50_active, 1), 0) AS p50_active_sec,
+  if(raw_p90_active IS NOT NULL AND isFinite(raw_p90_active), round(raw_p90_active, 1), 0) AS p90_active_sec,
+  if(raw_p50_wall IS NOT NULL AND isFinite(raw_p50_wall), round(raw_p50_wall, 1), 0) AS p50_wall_sec,
+  if(raw_p90_wall IS NOT NULL AND isFinite(raw_p90_wall), round(raw_p90_wall, 1), 0) AS p90_wall_sec
+FROM raw
+ORDER BY first_runs DESC
+LIMIT 20`,
+        hogqlValues: values,
+        xColumn: "segment",
+        yColumns: ["p50_active_sec", "p90_active_sec", "p50_wall_sec", "p90_wall_sec"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_ide_verdicts": {
+      const { whereClauses, values } = buildHogqlFilters(days, filters);
+      whereClauses.push("event = 'ide_run'");
+      return {
+        engine: "hogql",
+        query: `WITH grouped AS (
+  SELECT multiIf(
+      coalesce(toString(properties.outcome), '') = 'ok' AND coalesce(toString(properties.output_matched), '') = 'true', 'output_match',
+      coalesce(toString(properties.outcome), '') = 'ok' AND coalesce(toString(properties.output_matched), '') = 'false', 'output_mismatch',
+      coalesce(toString(properties.outcome), '') = 'ce', 'compile_error',
+      coalesce(toString(properties.outcome), '') = 're', 'runtime_error',
+      coalesce(toString(properties.outcome), '') = 'error', 'infra_error',
+      coalesce(nullIf(toString(properties.outcome), ''), 'unknown')
+    ) AS outcome,
+    count() AS runs,
+    count(DISTINCT person_id) AS unique_users
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+  GROUP BY outcome
+)
+SELECT outcome,
+  runs,
+  unique_users,
+  round(100.0 * runs / greatest(sum(runs) OVER (), 1), 1) AS share_pct
+FROM grouped
+ORDER BY runs DESC
+LIMIT 15`,
+        hogqlValues: values,
+        xColumn: "outcome",
+        yColumns: ["runs", "unique_users"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_ide_engines_latency": {
+      const { whereClauses, values } = buildHogqlFilters(days, filters);
+      whereClauses.push("event = 'ide_run'");
+      return {
+        engine: "hogql",
+        query: `WITH grouped AS (
+  SELECT coalesce(nullIf(toString(properties.runner_kind), ''), 'unknown') AS runner_kind,
+    count() AS runs,
+    count(DISTINCT person_id) AS unique_users,
+    quantile(0.5)(toFloat64OrNull(toString(properties.duration_ms))) AS raw_p50_ms,
+    quantile(0.95)(toFloat64OrNull(toString(properties.duration_ms))) AS raw_p95_ms,
+    round(100.0 * countIf(coalesce(toString(properties.offline), '') = 'true') / greatest(count(), 1), 1) AS offline_pct
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+  GROUP BY runner_kind
+)
+SELECT runner_kind,
+  runs,
+  unique_users,
+  if(raw_p50_ms IS NOT NULL AND isFinite(raw_p50_ms), round(raw_p50_ms, 0), 0) AS p50_ms,
+  if(raw_p95_ms IS NOT NULL AND isFinite(raw_p95_ms), round(raw_p95_ms, 0), 0) AS p95_ms,
+  offline_pct
+FROM grouped
+ORDER BY runs DESC
+LIMIT 15`,
+        hogqlValues: values,
+        xColumn: "runner_kind",
+        yColumns: ["runs", "p50_ms", "p95_ms"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_ide_exit_classification": {
+      // Cross-app join (`ide_session_summary` + `ide_run` sample match + `ide_problem_switched` + Arena AC):
+      // pushes signal filters into WHERE and collapses auxiliary timestamps to 1 row per `person_id` (zero fanout).
+      const { whereClauses, values } = buildHogqlFilters(days, { ratingTier: filters.ratingTier });
+      const baseWhere = whereClauses.join(" AND ");
+      return {
+        engine: "hogql",
+        query: `WITH sessions AS (
+  SELECT person_id,
+    timestamp AS ts,
+    least(greatest(coalesce(toInt64OrNull(toString(properties.total_duration_sec)), 0), 60), 14400) AS dur_sec,
+    coalesce(toInt64OrNull(toString(properties.runs_count)), 0) AS runs_count,
+    if(coalesce(toString(properties.edits_occurred), '') = 'true', 1, 0) AS edits_occurred,
+    if(coalesce(toString(properties.copied_code), '') = 'true', 1, 0) AS copied_code,
+    coalesce(nullIf(toString(properties.last_outcome), ''), '') AS last_outcome
+  FROM events
+  WHERE ${baseWhere} AND event = 'ide_session_summary'
+),
+person_signals AS (
+  SELECT person_id,
+    groupArrayIf(timestamp, event IN ('cf_problem_solved', 'icpc_submission_judged')) AS ac_ts,
+    groupArrayIf(timestamp, event = 'ide_run') AS match_ts,
+    groupArrayIf(timestamp, event = 'ide_problem_switched') AS switch_ts
+  FROM events
+  WHERE ${baseWhere}
+    AND (
+      event = 'cf_problem_solved'
+      OR (event = 'icpc_submission_judged' AND coalesce(toString(properties.verdict), '') = 'AC')
+      OR (event = 'ide_run' AND coalesce(toString(properties.output_matched), '') = 'true')
+      OR event = 'ide_problem_switched'
+    )
+  GROUP BY person_id
+),
+classified AS (
+  SELECT s.person_id AS person_id,
+    multiIf(
+      s.runs_count = 0 AND s.edits_occurred = 0, 'Zero-Run Bounce / Read-Only',
+      s.runs_count = 0, 'Edited Without Running',
+      arrayExists(t -> t >= s.ts - toIntervalSecond(s.dur_sec) AND t <= s.ts + INTERVAL 30 MINUTE, sig.ac_ts)
+        OR arrayExists(t -> t >= s.ts - toIntervalSecond(s.dur_sec) AND t <= s.ts, sig.match_ts), 'AC / Sample-Matched Exit',
+      arrayExists(t -> t >= s.ts - toIntervalSecond(s.dur_sec) AND t <= s.ts, sig.switch_ts), 'Switched Problem',
+      s.copied_code = 1 AND s.last_outcome = 'ok', 'Copied Working Code',
+      s.last_outcome IN ('ce', 're', 'tle', 'error', 'rate_limited'), 'Stuck / Error Exit',
+      'Normal Run Exit'
+    ) AS exit_class
+  FROM sessions s
+  LEFT JOIN person_signals sig ON sig.person_id = s.person_id
+)
+SELECT exit_class,
+  count() AS sessions,
+  count(DISTINCT person_id) AS unique_users
+FROM classified
+GROUP BY exit_class
+ORDER BY sessions DESC
+LIMIT 10`,
+        hogqlValues: values,
+        xColumn: "exit_class",
+        yColumns: ["sessions", "unique_users"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_ide_feature_adoption": {
+      const { whereClauses, values } = buildHogqlFilters(days, filters);
+      whereClauses.push(
+        `event IN (
+          'ide_feature_used', 'ide_room_created', 'ide_room_session_summary',
+          'ide_share', 'ide_share_opened', 'ide_cloud_sync_ok',
+          'ide_icpc_entered', 'ide_icpc_submitted', 'ide_template_inserted',
+          'ide_history_restored', 'ide_workspace_search_used', 'ide_vim_toggled',
+          'ide_timer_started', 'ide_rubber_duck_used', 'ide_pet_interacted', 'ide_theme_changed'
+        )`,
+      );
+      return {
+        engine: "hogql",
+        query: `WITH mapped AS (
+  SELECT person_id,
+    multiIf(
+      event = 'ide_feature_used', coalesce(nullIf(toString(properties.feature), ''), 'other_tool'),
+      event = 'ide_room_session_summary' AND coalesce(toInt64OrNull(toString(properties.max_concurrent_peers)), 0) >= 2, 'collab_multi_peer_room',
+      event = 'ide_room_created', 'collab_room_created',
+      event = 'ide_share', 'share_link_created',
+      event = 'ide_share_opened', 'share_link_opened',
+      event = 'ide_cloud_sync_ok', 'cloud_workspace_sync',
+      event = 'ide_icpc_entered', 'icpc_cockpit',
+      event = 'ide_icpc_submitted', 'icpc_cockpit_submit',
+      event = 'ide_template_inserted', 'code_templates',
+      event = 'ide_history_restored', 'file_history_restore',
+      event = 'ide_workspace_search_used', 'workspace_search',
+      event = 'ide_vim_toggled' AND coalesce(toString(properties.enabled), '') = 'true', 'vim_mode',
+      event = 'ide_timer_started', 'solve_stopwatch',
+      event = 'ide_rubber_duck_used', 'rubber_duck_debugger',
+      event = 'ide_pet_interacted', 'ide_pixel_pet',
+      event = 'ide_theme_changed', 'ide_theme_switcher',
+      ''
+    ) AS feature
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+)
+SELECT feature,
+  count(DISTINCT person_id) AS unique_users,
+  count() AS uses,
+  round(count() / greatest(count(DISTINCT person_id), 1), 2) AS uses_per_user
+FROM mapped
+WHERE feature != ''
+GROUP BY feature
+ORDER BY unique_users DESC, uses DESC
+LIMIT 25`,
+        hogqlValues: values,
+        xColumn: "feature",
+        yColumns: ["unique_users", "uses"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_arena_feature_roi": {
+      // Cross-app pillar comparison across Arena + IDE: scope both numerator and denominator to Arena/IDE
+      // and CROSS JOIN the 1-row active_base CTE instead of a scalar subquery inside GROUP BY.
+      const { whereClauses, values } = buildHogqlFilters(days, { ratingTier: filters.ratingTier });
+      const baseWhere = whereClauses.join(" AND ");
+      const appScope = "coalesce(nullIf(toString(properties.app), ''), nullIf(toString(properties.pxl_app), ''), 'arena') IN ('arena', 'ide')";
+      return {
+        engine: "hogql",
+        query: `WITH active_base AS (
+  SELECT greatest(count(DISTINCT person_id), 1) AS total_active_users
+  FROM events
+  WHERE ${baseWhere} AND event NOT LIKE '$%' AND ${appScope}
+),
+tagged AS (
+  SELECT person_id,
+    multiIf(
+      event IN ('gitgud_rolled', 'gitgud_rerolled', 'gitgud_version_switched', 'gitgud_completed'), 'gitgud',
+      event = 'daily_checked', 'daily',
+      event IN ('duel_challenged', 'duel_challenge_resolved', 'duel_resigned', 'duel_finished'), 'duels',
+      event IN ('minidiv_hosted', 'minidiv_joined'), 'minidiv',
+      event IN ('training_track_viewed', 'training_problem_checked', 'training_lecture_completed'), 'training',
+      event = 'coach_action', 'coach',
+      event = 'hiit_checked_in', 'hiit',
+      event = 'todo_task_changed', 'todo',
+      event IN ('shop_viewed', 'shop_slot_selected', 'shop_item_previewed', 'shop_item_purchased', 'shop_item_equipped'), 'shop',
+      event = 'team_action', 'teams',
+      event IN ('contest_hub_viewed', 'contest_action', 'contest_registered', 'contest_first_submit', 'icpc_submission_judged', 'ide_icpc_entered'), 'icpc',
+      event IN ('arena_to_ide_clicked', 'ide_launched_from_arena', 'ide_run', 'ide_session_started'), 'ide',
+      ''
+    ) AS pillar
+  FROM events
+  WHERE ${baseWhere}
+    AND ${appScope}
+    AND event IN (
+      'gitgud_rolled', 'gitgud_rerolled', 'gitgud_version_switched', 'gitgud_completed',
+      'daily_checked',
+      'duel_challenged', 'duel_challenge_resolved', 'duel_resigned', 'duel_finished',
+      'minidiv_hosted', 'minidiv_joined',
+      'training_track_viewed', 'training_problem_checked', 'training_lecture_completed',
+      'coach_action', 'hiit_checked_in', 'todo_task_changed',
+      'shop_viewed', 'shop_slot_selected', 'shop_item_previewed', 'shop_item_purchased', 'shop_item_equipped',
+      'team_action',
+      'contest_hub_viewed', 'contest_action', 'contest_registered', 'contest_first_submit', 'icpc_submission_judged', 'ide_icpc_entered',
+      'arena_to_ide_clicked', 'ide_launched_from_arena', 'ide_run', 'ide_session_started'
+    )
+)
+SELECT tagged.pillar AS pillar,
+  count(DISTINCT tagged.person_id) AS unique_users,
+  round(100.0 * count(DISTINCT tagged.person_id) / greatest(any(active_base.total_active_users), 1), 1) AS reach_pct,
+  count() AS total_uses,
+  round(count() / greatest(count(DISTINCT tagged.person_id), 1), 2) AS uses_per_user
+FROM tagged
+CROSS JOIN active_base
+WHERE tagged.pillar != ''
+GROUP BY tagged.pillar
+ORDER BY unique_users DESC, total_uses DESC
+LIMIT 20`,
+        hogqlValues: values,
+        xColumn: "pillar",
+        yColumns: ["reach_pct", "uses_per_user", "unique_users"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_gitgud_delta_outcomes": {
+      const { whereClauses, values } = buildHogqlFilters(days, filters);
+      whereClauses.push("event IN ('gitgud_rolled', 'gitgud_completed', 'gitgud_rerolled')");
+      return {
+        engine: "hogql",
+        query: `WITH raw AS (
+  SELECT event,
+    coalesce(toString(properties.outcome), '') AS outcome,
+    toInt64OrNull(toString(properties.rating_delta)) AS d,
+    toFloat64OrNull(toString(properties.time_to_complete_min)) AS mins
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+),
+bucketed AS (
+  SELECT
+    multiIf(
+      d IS NULL, 'unrated',
+      d <= -150, '-200 or easier',
+      d < -50, '-100',
+      d < 50, '0 (at rating)',
+      d < 150, '+100',
+      d < 250, '+200',
+      d < 350, '+300',
+      '+400+'
+    ) AS delta_bucket,
+    multiIf(
+      d IS NULL, 99,
+      d <= -150, 1,
+      d < -50, 2,
+      d < 50, 3,
+      d < 150, 4,
+      d < 250, 5,
+      d < 350, 6,
+      7
+    ) AS delta_order,
+    countIf(event = 'gitgud_rolled') AS rolled,
+    countIf(event = 'gitgud_completed' AND outcome = 'solved') AS solved,
+    countIf(event = 'gitgud_completed' AND outcome = 'abandoned') AS abandoned,
+    countIf(event = 'gitgud_rerolled') AS rerolled,
+    quantileIf(0.5)(mins, event = 'gitgud_completed' AND outcome = 'solved' AND mins IS NOT NULL) AS raw_median_min
+  FROM raw
+  GROUP BY delta_bucket, delta_order
+)
+SELECT delta_bucket,
+  rolled,
+  solved,
+  abandoned,
+  rerolled,
+  round(100.0 * solved / greatest(solved + abandoned, 1), 1) AS solve_rate_pct,
+  round(100.0 * abandoned / greatest(solved + abandoned, 1), 1) AS abandon_rate_pct,
+  round(100.0 * rerolled / greatest(rolled + rerolled, 1), 1) AS reroll_rate_pct,
+  if(raw_median_min IS NOT NULL AND isFinite(raw_median_min), round(raw_median_min, 1), 0) AS median_solve_min
+FROM bucketed
+ORDER BY delta_order ASC
+LIMIT 15`,
+        hogqlValues: values,
+        xColumn: "delta_bucket",
+        yColumns: ["solve_rate_pct", "abandon_rate_pct"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_arena_to_ide_funnel": {
+      // Single-pass 24h ClickHouse windowFunnel (explicit toDateTime(timestamp) for second precision
+      // across ClickHouse DateTime64 versions) so repeat IDE/CF users still convert accurately.
+      const { whereClauses, values } = buildHogqlFilters(days, { ratingTier: filters.ratingTier });
+      whereClauses.push("event IN ('arena_to_ide_clicked', 'ide_run', 'ide_code_copied', 'cf_problem_solved')");
+      return {
+        engine: "hogql",
+        query: `WITH per_person AS (
+  SELECT person_id,
+    windowFunnel(86400)(
+      toDateTime(timestamp),
+      event = 'arena_to_ide_clicked',
+      event = 'ide_run',
+      event = 'ide_code_copied',
+      event = 'cf_problem_solved'
+    ) AS max_step
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+  GROUP BY person_id
+)
+SELECT countIf(max_step >= 1) AS step_0,
+  countIf(max_step >= 2) AS step_1,
+  countIf(max_step >= 3) AS step_2,
+  countIf(max_step >= 4) AS step_3
+FROM per_person
+LIMIT 1`,
+        hogqlValues: values,
+        xColumn: "step",
+        yColumns: ["users"],
+        funnelSteps: ["arena_to_ide_clicked", "ide_run", "ide_code_copied", "cf_problem_solved"],
+        sourceLabel: "PostHog",
+      };
+    }
+
+    case "ph_ide_to_arena_acquisition": {
+      // Cross-app funnel: anonymous IDE visit -> Arena sign-in (full-page OAuth or in-tab) or account creation.
+      // Uses max(t_1) >= min(t_0) so repeat visitors who signed in earlier in the window still convert accurately.
+      const { whereClauses, values } = buildHogqlFilters(days, { ratingTier: filters.ratingTier });
+      whereClauses.push("event IN ('ide_session_started', 'ide_auth_changed', 'account_created', 'account_signed_in')");
+      return {
+        engine: "hogql",
+        query: `WITH per_person AS (
+  SELECT person_id,
+    min(if(event = 'ide_session_started' AND coalesce(toString(properties.signed_in), '') = 'false', timestamp, NULL)) AS t_0,
+    max(if(
+      (event = 'ide_auth_changed' AND coalesce(toString(properties.action), '') = 'signed_in')
+        OR (event = 'ide_session_started' AND coalesce(toString(properties.signed_in), '') = 'true')
+        OR event IN ('account_created', 'account_signed_in'),
+      timestamp,
+      NULL
+    )) AS t_1
+  FROM events
+  WHERE ${whereClauses.join(" AND ")}
+  GROUP BY person_id
+)
+SELECT countIf(t_0 IS NOT NULL) AS step_0,
+  countIf(t_0 IS NOT NULL AND t_1 IS NOT NULL AND t_1 >= t_0) AS step_1
+FROM per_person
+LIMIT 1`,
+        hogqlValues: values,
+        xColumn: "step",
+        yColumns: ["users"],
+        funnelSteps: ["anonymous_ide_visitor", "arena_signed_in_or_created"],
         sourceLabel: "PostHog",
       };
     }
@@ -973,4 +1487,51 @@ export function validateWidgetQuerySpec(raw: unknown): { ok: true; spec: WidgetQ
   }
 
   return { ok: false, error: "Unsupported widget query kind." };
+}
+
+export type FunnelStepDatum = {
+  step: string;
+  users: number;
+  pctOfFirst: number;
+  pctOfPrev: number;
+};
+
+/**
+ * Build monotonic ordered funnel steps from a single-row HogQL result (`step_0`, `step_1`, ...).
+ */
+export function buildOrderedFunnelSteps(
+  columns: readonly string[],
+  rows: readonly (readonly unknown[])[],
+  orderedSteps: readonly string[],
+): { funnel: FunnelStepDatum[]; tableColumns: string[]; tableRows: unknown[][] } {
+  const firstRow = rows[0] ?? [];
+  const counts = orderedSteps.map((_, idx) => {
+    const colIdx = columns.indexOf(`step_${idx}`);
+    return colIdx >= 0 ? Math.max(0, toNumber(firstRow[colIdx])) : 0;
+  });
+
+  const firstCount = counts[0] ?? 0;
+  const funnel: FunnelStepDatum[] = orderedSteps.map((step, idx) => {
+    const users = counts[idx] ?? 0;
+    const prevCount = idx === 0 ? users : (counts[idx - 1] ?? 0);
+    return {
+      step,
+      users,
+      pctOfFirst: firstCount > 0 ? Math.min(100, Math.round((users / firstCount) * 1000) / 10) : 0,
+      pctOfPrev:
+        idx === 0
+          ? firstCount > 0
+            ? 100
+            : 0
+          : prevCount > 0
+            ? Math.min(100, Math.round((users / prevCount) * 1000) / 10)
+            : 0,
+    };
+  });
+
+  return {
+    funnel,
+    tableColumns: ["step", "users", "pct_of_start", "pct_of_prev"],
+    tableRows: funnel.map((f) => [f.step, f.users, `${f.pctOfFirst}%`, `${f.pctOfPrev}%`]),
+  };
 }

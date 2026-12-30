@@ -11,10 +11,17 @@ export function FunnelChart({ steps }: { steps: FunnelStepDatum[] }) {
     return <p className="py-6 text-center text-xs text-ink/70">No funnel events recorded in this date range.</p>;
   }
 
+  const hasAnyUsers = steps.some((s) => s.users > 0);
   const maxUsers = Math.max(...steps.map((s) => s.users), 1);
 
   return (
-    <div className="space-y-3 py-1" role="list" aria-label="Conversion funnel steps">
+    <div className="space-y-3 py-1">
+      {!hasAnyUsers && (
+        <p className="border border-line-soft bg-subtle px-2.5 py-1.5 text-xs text-ink/75">
+          No matching funnel events recorded in this date range yet.
+        </p>
+      )}
+      <div className="space-y-3" role="list" aria-label="Conversion funnel steps">
       {steps.map((step, idx) => {
         const barPct = step.users > 0 ? Math.max(4, Math.round((step.users / maxUsers) * 100)) : 0;
         return (
@@ -40,6 +47,7 @@ export function FunnelChart({ steps }: { steps: FunnelStepDatum[] }) {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

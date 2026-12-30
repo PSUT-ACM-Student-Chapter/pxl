@@ -1,16 +1,19 @@
 import "server-only";
 import {
+  buildOrderedFunnelSteps,
   compileDatasetQuery,
   joinDualSeries,
   pivotSeriesRows,
-  resolveFunnelSteps,
   type DateRangeId,
+  type FunnelStepDatum,
   type GlobalDashboardFilters,
   type VizType,
   type WidgetQuerySpec,
 } from "./datasets";
 import { DEFAULT_DASHBOARD_MAX_CONCURRENCY, runWithConcurrencyLimit } from "./query-cache";
 import { runAnalyticsQuery, type AnalyticsQueryActor } from "./query-runner";
+
+export type { FunnelStepDatum };
 
 export type WidgetInput = {
   id: string;
@@ -24,13 +27,6 @@ export type KpiSummary = {
   deltaPct: number | null;
   sparkline: number[];
   metricLabel: string;
-};
-
-export type FunnelStepDatum = {
-  step: string;
-  users: number;
-  pctOfFirst: number;
-  pctOfPrev: number;
 };
 
 export type WidgetExecutionResult =
@@ -87,39 +83,6 @@ function buildKpiSummary(columns: string[], rows: unknown[][], yColumn: string):
     deltaPct,
     sparkline: series.slice(-30),
     metricLabel: yColumn.replace(/_/g, " "),
-  };
-}
-
-/**
- * Build monotonic ordered funnel steps from the single-row HogQL result (`step_0`, `step_1`, ...).
- */
-function buildOrderedFunnelSteps(
-  columns: string[],
-  rows: unknown[][],
-  orderedSteps: readonly string[],
-): { funnel: FunnelStepDatum[]; tableColumns: string[]; tableRows: unknown[][] } {
-  const firstRow = rows[0] ?? [];
-  const counts = orderedSteps.map((_, idx) => {
-    const colIdx = columns.indexOf(`step_${idx}`);
-    return colIdx >= 0 ? Math.max(0, toNum(firstRow[colIdx])) : 0;
-  });
-
-  const firstCount = counts[0] ?? 0;
-  const funnel: FunnelStepDatum[] = orderedSteps.map((step, idx) => {
-    const users = counts[idx] ?? 0;
-    const prevCount = idx === 0 ? users : (counts[idx - 1] ?? 0);
-    return {
-      step,
-      users,
-      pctOfFirst: firstCount > 0 ? Math.min(100, Math.round((users / firstCount) * 1000) / 10) : 0,
-      pctOfPrev: idx === 0 ? 100 : prevCount > 0 ? Math.min(100, Math.round((users / prevCount) * 1000) / 10) : 0,
-    };
-  });
-
-  return {
-    funnel,
-    tableColumns: ["step", "users", "pct_of_start", "pct_of_prev"],
-    tableRows: funnel.map((f) => [f.step, f.users, `${f.pctOfFirst}%`, `${f.pctOfPrev}%`]),
   };
 }
 
@@ -306,9 +269,8 @@ export async function executeWidget(
     yColumns = pivoted.yColumns;
   }
 
-  if (spec.datasetId === "ph_funnel") {
-    const orderedSteps = resolveFunnelSteps(spec.funnelSteps);
-    const built = buildOrderedFunnelSteps(columns, rows, orderedSteps);
+  if (compiled.funnelSteps && compiled.funnelSteps.length > 0) {
+    const built = buildOrderedFunnelSteps(columns, rows, compiled.funnelSteps);
     funnel = built.funnel;
     columns = built.tableColumns;
     rows = built.tableRows;
