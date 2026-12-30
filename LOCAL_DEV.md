@@ -53,14 +53,25 @@ Put that value in `apps/arena/.env.local` and/or `apps/reviews/.env.local`. Loca
 
 ## 1. PXL Arena (`apps/arena`)
 
-### Quickstart
+### 1-Command Quickstart (Recommended)
 
 ```bash
 cd apps/arena
-npm install
+npm ci
+npm run dev:up
 ```
 
-Create `apps/arena/.env.local` (starting from `.env.example`):
+`npm run dev:up` does the entire local setup safely in one terminal:
+1. Auto-creates `apps/arena/.env.local` (if missing) with a random 32-byte `APP_SECRET`, local PGlite `DATABASE_URL` (`:5434`), `DEV_LOGIN=1`, `ADMIN_EMAILS=admin@seed.local`, and `IDE_LOCAL_RUNNER=1`.
+2. **Refuses to touch any non-local `DATABASE_URL`, non-local `PGHOST`/`PGHOSTADDR`, `APP_ENV=preview`, or `NODE_ENV=production`.**
+3. Starts local PGlite (or reuses an already-listening local Postgres/PGlite), runs `db:migrate`, seeds demo data on first boot (`db:seed`, or re-runs idempotent `db:seed` when reusing an external local Postgres unless `--no-seed` is passed), and starts `next dev` with clean Ctrl+C shutdown.
+4. Extra flags: pass `--seed` to re-run `db:seed`, `--no-seed` to skip seeding, or any `next dev` flags like `npm run dev:up -- -p 3005`.
+
+Open `http://localhost:3000/login` and sign in as `admin@seed.local`.
+
+### Manual setup (optional)
+
+If you prefer running `.env.local` and PGlite in separate terminals, create `apps/arena/.env.local` (starting from `.env.example`):
 
 ```dotenv
 DATABASE_URL=postgres://postgres:postgres@localhost:5434/postgres

@@ -11,6 +11,27 @@ This repo deploys as 5 Coolify applications (`arena-prod`, `arena-dev`, `reviews
 
 ---
 
+## 0. Fast Path: Declarative Full-Stack Docker Compose (~5 Minutes)
+
+Need to spin up a full staging replica or migrate VPS providers without clicking through 7 separate Coolify apps? Use [`infra/docker-compose.stack.yml`](docker-compose.stack.yml) and [`infra/.env.stack.example`](.env.stack.example), which wire `postgres`, `arena`, `reviews`, `ide`, `site`, and an opt-in native `pxl-worker` (`--profile worker`) on a single private Docker network (`pxl-net`) with internal DNS policy sync (`ARENA_POLICY_SNAPSHOT_URL`, `REVIEWS_POLICY_SYNC_URL`, `IDE_POLICY_SNAPSHOT_URL`):
+
+```bash
+cp infra/.env.stack.example infra/.env.stack
+# Generate URL-safe secrets (`openssl rand -hex 24`) for POSTGRES_PASSWORD, ARENA_APP_SECRET,
+# REVIEWS_APP_SECRET, REVIEWS_ADMIN_PASSWORD, PXL_SSO_SECRET, plus GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET
+docker compose --env-file infra/.env.stack -f infra/docker-compose.stack.yml up -d
+# NOTE: Prebuilt GHCR images bake `*.psutacm.com` `NEXT_PUBLIC_*` URLs at build time.
+# Pass `--build` whenever overriding ARENA_URL / REVIEWS_URL / IDE_RUN_URL to custom staging or localhost domains.
+```
+
+On first boot, `infra/stack-init-dbs.sh` automatically initializes isolated `arena`, `reviews`, and `ide` databases inside `postgres`, and all app containers run their own Drizzle startup migrations. All host ports default to `127.0.0.1` (`:3000` Arena, `:3001` Reviews, `:3002` IDE, `:3003` Site) ready for Caddy/Traefik/Nginx TLS termination. After signing into Arena `/icpc`, mint a global (unscoped) `ide` worker token, paste it into `PXL_WORKER_TOKEN` in `infra/.env.stack`, and start the worker profile:
+
+```bash
+docker compose --env-file infra/.env.stack -f infra/docker-compose.stack.yml --profile worker up -d --build pxl-worker
+```
+
+---
+
 ## 1. Coolify Apps Setup
 
 Create one Coolify project (`pxl`) and add these resources on the **same Docker network** (replace `<owner>` with your lowercase GitHub org/username):

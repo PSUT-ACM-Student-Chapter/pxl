@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:up": "tsx scripts/dev-up.ts",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

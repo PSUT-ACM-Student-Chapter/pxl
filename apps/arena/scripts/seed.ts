@@ -14,6 +14,11 @@ import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "../src/db/schema";
+import {
+  assertSafeLocalDevEnv,
+  DEFAULT_LOCAL_DATABASE_URL,
+  parseDotEnv,
+} from "../src/lib/dev-up-core";
 import { dayKey, solvePoints } from "../src/lib/scoring";
 import {
   buildRatingCurve,
@@ -23,41 +28,18 @@ import {
   type RatingTrend,
 } from "../src/lib/test-presets";
 
-const DEFAULT_LOCAL_DB = "postgres://postgres:postgres@localhost:5434/postgres";
+const DEFAULT_LOCAL_DB = DEFAULT_LOCAL_DATABASE_URL;
 
 function loadDotEnvLocal() {
   const envPath = path.resolve(process.cwd(), ".env.local");
   if (!fs.existsSync(envPath)) return;
-  for (const rawLine of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eqIdx = line.indexOf("=");
-    if (eqIdx <= 0) continue;
-    const key = line.slice(0, eqIdx).trim();
-    let val = line.slice(eqIdx + 1).trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
-    }
+  for (const [key, val] of Object.entries(parseDotEnv(fs.readFileSync(envPath, "utf8")))) {
     if (!(key in process.env)) process.env[key] = val;
   }
 }
 
 function assertLocalDatabaseUrl(url: string) {
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Refusing to seed when NODE_ENV=production.");
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error(`Invalid DATABASE_URL: ${url}`);
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (host !== "localhost" && host !== "127.0.0.1" && host !== "::1") {
-    throw new Error(
-      `Refusing to seed non-local database host "${host}". Point DATABASE_URL at local PGlite (localhost:5434).`,
-    );
-  }
+  assertSafeLocalDevEnv({ ...process.env, DATABASE_URL: url });
 }
 
 type SeedMember = {

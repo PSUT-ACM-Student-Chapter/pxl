@@ -1,0 +1,278 @@
+# Declarative Full-Stack PXL Compose Template (`postgres`, `arena`, `reviews`, `ide`, `site`, `pxl-worker`)
+#
+# Boots the entire PXL platform on one private internal Docker network (`pxl-net`) with
+# sensible internal DNS defaults (`ARENA_POLICY_SNAPSHOT_URL`, `REVIEWS_POLICY_SYNC_URL`,
+# `IDE_POLICY_SNAPSHOT_URL`) for ~5-minute staging replicas or VPS migrations.
+#
+# Quickstart:
+#   1. cp infra/.env.stack.example infra/.env.stack   # fill required secrets (see top of file)
+#   2. docker compose --env-file infra/.env.stack -f infra/docker-compose.stack.yml up -d
+#      NOTE: Prebuilt GHCR images bake `*.psutacm.com` `NEXT_PUBLIC_*` URLs at build time.
+#      When deploying with custom staging domains or localhost URLs, pass `--build`!
+#   3. Optional IDE native worker (opt-in `worker` profile so no privileged container runs until configured):
+#      Sign in to Arena `/icpc` as admin, mint a GLOBAL (unscoped) worker token for pool `ide`,
+#      set `PXL_WORKER_TOKEN` in `infra/.env.stack`, and run:
+#      docker compose --env-file infra/.env.stack -f infra/docker-compose.stack.yml --profile worker up -d --build pxl-worker
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    shm_size: 256m
+    command:
+      - postgres
+      - -c
+      - max_connections=150
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - work_mem=8MB
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pxl}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD (URL-safe hex) in infra/.env.stack}
+      POSTGRES_DB: ${ARENA_DB:-arena}
+      ARENA_DB: ${ARENA_DB:-arena}
+      REVIEWS_DB: ${REVIEWS_DB:-reviews}
+      IDE_DB: ${IDE_DB:-ide}
+    volumes:
+      - stack_pgdata:/var/lib/postgresql/data
+      - ./stack-init-dbs.sh:/docker-entrypoint-initdb.d/01-init-dbs.sh:ro
+    networks:
+      - pxl-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  arena:
+    image: ghcr.io/${GHCR_OWNER:-psut-acm-student-chapter}/pxl-arena:${ARENA_IMAGE_TAG:-prod}
+    build:
+      context: ..
+      dockerfile: apps/arena/Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${ARENA_URL:-http://localhost:3000}
+        NEXT_PUBLIC_REVIEWS_URL: ${REVIEWS_URL:-http://localhost:3001}
+        NEXT_PUBLIC_CF_BEACON_TOKEN: ${NEXT_PUBLIC_CF_BEACON_TOKEN:-}
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${ARENA_MEM_LIMIT:-2g}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      NODE_OPTIONS: "--max-old-space-size=${ARENA_MAX_OLD_SPACE_MB:-1536}"
+      DATABASE_URL: postgres://${POSTGRES_USER:-pxl}:${POSTGRES_PASSWORD}@postgres:5432/${ARENA_DB:-arena}
+      DATABASE_POOL_MAX: ${ARENA_DB_POOL_MAX:-20}
+      PXL_SINGLE_NODE: ${PXL_SINGLE_NODE:-1}
+      APP_SECRET: ${ARENA_APP_SECRET:?Set ARENA_APP_SECRET (32+ chars) in infra/.env.stack}
+      PXL_SSO_SECRET: ${PXL_SSO_SECRET:?Set PXL_SSO_SECRET (32+ chars) in infra/.env.stack}
+      NEXT_PUBLIC_APP_URL: ${ARENA_URL:-http://localhost:3000}
+      NEXT_PUBLIC_REVIEWS_URL: ${REVIEWS_URL:-http://localhost:3001}
+      PUBLIC_IDE_ORIGINS: ${PUBLIC_IDE_ORIGINS:-${IDE_URL:-http://localhost:3002}}
+      REVIEWS_POLICY_SYNC_URL: http://reviews:3000/api/policy/sync
+      IDE_NATIVE_WORKER_POOL: ${IDE_NATIVE_WORKER_POOL:-1}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      CRON_SECRET: ${CRON_SECRET:-}
+      ALLOWLIST_ONLY: ${ALLOWLIST_ONLY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-PXL Arena <arena@psutacm.com>}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DISCORD_PUBLIC_KEY: ${DISCORD_PUBLIC_KEY:-}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+      POSTHOG_KEY: ${POSTHOG_KEY:-}
+      POSTHOG_HOST: ${POSTHOG_HOST:-https://us.i.posthog.com}
+    volumes:
+      - stack_arena_icpc:/app/.icpc-data
+      - stack_arena_data:/app/data
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${ARENA_PORT:-3000}:3000"
+    networks:
+      - pxl-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  reviews:
+    image: ghcr.io/${GHCR_OWNER:-psut-acm-student-chapter}/pxl-reviews:${REVIEWS_IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: apps/reviews/Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${REVIEWS_URL:-http://localhost:3001}
+        NEXT_PUBLIC_CF_BEACON_TOKEN: ${NEXT_PUBLIC_CF_BEACON_TOKEN:-}
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: ${REVIEWS_MEM_LIMIT:-512m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://${POSTGRES_USER:-pxl}:${POSTGRES_PASSWORD}@postgres:5432/${REVIEWS_DB:-reviews}
+      DATABASE_POOL_MAX: ${REVIEWS_DB_POOL_MAX:-10}
+      APP_SECRET: ${REVIEWS_APP_SECRET:?Set REVIEWS_APP_SECRET (32+ chars) in infra/.env.stack}
+      ADMIN_PASSWORD: ${REVIEWS_ADMIN_PASSWORD:?Set REVIEWS_ADMIN_PASSWORD in infra/.env.stack}
+      PXL_SSO_SECRET: ${PXL_SSO_SECRET:?Set PXL_SSO_SECRET (32+ chars) in infra/.env.stack}
+      NEXT_PUBLIC_APP_URL: ${REVIEWS_URL:-http://localhost:3001}
+      NEXT_PUBLIC_ARENA_URL: ${ARENA_URL:-http://localhost:3000}
+      ARENA_POLICY_SNAPSHOT_URL: http://arena:3000/api/policy/snapshot?app=reviews
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${REVIEWS_PORT:-3001}:3000"
+    networks:
+      - pxl-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  ide:
+    image: ghcr.io/${GHCR_OWNER:-psut-acm-student-chapter}/pxl-ide:${IDE_IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: apps/ide/Dockerfile
+      args:
+        NEXT_PUBLIC_RUN_URL: ${IDE_RUN_URL:-http://localhost:3000/api/ide/public-run}
+        NEXT_PUBLIC_CF_BEACON_TOKEN: ${NEXT_PUBLIC_CF_BEACON_TOKEN:-}
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: ${IDE_MEM_LIMIT:-512m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      arena:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://${POSTGRES_USER:-pxl}:${POSTGRES_PASSWORD}@postgres:5432/${IDE_DB:-ide}
+      DATABASE_POOL_MAX: ${IDE_DB_POOL_MAX:-10}
+      PXL_SSO_SECRET: ${PXL_SSO_SECRET:?Set PXL_SSO_SECRET (32+ chars) in infra/.env.stack}
+      IDE_POLICY_SNAPSHOT_URL: http://arena:3000/api/policy/snapshot?app=ide
+      POSTHOG_KEY: ${POSTHOG_KEY:-}
+      POSTHOG_HOST: ${POSTHOG_HOST:-https://us.i.posthog.com}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${IDE_PORT:-3002}:3000"
+    networks:
+      - pxl-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  site:
+    image: ghcr.io/${GHCR_OWNER:-psut-acm-student-chapter}/pxl-site:${SITE_IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: apps/site/Dockerfile
+      args:
+        NEXT_PUBLIC_CF_BEACON_TOKEN: ${NEXT_PUBLIC_CF_BEACON_TOKEN:-}
+    restart: unless-stopped
+    logging: *default-logging
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: ${SITE_MEM_LIMIT:-256m}
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${SITE_PORT:-3003}:3000"
+    networks:
+      - pxl-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  pxl-worker:
+    profiles: ["worker"]
+    build:
+      context: ../apps/worker
+      dockerfile: Dockerfile
+      target: runtime
+    restart: unless-stopped
+    logging: *default-logging
+    init: true
+    privileged: true
+    cgroup: private
+    pids_limit: 512
+    mem_limit: ${PXL_WORKER_MEM_LIMIT:-1536m}
+    stop_grace_period: 15s
+    depends_on:
+      arena:
+        condition: service_healthy
+    environment:
+      PXL_ARENAS: http://arena:3000
+      PXL_WORKER_TOKEN: ${PXL_WORKER_TOKEN:-}
+      PXL_WORKER_NAME: ${PXL_WORKER_NAME:-stack-ide-worker-1}
+      PXL_WORKER_POOL: ${PXL_WORKER_POOL:-ide}
+      PXL_WORKER_SLOTS: ${PXL_WORKER_SLOTS:-2}
+      PXL_ISOLATION: ${PXL_ISOLATION:-isolate}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$$PXL_WORKER_TOKEN" ]; then
+          echo "[pxl-worker] PXL_WORKER_TOKEN is unset — mint a global 'ide' worker token in Arena /icpc and set PXL_WORKER_TOKEN in infra/.env.stack." >&2
+          exit 1
+        fi
+        ISO="$${PXL_ISOLATION:-isolate}"
+        if [ "$$ISO" = "process" ] && [ "$$(id -u)" -eq 0 ]; then
+          echo "[pxl-worker] Refusing insecure PXL_ISOLATION=process as UID 0; use isolate." >&2
+          exit 1
+        fi
+        exec /usr/local/bin/pxl-worker join \
+          --arenas "$${PXL_ARENAS:-http://arena:3000}" \
+          --name "$${PXL_WORKER_NAME:-stack-ide-worker-1}" \
+          --pool "$${PXL_WORKER_POOL:-ide}" \
+          --slots "$${PXL_WORKER_SLOTS:-2}" \
+          --isolation "$$ISO"
+    volumes:
+      - stack_worker_cas:/var/lib/pxl-cas
+    networks:
+      - pxl-net
+
+networks:
+  pxl-net:
+    driver: bridge
+
+volumes:
+  stack_pgdata:
+  stack_arena_icpc:
+  stack_arena_data:
+  stack_worker_cas:
