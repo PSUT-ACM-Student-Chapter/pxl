@@ -94,6 +94,7 @@ export async function todayFor(
     userEmail?: string | null;
     studentId?: string | null;
     shopVisible?: boolean;
+    hiitVisible?: boolean;
     pinnedItemId?: string | null;
   } = {},
 ) {
@@ -129,7 +130,7 @@ export async function todayFor(
         ).catch(() => []),
     board("gg-week"),
     semesterPromise.then((semester) => firstSteps(userId, semester.id)),
-    hiitSpotlight(userId),
+    opts.hiitVisible === false ? Promise.resolve(null) : hiitSpotlight(userId),
     opts.skipTraining ? Promise.resolve([]) : allTracks(),
     trainingPromise,
     coachingMenu(userId),

@@ -11,12 +11,16 @@ import {
   hiitEditionMembers,
   hiitEditions,
   hiitEditorInvites,
+  hiitParticipants,
   hiitSlotClaims,
+  notifications,
   users,
 } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { bustTag } from "@/lib/cache";
+import { resolveUserByHandle } from "@/lib/cf-handles";
+import { createBoundedRateLimiter } from "@/lib/duel-problems";
 import {
   hasGlobalHiitManage,
   hiitRoleForEdition,
@@ -34,8 +38,10 @@ import {
   isValidUnlockTime,
   normalizeUnlockTime,
   pickOpenDayNumbers,
+  sanitizeRefHandle,
 } from "@/lib/hiit-rules";
 import { generateInviteCode } from "@/lib/invites";
+import { getKv } from "@/lib/kv";
 import { notifyMany, notifyUser, resolveAudienceIds } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
 import { guardFeatureWrite } from "@/lib/policy";
@@ -949,6 +955,125 @@ export async function toggleHiitCheck(form: FormData) {
     }
   }
   refreshHiit();
+}
+
+/** Member action: explicitly enroll in an active HIIT edition (for reminder opt-in & friend-invite attribution). */
+export async function joinHiitEdition(_prev: HiitState, form: FormData): Promise<HiitState> {
+  const fg = await guardFeatureWrite("hiit");
+  if (!fg.ok) return { error: fg.error };
+  const user = await requireUser();
+  if (isTestUser(user)) return { error: "Test accounts cannot enroll in HIIT." };
+
+  const editionId = uuid.safeParse(form.get("editionId"));
+  if (!editionId.success) return { error: "Invalid edition." };
+
+  const [edition] = await db
+    .select({ id: hiitEditions.id, name: hiitEditions.name, status: hiitEditions.status })
+    .from(hiitEditions)
+    .where(and(eq(hiitEditions.id, editionId.data), isNull(hiitEditions.deletedAt)))
+    .limit(1);
+  if (!edition || edition.status !== "active") {
+    return { error: "Only active HIIT campaigns are open to join." };
+  }
+
+  let invitedByUserId: string | null = null;
+  const ref = sanitizeRefHandle(String(form.get("ref") ?? ""));
+  if (ref) {
+    const resolved = await resolveUserByHandle(ref);
+    if (
+      resolved &&
+      !resolved.user.hidden &&
+      !resolved.user.banned &&
+      !resolved.user.testExpiresAt &&
+      resolved.user.id !== user.id
+    ) {
+      invitedByUserId = resolved.user.id;
+    }
+  }
+
+  const inserted = await db
+    .insert(hiitParticipants)
+    .values({ editionId: edition.id, userId: user.id, invitedByUserId })
+    .onConflictDoNothing()
+    .returning({ userId: hiitParticipants.userId });
+
+  if (inserted.length > 0) {
+    trackServer(user.id, "hiit_joined", { edition_id: edition.id, has_referrer: Boolean(invitedByUserId) });
+    revalidatePath("/hiit");
+  }
+  return { ok: `You're in for "${edition.name}"! Solve today's question to start your streak.` };
+}
+
+const allowFriendInvite = createBoundedRateLimiter({ maxPerWindow: 5, windowMs: 3600_000, maxTracked: 512 });
+
+/** Member action: send a friendly in-app nudge inviting another visible Arena member to join an active HIIT edition. */
+export async function inviteFriendToHiit(_prev: HiitState, form: FormData): Promise<HiitState> {
+  const fg = await guardFeatureWrite("hiit");
+  if (!fg.ok) return { error: fg.error };
+  const user = await requireUser();
+  if (isTestUser(user)) return { error: "Test accounts cannot send invites." };
+
+  const editionId = uuid.safeParse(form.get("editionId"));
+  if (!editionId.success) return { error: "Invalid edition." };
+
+  const handle = sanitizeRefHandle(String(form.get("handle") ?? ""));
+  if (!handle) return { error: "Enter a valid Codeforces handle." };
+
+  const [edition, resolvedTarget] = await Promise.all([
+    db
+      .select({ id: hiitEditions.id, slug: hiitEditions.slug, name: hiitEditions.name, status: hiitEditions.status })
+      .from(hiitEditions)
+      .where(and(eq(hiitEditions.id, editionId.data), isNull(hiitEditions.deletedAt)))
+      .limit(1)
+      .then((r) => r[0] ?? null),
+    resolveUserByHandle(handle),
+  ]);
+
+  if (!edition || edition.status !== "active") return { error: "Only active HIIT campaigns accept friend invites." };
+  const target =
+    resolvedTarget && !resolvedTarget.user.hidden && !resolvedTarget.user.banned && !resolvedTarget.user.testExpiresAt
+      ? resolvedTarget.user
+      : null;
+  if (!target) return { error: `No Arena member found with handle "${handle}".` };
+  if (target.id === user.id) return { error: "You can't invite yourself." };
+
+  const dedupeKey = `hiit:friend:${edition.id}:${user.id}:${target.id}`;
+  const [alreadyInApp, alreadyKv] = await Promise.all([
+    db
+      .select({ id: notifications.id })
+      .from(notifications)
+      .where(and(eq(notifications.userId, target.id), eq(notifications.dedupeKey, dedupeKey)))
+      .limit(1),
+    getKv(`notify:once:${target.id}:${dedupeKey}`),
+  ]);
+  if (alreadyInApp.length > 0 || alreadyKv) {
+    return { ok: `You already sent a HIIT invite to @${target.cfHandle} for this edition.` };
+  }
+
+  if (!allowFriendInvite(user.id)) return { error: "You've sent 5 invites this hour — try again in a bit." };
+
+  const senderHandle = user.cfHandle && !user.hidden ? user.cfHandle : null;
+  const senderLabel = senderHandle ? `@${senderHandle}` : "A teammate";
+  const refParam = senderHandle ? `&ref=${encodeURIComponent(senderHandle)}` : "";
+  const url = `/hiit?edition=${encodeURIComponent(edition.slug)}${refParam}`;
+
+  after(async () => {
+    try {
+      await notifyUser(target.id, {
+        category: "events",
+        title: `${senderLabel} invited you to ${edition.name}`,
+        body: `Join ${senderLabel} on today's HIIT daily problem on PXL Arena and build your streak together!`,
+        url,
+        actorId: user.id,
+        dedupeKey,
+      });
+    } catch (e) {
+      console.error("[hiit] inviteFriendToHiit notify failed:", e);
+    }
+  });
+
+  trackServer(user.id, "hiit_friend_invited", { edition_id: edition.id });
+  return { ok: `Sent a HIIT invite to @${target.cfHandle}!` };
 }
 
 /** Member action: refresh their Codeforces solves immediately from `/hiit` (including rate-limited Gym/Group `contest.status` fallback). */

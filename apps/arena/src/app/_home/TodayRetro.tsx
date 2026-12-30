@@ -12,6 +12,7 @@ import { type HomeBlockEntry, HomeBlocks, type HomeQuickAccessConfig } from "./H
 import { CustomizeHomeButton } from "./CustomizeHomeButton";
 import { WrappedHomeButton } from "./WrappedHomeButton";
 import { CoachNudge } from "./CoachNudge";
+import { HiitHomeCard } from "./HiitHomeCard";
 
 /** The one thing to do next: today's Daily Gud, then your gitgud. */
 function nextUp(t: Today) {
@@ -55,6 +56,7 @@ function GettingStarted({ t }: { t: Today }) {
 export function TodayRetro({
   handle,
   t,
+  nowMs,
   greeting,
   wrappedYear,
   globalLayout,
@@ -68,6 +70,7 @@ export function TodayRetro({
 }: {
   handle: string;
   t: Today;
+  nowMs: number;
   greeting?: string;
   wrappedYear?: number | null;
   globalLayout: HomeLayoutConfig;
@@ -89,30 +92,8 @@ export function TodayRetro({
       ? {
           hiit: {
             title: `🌙 ${t.hiit.name}`,
-            className: "bg-grape/10",
-            content: (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  {t.hiit.dayNumber > 0 ? (
-                    <p className="text-sm font-semibold">
-                      Day #{t.hiit.dayNumber}/{t.hiit.totalDays}: {t.hiit.title}{" "}
-                      {t.hiit.solvedToday && (
-                        <span className="ml-1 inline-block border border-line bg-phosphor px-1 font-pixel text-[8px] text-console">
-                          ✓ DONE
-                        </span>
-                      )}
-                    </p>
-                  ) : (
-                    <p className="text-sm font-semibold">
-                      Starts {t.hiit.startsOn} — {t.hiit.subtitle}
-                    </p>
-                  )}
-                </div>
-                <ButtonLink href="/hiit" variant={t.hiit.solvedToday ? "secondary" : "primary"} size="sm">
-                  {t.hiit.solvedToday ? "View HIIT" : "Solve today's HIIT"} <span aria-hidden>→</span>
-                </ButtonLink>
-              </div>
-            ),
+            bodyClassName: t.hiit.solvedToday ? "p-3.5 sm:p-5 bg-phosphor/10" : "p-3.5 sm:p-5 bg-grape/10",
+            content: <HiitHomeCard hiit={t.hiit} nowMs={nowMs} />,
           },
         }
       : {}),

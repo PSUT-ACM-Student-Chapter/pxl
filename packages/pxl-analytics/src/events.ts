@@ -365,6 +365,22 @@ export const PXL_EVENT_CATALOG = [
     description: "Member checked in to a HIIT practice session.",
   },
   {
+    event: "hiit_joined",
+    app: "arena",
+    label: "HIIT Campaign Joined",
+    category: "practice",
+    description: "Member explicitly enrolled in an active HIIT campaign edition.",
+    commonProperties: ["edition_id", "has_referrer"],
+  },
+  {
+    event: "hiit_friend_invited",
+    app: "arena",
+    label: "HIIT Friend Invited",
+    category: "community",
+    description: "Member sent an in-app HIIT campaign invite nudge to another Arena member.",
+    commonProperties: ["edition_id"],
+  },
+  {
     event: "training_problem_checked",
     app: "arena",
     label: "Training Problem Checked",

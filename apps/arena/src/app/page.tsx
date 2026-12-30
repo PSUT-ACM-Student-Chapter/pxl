@@ -37,6 +37,7 @@ import { RecentNotifications, RecentNotificationsBody } from "./_home/RecentNoti
 import { TodayRetro } from "./_home/TodayRetro";
 import { TodoCardBody } from "./_home/TodoCard";
 import { WrappedHomeButton } from "./_home/WrappedHomeButton";
+import { HiitHomeCard } from "./_home/HiitHomeCard";
 
 async function LiveFeedBody() {
   const [ticker, unlocks, now] = await Promise.all([recentSolves(20), recentUnlocks(8), serverNow()]);
@@ -96,6 +97,7 @@ export default async function Home() {
   const effectiveLayout = user?.homeLayout ? normalizeHomeLayout(user.homeLayout, globalLayout) : globalLayout;
   const hiddenSet = new Set(effectiveLayout.hidden);
   const canPickOnboardingTrack = Boolean(needsOnboarding && trainingGate?.writable);
+  const hiitVisible = policy.feature("hiit").visible;
 
   const [today, members, publicHiit, trackList, onboardingData, popularHighlights, hiitManageAccess] = await Promise.all([
     isVerifiedMember
@@ -107,11 +109,12 @@ export default async function Home() {
           userEmail: user!.email,
           studentId: user!.studentId,
           shopVisible: Boolean(shopGate?.visible),
+          hiitVisible,
           pinnedItemId: user!.shopPrefs?.pinnedItemId ?? null,
         })
       : null,
     isVerifiedMember ? 0 : memberCount(),
-    isVerifiedMember ? null : hiitSpotlight(),
+    isVerifiedMember || !hiitVisible ? null : hiitSpotlight(user?.id),
     isVerifiedMember ? [] : allTracks(),
     needsOnboarding
       ? Promise.all([
@@ -180,11 +183,11 @@ export default async function Home() {
     : [];
 
   const hiddenGlobal = new Set(globalLayout.hidden);
-  // Public visitors always see the welcoming 2-card HIIT + Training spotlight row,
+  // Public visitors always see the welcoming 2-card HIIT + Training spotlight row (when visible),
   // plus Updates or Live Activity if opted in via the club global layout.
   const publicSections = globalLayout.order.filter(
     (id): id is "hiit" | "training" | "updates" | "live-feed" =>
-      id === "hiit" ||
+      (id === "hiit" && hiitVisible) ||
       id === "training" ||
       (!hiddenGlobal.has(id) && (id === "live-feed" || (id === "updates" && Boolean(user)))),
   );
@@ -207,6 +210,7 @@ export default async function Home() {
         <TodayRetro
           handle={user.cfHandle}
           t={today}
+          nowMs={nowMs}
           greeting={greeting}
           wrappedYear={wrappedYear}
           globalLayout={globalLayout}
@@ -359,28 +363,19 @@ export default async function Home() {
               <div key={row.join("-")} className={`grid gap-5 ${row.length > 1 ? "md:grid-cols-2" : ""}`}>
                 {row.map((id) =>
                   id === "hiit" ? (
-                    <Window key="hiit" title="🌙 HIIT · Question a Day">
-                      <div className="space-y-3 text-sm">
-                        {publicHiit ? (
-                          <>
-                            <p className="font-semibold">
-                              {publicHiit.name} — {publicHiit.subtitle}
-                            </p>
-                            <p className="text-ink/80">
-                              {publicHiit.dayNumber > 0
-                                ? `Day #${publicHiit.dayNumber}/${publicHiit.totalDays}: ${publicHiit.title}`
-                                : `Starts ${publicHiit.startsOn} — daily curated problems, hints & streak board.`}
-                            </p>
-                          </>
-                        ) : (
+                    <Window key="hiit" title={publicHiit ? `🌙 ${publicHiit.name}` : "🌙 HIIT · Question a Day"}>
+                      {publicHiit ? (
+                        <HiitHomeCard hiit={publicHiit} nowMs={nowMs} />
+                      ) : (
+                        <div className="space-y-3 text-sm">
                           <p className="text-ink/80">
                             &ldquo;A question a day keeps the moon away&rdquo; — our semesterly daily problem campaign with hints, next-day editorials, and streaks.
                           </p>
-                        )}
-                        <ButtonLink href="/hiit" variant="primary" size="sm">
-                          {publicHiit ? "Open today's HIIT" : "View HIIT archive"} <span aria-hidden>→</span>
-                        </ButtonLink>
-                      </div>
+                          <ButtonLink href="/hiit" variant="primary" size="sm">
+                            View HIIT archive <span aria-hidden>→</span>
+                          </ButtonLink>
+                        </div>
+                      )}
                     </Window>
                   ) : (
                     <Window key="training" title="📚 Training Tracks">

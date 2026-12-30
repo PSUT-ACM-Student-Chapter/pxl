@@ -113,3 +113,46 @@ test("isIsoDate validates calendar strings strictly", () => {
   assert.equal(isIsoDate("2024-02-29"), true);
   assert.equal(isIsoDate("not-a-date"), false);
 });
+
+test("formatHiitCountdown formats remaining on-time windows cleanly", async () => {
+  const { formatHiitCountdown } = await import("./hiit-rules");
+  assert.equal(formatHiitCountdown(0), "Ended");
+  assert.equal(formatHiitCountdown(-5000), "Ended");
+  assert.equal(formatHiitCountdown(Number.NaN), "Ended");
+  assert.equal(formatHiitCountdown(Number.POSITIVE_INFINITY), "Ended");
+  assert.equal(formatHiitCountdown(30_000), "<1m");
+  assert.equal(formatHiitCountdown(15 * 60_000), "15m");
+  assert.equal(formatHiitCountdown(2 * 3600_000), "2h");
+  assert.equal(formatHiitCountdown((5 * 60 + 42) * 60_000), "5h 42m");
+
+  const { formatAmmanShortDateTime } = await import("./hiit-rules");
+  const formatted = formatAmmanShortDateTime(new Date("2026-03-14T15:05:00Z"));
+  assert.ok(formatted.includes("14") && formatted.includes("18:05"), `unexpected Amman short date: ${formatted}`);
+});
+
+test("buildHiitShareSummary and sanitizeRefHandle produce clean share snippets", async () => {
+  const { buildHiitShareSummary, sanitizeRefHandle } = await import("./hiit-rules");
+  const text = buildHiitShareSummary({
+    editionName: "HIIT · Fall 2026",
+    dayNumber: 4,
+    totalSlots: 14,
+    streak: 3,
+    solvedCount: 3,
+    slots: [
+      { unlocked: true, hasQuestion: true, state: "on_time" },
+      { unlocked: true, hasQuestion: true, state: "upsolved" },
+      { unlocked: true, hasQuestion: true, state: "tried" },
+      { unlocked: true, hasQuestion: true, state: "on_time" },
+      { unlocked: false, hasQuestion: false, state: "todo" },
+    ],
+    shareUrl: "https://arena.psutacm.com/hiit?edition=fall-2026",
+  });
+  assert.equal(
+    text,
+    "🌙 HIIT · Fall 2026 · Day 4/14\n✓ 3 solved · 🔥 3d streak\n🟩🟦🟨🟩\nhttps://arena.psutacm.com/hiit?edition=fall-2026",
+  );
+
+  assert.equal(sanitizeRefHandle("@tourist"), "tourist");
+  assert.equal(sanitizeRefHandle("bad handle!"), null);
+  assert.equal(sanitizeRefHandle("ab"), null);
+});

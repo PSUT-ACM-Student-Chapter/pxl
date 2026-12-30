@@ -1,18 +1,23 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { after } from "next/server";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Pxl } from "@pxl/ui/pxl";
 import { Window } from "@pxl/ui/window";
-import { ButtonLink, PageHeader } from "@/components/ui";
-import { currentUser } from "@/lib/auth";
+import { ButtonLink, Inset, PageHeader, StatusStrip } from "@/components/ui";
+import { currentUser, isTestUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
-import { canManageHiit, hiitEditionView, visibleHiitEditionsForUser } from "@/lib/hiit";
+import {
+  canManageHiit,
+  hiitEditionView,
+  hiitMemberHandleSuggestions,
+  resolvePublicRefHandle,
+  visibleHiitEditionsForUser,
+} from "@/lib/hiit";
 import { checkFeature } from "@/lib/policy";
-import { rankInk } from "@/lib/scoring";
 import { refreshMember } from "@/lib/sync";
 import { currentZenPractice } from "@/lib/theme";
 import { HiitBoard } from "./HiitBoard";
+import { HiitLeaderboards } from "./HiitLeaderboards";
 
 export const metadata: Metadata = {
   title: "HIIT · Question a Day · PXL Arena",
@@ -21,13 +26,18 @@ export const metadata: Metadata = {
 
 /**
  * Public HIIT campaign page (viewable without logging in so it can be shared
- * on Discord / socials to promote the website). Supports ?edition=<slug>.
+ * on Discord / socials to promote the website). Supports ?edition=<slug>&ref=<handle>.
  */
 export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
   const gate = await checkFeature("hiit");
   if (!gate.visible) return <FeatureUnavailable title="HIIT" decision={gate} />;
   const [sp, user, zenPractice, nowMs] = await Promise.all([searchParams, currentUser(), currentZenPractice(), serverNow()]);
-  const [manager, editions] = await Promise.all([canManageHiit(user), visibleHiitEditionsForUser(user)]);
+  const refRaw = typeof sp.ref === "string" ? sp.ref : null;
+  const [manager, editions, refHandle] = await Promise.all([
+    canManageHiit(user),
+    visibleHiitEditionsForUser(user),
+    resolvePublicRefHandle(refRaw),
+  ]);
 
   // Silent background user.status sync on /hiit visit when stale (>2 min).
   // Gym/Group contest.status fallback stays strictly on the explicit "CHECK SOLVES ON CF" button
@@ -49,11 +59,30 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
 
   const requested = typeof sp.edition === "string" ? editions.find((e) => e.slug === sp.edition) : null;
   const edition = requested ?? editions.find((e) => e.status === "active") ?? editions[0] ?? null;
-  const view = edition ? await hiitEditionView(edition, user?.id) : null;
+  const cleanRef = refHandle && user?.cfHandle?.toLowerCase() !== refHandle.toLowerCase() ? refHandle : null;
+
+  const [view, handleRows] = await Promise.all([
+    edition ? hiitEditionView(edition, user?.id, { now: new Date(nowMs) }) : Promise.resolve(null),
+    edition && edition.status === "active" && user && !isTestUser(user) && gate.writable
+      ? hiitMemberHandleSuggestions(false)
+      : Promise.resolve([]),
+  ]);
+
+  const myHandleLower = user?.cfHandle?.toLowerCase() ?? null;
+  const memberHandles = handleRows
+    .map((h) => h.handle)
+    .filter((h) => !myHandleLower || h.toLowerCase() !== myHandleLower);
+
+  const nextParams = new URLSearchParams();
+  if (edition && edition.status !== "active") nextParams.set("edition", edition.slug);
+  else if (edition && requested) nextParams.set("edition", edition.slug);
+  if (cleanRef) nextParams.set("ref", cleanRef);
+  const nextQuery = nextParams.toString();
+  const loginHref = `/login?next=${encodeURIComponent(nextQuery ? `/hiit?${nextQuery}` : "/hiit")}`;
 
   return (
     <div className="space-y-6">
-      <div data-focus-hide="true" className="space-y-6">
+      <div data-focus-hide="true" className="space-y-5">
         <FeatureReadOnlyBanner title="HIIT" decision={gate} />
         <PageHeader
           icon={<Pxl mood="happy" size={56} />}
@@ -62,12 +91,12 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
           actions={
             <>
               {!user && (
-                <ButtonLink href="/login" variant="primary" size="sm">
+                <ButtonLink href={loginHref} variant="primary" size="sm">
                   <span aria-hidden>▶</span> Sign in to join
                 </ButtonLink>
               )}
               {manager && (
-                <ButtonLink href="/hiit/manage" variant="secondary" size="sm">
+                <ButtonLink href={edition ? `/hiit/manage?edition=${encodeURIComponent(edition.slug)}` : "/hiit/manage"} variant="secondary" size="sm">
                   <span aria-hidden>✎</span> Manage HIIT
                 </ButtonLink>
               )}
@@ -79,17 +108,16 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
           <nav aria-label="HIIT editions" className="flex flex-wrap items-center gap-2">
             <span className="font-pixel text-[8px] text-ink/70">EDITIONS</span>
             {editions.map((e) => (
-              <Link
+              <ButtonLink
                 key={e.id}
                 href={e.status === "active" ? "/hiit" : `/hiit?edition=${encodeURIComponent(e.slug)}`}
                 aria-current={edition?.id === e.id ? "page" : undefined}
-                className={`rounded-[2px] border-2 px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  edition?.id === e.id ? "border-line bg-acm text-white" : "border-line-soft bg-surface hover:border-line hover:bg-panel"
-                }`}
+                variant={edition?.id === e.id ? "primary" : "secondary"}
+                size="sm"
               >
                 {e.name}
                 {e.status === "active" ? " · LIVE" : e.status === "draft" ? " · DRAFT" : ""}
-              </Link>
+              </ButtonLink>
             ))}
           </nav>
         )}
@@ -112,81 +140,78 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
         <>
           <div data-focus-hide="true" className="space-y-4">
             {edition.status === "draft" && (
-              <p className="border-2 border-line bg-beige px-3 py-2 font-term text-lg">
-                &gt; draft preview: only trainers and admins can see this edition until you set it Active.
-              </p>
+              <Inset tone="warning" className="text-sm">
+                Draft preview: only authorized HIIT editors, trainers, and admins can see this edition until it is set Active.
+              </Inset>
             )}
 
             {edition.description && <p className="text-sm leading-relaxed text-ink/85">{edition.description}</p>}
 
-            {/* Personal stats strip for signed-in members */}
-            {user && view.unlockedCount > 0 && (
-              <div className="grid grid-cols-3 gap-3">
-                <div className="border-2 border-line-soft bg-surface p-3 text-center">
-                  <p className="font-pixel text-[8px] text-ink/70">SOLVED</p>
-                  <p className="mt-1 font-pixel text-base text-title">
-                    {view.myStats.solved}/{view.unlockedCount}
-                  </p>
-                </div>
-                <div className="border-2 border-line-soft bg-phosphor/20 p-3 text-center">
-                  <p className="font-pixel text-[8px] text-ink/70">ON TIME</p>
-                  <p className="mt-1 font-pixel text-base text-title">{view.myStats.onTime}</p>
-                </div>
-                <div className="border-2 border-line-soft bg-amber/20 p-3 text-center">
-                  <p className="font-pixel text-[8px] text-ink/70">BEST STREAK</p>
-                  <p className="mt-1 font-pixel text-base text-title">🔥 {view.myStats.streak}d</p>
-                </div>
-              </div>
+            {/* Clean public community insights strip */}
+            {view.unlockedCount > 0 && (
+              <StatusStrip
+                items={[
+                  { label: "Participants", value: view.communityInsights.participants, tone: "neutral" },
+                  {
+                    label: edition.status === "active" ? "Solved today" : "Latest day solves",
+                    value: view.communityInsights.todaySolvers,
+                    tone: view.communityInsights.todaySolvers > 0 ? "ok" : "neutral",
+                  },
+                  {
+                    label: "On-time rate",
+                    value: view.communityInsights.totalSolves > 0 ? `${view.communityInsights.onTimePct}%` : "—",
+                    tone: view.communityInsights.totalSolves > 0 && view.communityInsights.onTimePct >= 60 ? "ok" : "neutral",
+                  },
+                  { label: "Total solves", value: view.communityInsights.totalSolves, tone: "neutral" },
+                ]}
+              />
             )}
           </div>
 
           <HiitBoard
+            key={edition.id}
             editionId={edition.id}
+            editionSlug={edition.slug}
             editionName={edition.name}
+            editionStatus={edition.status}
+            startsOn={edition.startsOn}
+            endsOn={edition.endsOn}
+            unlockTime={edition.unlockTime}
             windowTitle={`${edition.name} · ${edition.startsOn} → ${edition.endsOn}`}
             days={view.days}
-            today={view.today}
+            initialNowMs={nowMs}
             signedIn={Boolean(user)}
+            isTestUser={Boolean(user && isTestUser(user))}
+            readOnly={!gate.writable}
+            loginHref={loginHref}
             hasCfHandle={Boolean(user?.cfHandle)}
+            myHandle={user?.cfHandle ?? null}
+            viewerId={user?.id ?? null}
+            viewerBatch={user?.batch ?? null}
+            joined={view.joined}
+            invitedByHandle={view.invitedByHandle}
+            refHandle={cleanRef}
+            myStats={view.myStats}
+            unlockedCount={view.unlockedCount}
+            totalSlots={view.totalSlots}
+            todaySolvers={view.todaySolvers}
+            todaySolversTotal={view.todaySolversTotal}
+            latestUnlockedDayNumber={view.latestUnlockedDayNumber}
+            memberHandles={memberHandles}
             defaultFocused={zenPractice}
           />
 
           <div data-focus-hide="true">
             <Window title={`Leaderboard (${view.leaderboard.length})`} tour="hiit-board">
-              {view.leaderboard.length === 0 ? (
-                <p className="font-term text-xl text-ink/70">&gt; nobody has solved a problem in this edition yet. be the first!</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[26rem] text-sm">
-                    <thead>
-                      <tr className="text-left font-pixel text-[8px] text-ink/70">
-                        <th className="py-1.5 pr-2">#</th>
-                        <th className="py-1.5 pr-2">MEMBER</th>
-                        <th className="py-1.5 pr-2 text-right">ON TIME</th>
-                        <th className="py-1.5 pr-2 text-right">UPSOLVED</th>
-                        <th className="py-1.5 pr-2 text-right">TOTAL</th>
-                        <th className="py-1.5 text-right">STREAK</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y-2 divide-ink/10">
-                      {view.leaderboard.map((row, idx) => (
-                        <tr key={row.userId} className={user?.id === row.userId ? "bg-sky/25" : ""}>
-                          <td className="py-1.5 pr-2 font-pixel text-[9px] text-ink/70">{idx + 1}</td>
-                          <td className="py-1.5 pr-2 font-semibold">
-                            <Link href={`/u/${encodeURIComponent(row.handle)}`} className="hover:underline" style={{ color: rankInk(row.rating) }}>
-                              {row.handle}
-                            </Link>
-                          </td>
-                          <td className="py-1.5 pr-2 text-right font-term text-lg font-semibold">{row.onTime}</td>
-                          <td className="py-1.5 pr-2 text-right font-term text-lg text-ink/75">{row.upsolved}</td>
-                          <td className="py-1.5 pr-2 text-right font-term text-lg">{row.total}</td>
-                          <td className="py-1.5 text-right font-term text-lg">🔥 {row.streak}d</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+              <HiitLeaderboards
+                leaderboard={view.leaderboard}
+                batchLeaderboard={view.batchLeaderboard}
+                todaySolvers={view.todaySolvers}
+                todaySolversTotal={view.todaySolversTotal}
+                latestDayNumber={view.latestUnlockedDayNumber}
+                viewerId={user?.id ?? null}
+                viewerBatch={user?.batch ?? null}
+              />
             </Window>
           </div>
         </>
