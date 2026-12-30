@@ -135,8 +135,9 @@ export function VisualBuilderModal({
     };
   };
 
+  const supportsFunnelViz = Boolean(selectedMeta?.supportsFunnelSteps || selectedMeta?.defaultViz === "funnel");
   const availableVizTypes = VIZ_TYPES.filter((v) => {
-    if (v.id === "funnel") return mode === "single" && Boolean(selectedMeta?.supportsFunnelSteps);
+    if (v.id === "funnel") return mode === "single" && supportsFunnelViz;
     if (v.id === "dual_overlay") return mode === "dual" || isEditingRaw;
     return true;
   });
@@ -146,7 +147,7 @@ export function VisualBuilderModal({
     clearPreview();
     const meta = getDatasetMeta(nextId);
     if (meta) {
-      if (!meta.supportsFunnelSteps && vizType === "funnel") {
+      if (!meta.supportsFunnelSteps && meta.defaultViz !== "funnel" && vizType === "funnel") {
         setVizType(meta.defaultViz);
       }
       if (!initial) {
