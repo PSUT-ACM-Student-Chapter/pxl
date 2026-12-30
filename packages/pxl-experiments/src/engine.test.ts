@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { EXPERIMENT_CATALOG, getExperimentDefinition, type ExperimentDefinition } from "./catalog";
+import {
+  EXPERIMENT_CATALOG,
+  activeExperiments,
+  getExperimentDefinition,
+  isExperimentRetired,
+  retiredExperiments,
+  type ExperimentDefinition,
+} from "./catalog";
 import {
   adjustVariantWeight,
   buildPresetWeights,
@@ -9,17 +16,24 @@ import {
   effectiveTrafficSplit,
   evaluateAllExperiments,
   evaluateExperiment,
+  findOrphanedExperimentKeys,
   fromPostHogVariantKey,
+  isExperimentArchived,
+  isExperimentSyncable,
   normalizeExperimentConfig,
   normalizeWeights,
+  pruneOrphanedExperimentConfigs,
   summarizeExperimentPopulation,
   toPostHogVariantKey,
   type ExperimentConfig,
   type ExperimentSubject,
 } from "./engine";
 
-const NAV_DEF = getExperimentDefinition("arena_nav_layout")!;
-const MRU_DEF = getExperimentDefinition("arena_nav_top_mru")!;
+const RETIRED_NAV_DEF = getExperimentDefinition("arena_nav_layout")!;
+const RETIRED_MRU_DEF = getExperimentDefinition("arena_nav_top_mru")!;
+const NAV_DEF: ExperimentDefinition = { ...RETIRED_NAV_DEF, retired: undefined };
+const MRU_DEF: ExperimentDefinition = { ...RETIRED_MRU_DEF, retired: undefined };
+const TEST_CATALOG: readonly ExperimentDefinition[] = [NAV_DEF, MRU_DEF];
 
 const STUDENT_SUBJECT: ExperimentSubject = {
   subjectId: "user-1234",
@@ -249,7 +263,7 @@ test("evaluateAllExperiments respects prerequisites (arena_nav_top_mru requires 
   };
 
   // When nav layout resolves to control, prerequisite blocks MRU.
-  const whenControl = evaluateAllExperiments(EXPERIMENT_CATALOG, configs, STUDENT_SUBJECT);
+  const whenControl = evaluateAllExperiments(TEST_CATALOG, configs, STUDENT_SUBJECT);
   assert.equal(whenControl.variants.arena_nav_layout, "control");
   assert.equal(whenControl.variants.arena_nav_top_mru, "off");
   assert.equal(whenControl.decisions.arena_nav_top_mru.reason, "prerequisite_not_met");
@@ -257,7 +271,7 @@ test("evaluateAllExperiments respects prerequisites (arena_nav_top_mru requires 
 
   // When nav layout resolves to rail, MRU is eligible and activates.
   configs.arena_nav_layout.weights = { control: 0, rail: 100, sidebar: 0, drawer: 0, hybrid: 0 };
-  const whenRail = evaluateAllExperiments(EXPERIMENT_CATALOG, configs, STUDENT_SUBJECT);
+  const whenRail = evaluateAllExperiments(TEST_CATALOG, configs, STUDENT_SUBJECT);
   assert.equal(whenRail.variants.arena_nav_layout, "rail");
   assert.equal(whenRail.variants.arena_nav_top_mru, "mru_3");
   assert.equal(whenRail.posthogFlags.arena_nav_layout, "rail");
@@ -303,7 +317,7 @@ test("PostHog control source uses local flag when valid and falls back gracefull
       weights: { off: 100, mru_3: 0 },
     },
   };
-  const mruFromPhControl = evaluateAllExperiments(EXPERIMENT_CATALOG, mruConfigs, STUDENT_SUBJECT, {
+  const mruFromPhControl = evaluateAllExperiments(TEST_CATALOG, mruConfigs, STUDENT_SUBJECT, {
     posthogFlags: { arena_nav_top_mru: "control" },
   });
   assert.equal(mruFromPhControl.variants.arena_nav_top_mru, "off");
@@ -323,7 +337,7 @@ test("PostHog control source uses local flag when valid and falls back gracefull
       controlSource: "arena",
     },
   };
-  const mruFromArena = evaluateAllExperiments(EXPERIMENT_CATALOG, mruArenaConfigs, STUDENT_SUBJECT);
+  const mruFromArena = evaluateAllExperiments(TEST_CATALOG, mruArenaConfigs, STUDENT_SUBJECT);
   assert.equal(mruFromArena.variants.arena_nav_top_mru, "off");
   assert.equal(mruFromArena.decisions.arena_nav_top_mru.source, "arena");
   assert.equal(mruFromArena.posthogFlags.arena_nav_top_mru, "control");
@@ -480,7 +494,7 @@ test("summarizeExperimentPopulation computes exact live, holdout, and projected 
     },
   };
 
-  const summaries = summarizeExperimentPopulation(EXPERIMENT_CATALOG, configs, subjects);
+  const summaries = summarizeExperimentPopulation(TEST_CATALOG, configs, subjects);
   const nav = summaries.arena_nav_layout;
   const mru = summaries.arena_nav_top_mru;
 
@@ -549,7 +563,7 @@ test("summarizeExperimentPopulation handles empty subjects and draft prerequisit
   };
 
   // Empty subjects -> all counts are zero, no division errors.
-  const empty = summarizeExperimentPopulation(EXPERIMENT_CATALOG, baseConfigs, []);
+  const empty = summarizeExperimentPopulation(TEST_CATALOG, baseConfigs, []);
   assert.equal(empty.arena_nav_layout.totalMembers, 0);
   assert.equal(empty.arena_nav_layout.eligibleCount, 0);
   assert.equal(empty.arena_nav_layout.projectedEnrolledCount, 0);
@@ -559,7 +573,7 @@ test("summarizeExperimentPopulation handles empty subjects and draft prerequisit
     ...STUDENT_SUBJECT,
     subjectId: `draft-u-${i}`,
   }));
-  const withDraftParent = summarizeExperimentPopulation(EXPERIMENT_CATALOG, baseConfigs, subjects);
+  const withDraftParent = summarizeExperimentPopulation(TEST_CATALOG, baseConfigs, subjects);
   assert.equal(withDraftParent.arena_nav_layout.projectedEnrolledCount, 20);
   assert.equal(withDraftParent.arena_nav_top_mru.isProjected, true);
   assert.equal(withDraftParent.arena_nav_top_mru.projectedEligibleCount, 0);
@@ -567,7 +581,7 @@ test("summarizeExperimentPopulation handles empty subjects and draft prerequisit
 
   // Concluded experiment assigns 100% of members to winnerVariant with isProjected = false.
   const concludedSummaries = summarizeExperimentPopulation(
-    EXPERIMENT_CATALOG,
+    TEST_CATALOG,
     {
       arena_nav_layout: {
         ...defaultExperimentConfig(NAV_DEF),
@@ -597,7 +611,7 @@ test("summarizeExperimentPopulation handles empty subjects and draft prerequisit
 
   // PostHog-delegated experiment flags posthogDelegated = true.
   const phSummaries = summarizeExperimentPopulation(
-    EXPERIMENT_CATALOG,
+    TEST_CATALOG,
     {
       arena_nav_layout: {
         ...defaultExperimentConfig(NAV_DEF),
@@ -609,4 +623,82 @@ test("summarizeExperimentPopulation handles empty subjects and draft prerequisit
     subjects,
   );
   assert.equal(phSummaries.arena_nav_layout.posthogDelegated, true);
+});
+
+test("archived and retired experiments never enroll, ignore preview overrides, and skip PostHog sync", () => {
+  // Catalog nav experiments are retired in code.
+  assert.equal(isExperimentRetired(RETIRED_NAV_DEF), true);
+  assert.equal(isExperimentRetired(RETIRED_MRU_DEF), true);
+  assert.equal(activeExperiments(EXPERIMENT_CATALOG).length, 0);
+  assert.equal(retiredExperiments(EXPERIMENT_CATALOG).length, 2);
+  assert.equal(isExperimentArchived(RETIRED_NAV_DEF), true);
+  assert.equal(isExperimentSyncable(RETIRED_NAV_DEF), false);
+
+  // Even if stale KV config says status="running" and winnerVariant="rail", retired normalization forces archived + retired winner.
+  const staleRunning = normalizeExperimentConfig(RETIRED_NAV_DEF, {
+    status: "running",
+    winnerVariant: "rail",
+    rolloutPercent: 100,
+    weights: { control: 0, rail: 100, sidebar: 0, drawer: 0, hybrid: 0 },
+  });
+  assert.equal(staleRunning.status, "archived");
+  assert.equal(staleRunning.winnerVariant, "control");
+  assert.equal(
+    effectiveTrafficSplit(RETIRED_NAV_DEF, { ...staleRunning, winnerVariant: "rail" }).control,
+    100,
+  );
+
+  // Evaluation ignores overrides, PostHog flags, and running config on retired experiments.
+  const retiredDecision = evaluateExperiment(RETIRED_NAV_DEF, staleRunning, STUDENT_SUBJECT, {
+    overrides: { arena_nav_layout: "rail" },
+    posthogFlags: { arena_nav_layout: "sidebar" },
+  });
+  assert.equal(retiredDecision.variant, "control");
+  assert.equal(retiredDecision.reason, "retired");
+  assert.equal(retiredDecision.enrolled, false);
+  assert.equal(retiredDecision.isOverride, false);
+
+  // Non-retired experiment archived via Admin UI also blocks enrollment & preview overrides.
+  const archivedCfg: ExperimentConfig = {
+    ...defaultExperimentConfig(NAV_DEF),
+    status: "archived",
+    winnerVariant: "sidebar",
+    rolloutPercent: 100,
+    weights: { control: 50, rail: 50, sidebar: 0, drawer: 0, hybrid: 0 },
+  };
+  assert.equal(isExperimentArchived(NAV_DEF, archivedCfg), true);
+  assert.equal(isExperimentSyncable(NAV_DEF, archivedCfg), false);
+  const archivedDecision = evaluateExperiment(NAV_DEF, archivedCfg, STUDENT_SUBJECT, {
+    overrides: { arena_nav_layout: "rail" },
+  });
+  assert.equal(archivedDecision.variant, "sidebar");
+  assert.equal(archivedDecision.reason, "archived");
+  assert.equal(archivedDecision.enrolled, false);
+  assert.equal(archivedDecision.isOverride, false);
+  assert.equal(effectiveTrafficSplit(NAV_DEF, archivedCfg).sidebar, 100);
+
+  // Population summary reports 0 live & 0 projected for archived/retired experiments.
+  const pop = summarizeExperimentPopulation(EXPERIMENT_CATALOG, { arena_nav_layout: staleRunning }, [
+    STUDENT_SUBJECT,
+    STAFF_SUBJECT,
+  ]);
+  assert.equal(pop.arena_nav_layout.isProjected, false);
+  assert.equal(pop.arena_nav_layout.enrolledCount, 0);
+  assert.equal(pop.arena_nav_layout.projectedEnrolledCount, 0);
+});
+
+test("findOrphanedExperimentKeys and pruneOrphanedExperimentConfigs detect and strip stale keys safely", () => {
+  const rawStored = {
+    arena_nav_layout: { status: "archived" },
+    old_removed_exp: { status: "concluded" },
+    legacy_banner_test: { status: "paused" },
+    __proto__: { evil: true },
+  };
+  assert.deepEqual(findOrphanedExperimentKeys(rawStored, EXPERIMENT_CATALOG), [
+    "legacy_banner_test",
+    "old_removed_exp",
+  ]);
+  const { kept, removedKeys } = pruneOrphanedExperimentConfigs(rawStored, EXPERIMENT_CATALOG);
+  assert.deepEqual(removedKeys, ["legacy_banner_test", "old_removed_exp"]);
+  assert.deepEqual(Object.keys(kept), ["arena_nav_layout"]);
 });

@@ -3,12 +3,10 @@ import test from "node:test";
 import type { NavGroup } from "./nav";
 import {
   buildAllowedNavMap,
-  computeUnifiedQuickItems,
   createNavPrefsRateLimiter,
   isAllowedNavPrefHref,
   isDoubleSidebarRoute,
-  isNavLayoutVariant,
-  isNavMruVariant,
+  isNavLayoutPref,
   isPublicStaticNavHref,
   isSafeRelativeHref,
   MAX_PINNED_FAVORITES,
@@ -67,16 +65,13 @@ const SAMPLE_STAFF: NavGroup = {
   items: [{ href: "/admin", label: "Admin panel", icon: "🛡" }],
 };
 
-test("isNavLayoutVariant and isNavMruVariant validate allowed keys strictly", () => {
-  for (const v of ["control", "rail", "sidebar", "drawer", "hybrid"]) {
-    assert.equal(isNavLayoutVariant(v), true);
-  }
-  assert.equal(isNavLayoutVariant("unknown"), false);
-  assert.equal(isNavLayoutVariant(undefined), false);
-
-  assert.equal(isNavMruVariant("off"), true);
-  assert.equal(isNavMruVariant("mru_3"), true);
-  assert.equal(isNavMruVariant("mru_5"), false);
+test("isNavLayoutPref validates allowed desktop nav layout keys strictly", () => {
+  assert.equal(isNavLayoutPref("top"), true);
+  assert.equal(isNavLayoutPref("sidebar"), true);
+  assert.equal(isNavLayoutPref("rail"), false);
+  assert.equal(isNavLayoutPref("drawer"), false);
+  assert.equal(isNavLayoutPref("unknown"), false);
+  assert.equal(isNavLayoutPref(undefined), false);
 });
 
 test("sanitizeNavTarget preserves #events and external hostnames and blocks unsafe schemes", () => {
@@ -185,16 +180,17 @@ test("isSafeRelativeHref and isAllowedNavPrefHref block unsafe, dot-segment, que
 
 test("readScopedNavPrefs flags scope mismatch on logout/account switch for shared lab PC hygiene", () => {
   const blob = serializeScopedNavPrefs("user-a", {
+    layout: "sidebar",
     recent: ["/admin", "/daily"],
     pins: ["/gitgud"],
     openGroups: ["learn", "practice"],
     hasCustomOpenGroups: true,
     collapsed: true,
-    feedbackDone: true,
   });
 
   const sameUser = readScopedNavPrefs(blob, "user-a");
   assert.equal(sameUser.mismatch, false);
+  assert.equal(sameUser.prefs.layout, "sidebar");
   assert.deepEqual(sameUser.prefs.recent, ["/admin", "/daily"]);
   assert.deepEqual(sameUser.prefs.openGroups, ["practice", "learn"]);
   assert.equal(sameUser.prefs.hasCustomOpenGroups, true);
@@ -203,45 +199,12 @@ test("readScopedNavPrefs flags scope mismatch on logout/account switch for share
   // Switching to another student or logging out (`anon`) flags mismatch and returns clean empty prefs.
   const loggedOut = readScopedNavPrefs(blob, "anon");
   assert.equal(loggedOut.mismatch, true);
+  assert.equal(loggedOut.prefs.layout, "top");
   assert.deepEqual(loggedOut.prefs.recent, []);
   assert.deepEqual(loggedOut.prefs.pins, []);
   assert.deepEqual(loggedOut.prefs.openGroups, []);
   assert.equal(loggedOut.prefs.hasCustomOpenGroups, false);
   assert.equal(loggedOut.prefs.collapsed, false);
-});
-
-test("computeUnifiedQuickItems prioritizes up to 3 favorites and fills remaining slots with recent then defaults", () => {
-  const map = buildAllowedNavMap(SAMPLE_GROUPS, SAMPLE_STAFF);
-  const unified = computeUnifiedQuickItems({
-    pinnedHrefs: ["/duels", "/gitgud"],
-    recentHrefs: ["/gitgud", "/training", "/daily"],
-    allowedMap: map,
-    maxItems: 3,
-  });
-  assert.deepEqual(
-    unified.map((i) => ({ href: i.href, isPinned: i.isPinned, isRecent: i.isRecent })),
-    [
-      { href: "/duels", isPinned: true, isRecent: false },
-      { href: "/gitgud", isPinned: true, isRecent: true },
-      { href: "/training", isPinned: false, isRecent: true },
-    ],
-  );
-
-  // With 0 pins and 1 recent, backfills defaults cleanly and strips revoked routes.
-  const studentMap = buildAllowedNavMap(SAMPLE_GROUPS, null);
-  const coldMixed = computeUnifiedQuickItems({
-    pinnedHrefs: ["/admin"],
-    recentHrefs: ["/admin", "/duels"],
-    allowedMap: studentMap,
-    hasLiveContest: true,
-    maxItems: 3,
-  });
-  assert.deepEqual(
-    coldMixed.map((i) => i.href),
-    ["/duels", "/contests", "/daily"],
-  );
-  assert.equal(coldMixed[0].isRecent, true);
-  assert.equal(coldMixed[1].isRecent, false);
 });
 
 test("resolveEffectiveOpenGroups, toggleOpenGroup, and recordGroupActivity keep open tabs persistent across activity", () => {
@@ -298,6 +261,7 @@ test("sanitizeNavPrefs and parseNavPrefsRequestJson reject malformed payloads an
 
   const parsed = parseNavPrefsRequestJson(
     JSON.stringify({
+      layout: "sidebar",
       recent: [
         "/daily",
         "//evil.com",
@@ -318,7 +282,6 @@ test("sanitizeNavPrefs and parseNavPrefsRequestJson reject malformed payloads an
       openGroups: ["manage", "unknown", "practice", "practice"],
       hasCustomOpenGroups: true,
       collapsed: true,
-      feedbackDone: false,
     }),
   );
 
@@ -326,6 +289,9 @@ test("sanitizeNavPrefs and parseNavPrefsRequestJson reject malformed payloads an
   if (!parsed.ok) return;
   const clean = parsed.prefs;
 
+  assert.equal(clean.layout, "sidebar");
+  assert.equal(sanitizeNavPrefs({ layout: "rail" }).layout, "top");
+  assert.equal(sanitizeNavPrefs({}).layout, "top");
   assert.equal(MAX_PINNED_FAVORITES, 3);
   assert.deepEqual(clean.pins, ["/daily", "/duels", "/gitgud"]);
   assert.equal(clean.recent.length, 6);
@@ -339,6 +305,7 @@ test("sanitizeNavPrefs and parseNavPrefsRequestJson reject malformed payloads an
   assert.equal(clean.hasCustomOpenGroups, true);
   assert.equal(navPrefsEqual(clean, sanitizeNavPrefs(clean)), true);
   assert.equal(navPrefsEqual(clean, { ...clean, collapsed: false }), false);
+  assert.equal(navPrefsEqual(clean, { ...clean, layout: "top" }), false);
 });
 
 test("createNavPrefsRateLimiter enforces per-user window caps, resets cleanly, and bounds tracked users", () => {

@@ -17,7 +17,7 @@ import {
 import { DEFAULT_ARENA_ROLES } from "@/lib/policy-catalog";
 import { isReviewsPolicySyncConfigured } from "@/lib/policy-sync";
 import { explainExperimentReason, parseRoleParam } from "@/lib/policy-ui";
-import { EXPERIMENT_CATALOG, evaluateAllExperiments } from "@pxl/experiments";
+import { activeExperiments, evaluateAllExperiments } from "@pxl/experiments";
 import {
   explainCapabilityReason,
   explainFeatureReason,
@@ -274,7 +274,8 @@ export async function InspectorSection({
     simAuth: targetUser ? undefined : isSimulation ? resolvedSimAuth : "anon",
     simKind: resolvedSimKind,
   });
-  const evaluated = evaluateAllExperiments(EXPERIMENT_CATALOG, experimentsStore.configs, expSubject);
+  const activeExpCatalog = activeExperiments();
+  const evaluated = evaluateAllExperiments(activeExpCatalog, experimentsStore.configs, expSubject);
 
   const stateKey = `${who}|${resolvedSimAuth}|${resolvedSimRoles.join(",")}|${resolvedSimKind}|${activeApp}`;
 
@@ -314,7 +315,7 @@ export async function InspectorSection({
           reasonText: explainCapabilityReason(d.reason, roleNames),
         };
       })}
-      experiments={EXPERIMENT_CATALOG.map((def) => {
+      experiments={activeExpCatalog.map((def) => {
         const d = evaluated.decisions[def.key];
         return {
           key: def.key,

@@ -19,8 +19,8 @@ const allowNavPrefsWrite = createNavPrefsRateLimiter({
 });
 
 /**
- * Persist the signed-in user's navigation state (pinned favorites, recent pages,
- * open menu sections, sidebar collapse, feedback dismissal) in `users.nav_prefs`
+ * Persist the signed-in user's navigation state (desktop layout preference, pinned favorites,
+ * recent pages, open menu sections, sidebar collapse) in `users.nav_prefs`
  * so menu state follows the user across sessions and devices.
  */
 export async function PUT(request: Request) {

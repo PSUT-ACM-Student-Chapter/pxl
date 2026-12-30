@@ -53,6 +53,10 @@ export function explainExperimentReason(decision: Pick<ExperimentDecision, "reas
       return "Paused (kill switch)";
     case "concluded":
       return "Concluded (winner locked)";
+    case "archived":
+      return "Archived (inactive)";
+    case "retired":
+      return "Retired (removed from code)";
     case "missing_subject":
       return "No visitor ID to bucket";
     case "audience_mismatch":

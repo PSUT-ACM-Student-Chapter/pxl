@@ -24,6 +24,7 @@ import { allowedAdminSections, checkFeature, currentPolicy } from "@/lib/policy"
 import { batchFromStudentEmail } from "@/lib/batch";
 import { LOOK_FX } from "@/lib/looks";
 import { currentLook, currentTheme, currentZenPractice } from "@/lib/theme";
+import { sanitizeNavPrefs } from "@/lib/nav-quick-access";
 import { CHECK_MINUTES } from "@/lib/verify";
 import { pushConfigured, vapidPublicKey } from "@/lib/web-push";
 import { resolveMeTab } from "@/lib/me-tabs";
@@ -253,6 +254,8 @@ export default async function MePage({ searchParams }: PageProps<"/me">) {
               initialLookOn={look.on}
               lookLabel={LOOK_FX[look.look].label.replace(/^[a-z]/, (c) => c.toUpperCase())}
               initialZenPractice={zenPractice}
+              viewerScope={user.id}
+              initialNavPrefs={sanitizeNavPrefs(user.navPrefs)}
             />
             <div id="cats" className="scroll-mt-20 border-t border-line-soft pt-3">
               <CatPreferenceToggle />

@@ -6,6 +6,7 @@ export function resolveMeTab(raw: string | string[] | undefined): MeTabId {
   if (val === "notifications" || val === "discord" || val === "alerts") return "notifications";
   if (
     val === "appearance" ||
+    val === "navigation" ||
     val === "privacy" ||
     val === "preferences" ||
     val === "settings" ||
@@ -18,7 +19,7 @@ export function resolveMeTab(raw: string | string[] | undefined): MeTabId {
   return "profile";
 }
 
-/** Resolve `/me#<hash>` deep links (such as `#handle`, `#batch`, `#discord`, `#notifications`, `#privacy`, `#apikey`). */
+/** Resolve `/me#<hash>` deep links (such as `#handle`, `#batch`, `#discord`, `#notifications`, `#navigation`, `#privacy`, `#apikey`). */
 export function tabFromHash(hash: string): { tab: MeTabId; anchor: string } | null {
   const h = hash.replace(/^#/, "").trim().toLowerCase();
   if (!h) return null;
@@ -28,7 +29,18 @@ export function tabFromHash(hash: string): { tab: MeTabId; anchor: string } | nu
   if (h === "notifications" || h === "discord") {
     return { tab: "notifications", anchor: h };
   }
-  if (h === "appearance" || h === "theme" || h === "zen" || h === "cats" || h === "tips" || h === "privacy" || h === "settings" || h === "preferences" || h === "apikey") {
+  if (
+    h === "appearance" ||
+    h === "navigation" ||
+    h === "theme" ||
+    h === "zen" ||
+    h === "cats" ||
+    h === "tips" ||
+    h === "privacy" ||
+    h === "settings" ||
+    h === "preferences" ||
+    h === "apikey"
+  ) {
     if (h === "theme" || h === "preferences") return { tab: "appearance", anchor: "appearance" };
     if (h === "settings") return { tab: "appearance", anchor: "privacy" };
     return { tab: "appearance", anchor: h };

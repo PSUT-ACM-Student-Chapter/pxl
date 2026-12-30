@@ -3,11 +3,16 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import {
   EXPERIMENT_CATALOG,
+  activeExperiments,
+  activeExperimentsForApp,
   defaultExperimentConfig,
   evaluateAllExperiments,
-  experimentsForApp,
+  findOrphanedExperimentKeys,
   getExperimentDefinition,
+  isExperimentArchived,
+  isVariantOfExperiment,
   normalizeExperimentConfig,
+  pruneOrphanedExperimentConfigs,
   summarizeExperimentPopulation,
   type EvaluatedExperiments,
   type ExperimentApp,
@@ -63,6 +68,8 @@ type StoredBlob = {
 
 type ExperimentsCacheEntry = {
   configs: ExperimentConfigMap;
+  persistedKeys: string[];
+  orphanedKeys: string[];
   version: number;
   loadedAt: number;
   epoch: number;
@@ -126,10 +133,11 @@ function buildNormalizedMap(raw: Record<string, unknown> | null): ExperimentConf
   return out;
 }
 
-function parseStoredValue(rawJson: string | null): { configs: ExperimentConfigMap; version: number } {
-  if (!rawJson) {
-    return { configs: buildNormalizedMap(null), version: 1 };
-  }
+function extractRawExperimentsMap(rawJson: string | null): {
+  rawMap: Record<string, unknown>;
+  version: number;
+} {
+  if (!rawJson) return { rawMap: {}, version: 1 };
   try {
     const parsed = JSON.parse(rawJson) as StoredBlob | Record<string, unknown>;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -142,44 +150,108 @@ function parseStoredValue(rawJson: string | null): { configs: ExperimentConfigMa
         const versionNum = typeof parsed.version === "number" ? parsed.version : 1;
         const version = Number.isInteger(versionNum) && versionNum >= 1 ? versionNum : 1;
         return {
-          configs: buildNormalizedMap(parsed.experiments as Record<string, unknown>),
+          rawMap: parsed.experiments as Record<string, unknown>,
           version,
         };
       }
-      return { configs: buildNormalizedMap(parsed as Record<string, unknown>), version: 1 };
+      return { rawMap: parsed as Record<string, unknown>, version: 1 };
     }
   } catch {
-    // Corrupted JSON falls back cleanly to normalized catalog defaults.
+    // Corrupted JSON falls back cleanly to empty map / defaults.
   }
-  return { configs: buildNormalizedMap(null), version: 1 };
+  return { rawMap: {}, version: 1 };
+}
+
+function parseStoredValue(rawJson: string | null): {
+  configs: ExperimentConfigMap;
+  rawMap: Record<string, unknown>;
+  persistedKeys: string[];
+  orphanedKeys: string[];
+  version: number;
+} {
+  const { rawMap, version } = extractRawExperimentsMap(rawJson);
+  const orphanedKeys = findOrphanedExperimentKeys(rawMap, EXPERIMENT_CATALOG);
+  const persistedKeys = EXPERIMENT_CATALOG.filter((def) => Object.hasOwn(rawMap, def.key)).map(
+    (def) => def.key,
+  );
+  return {
+    configs: buildNormalizedMap(rawMap),
+    rawMap,
+    persistedKeys,
+    orphanedKeys,
+    version,
+  };
 }
 
 async function loadFromDb(epoch: number): Promise<ExperimentsCacheEntry> {
   const [row] = await db.select({ value: kv.value }).from(kv).where(eq(kv.key, STORE_KV_KEY));
-  const { configs, version } = parseStoredValue(row?.value ?? null);
+  const { configs, persistedKeys, orphanedKeys, version } = parseStoredValue(row?.value ?? null);
   return {
     configs,
+    persistedKeys,
+    orphanedKeys,
     version,
     loadedAt: Date.now(),
     epoch,
   };
 }
 
+function commitExperimentsCache(entry: {
+  configs: ExperimentConfigMap;
+  persistedKeys: string[];
+  orphanedKeys: string[];
+  version: number;
+}) {
+  const epoch = bumpEpoch();
+  globalForExperiments.pxlExperimentsInflight = undefined;
+  globalForExperiments.pxlExperimentsLastErrorAt = 0;
+  const prev = globalForExperiments.pxlExperimentsCache;
+  if (!prev || entry.version >= prev.version) {
+    globalForExperiments.pxlExperimentsCache = {
+      configs: entry.configs,
+      persistedKeys: entry.persistedKeys,
+      orphanedKeys: entry.orphanedKeys,
+      version: entry.version,
+      loadedAt: Date.now(),
+      epoch,
+    };
+    globalForExperiments.pxlExperimentsSnapshotCache?.clear();
+    globalForExperiments.pxlExperimentsPopulationCache = undefined;
+  }
+}
+
 /**
  * Load normalized configs for all catalog experiments (15s RAM cache, 0 extra DB queries per pageview).
  * On transient DB errors, backs off for 4s and serves stale cached data (or uncached defaults) without poisoning cache.
  */
-export async function getExperimentsStore(): Promise<{ configs: ExperimentConfigMap; version: number }> {
+export async function getExperimentsStore(): Promise<{
+  configs: ExperimentConfigMap;
+  persistedKeys: string[];
+  orphanedKeys: string[];
+  version: number;
+}> {
   const now = Date.now();
   const cached = globalForExperiments.pxlExperimentsCache;
   if (cached && now - cached.loadedAt < CACHE_TTL_MS) {
-    return { configs: cached.configs, version: cached.version };
+    return {
+      configs: cached.configs,
+      persistedKeys: cached.persistedKeys,
+      orphanedKeys: cached.orphanedKeys,
+      version: cached.version,
+    };
   }
 
   const lastErr = globalForExperiments.pxlExperimentsLastErrorAt ?? 0;
   if (lastErr > 0 && now - lastErr < ERROR_BACKOFF_MS) {
-    if (cached) return { configs: cached.configs, version: cached.version };
-    return { configs: buildNormalizedMap(null), version: 1 };
+    if (cached) {
+      return {
+        configs: cached.configs,
+        persistedKeys: cached.persistedKeys,
+        orphanedKeys: cached.orphanedKeys,
+        version: cached.version,
+      };
+    }
+    return { configs: buildNormalizedMap(null), persistedKeys: [], orphanedKeys: [], version: 1 };
   }
 
   const epoch = currentEpoch();
@@ -203,14 +275,84 @@ export async function getExperimentsStore(): Promise<{ configs: ExperimentConfig
 
   try {
     const entry = await globalForExperiments.pxlExperimentsInflight.promise;
-    return { configs: entry.configs, version: entry.version };
+    return {
+      configs: entry.configs,
+      persistedKeys: entry.persistedKeys,
+      orphanedKeys: entry.orphanedKeys,
+      version: entry.version,
+    };
   } catch {
     globalForExperiments.pxlExperimentsLastErrorAt = Date.now();
     if (cached) {
-      return { configs: cached.configs, version: cached.version };
+      return {
+        configs: cached.configs,
+        persistedKeys: cached.persistedKeys,
+        orphanedKeys: cached.orphanedKeys,
+        version: cached.version,
+      };
     }
-    return { configs: buildNormalizedMap(null), version: 1 };
+    return { configs: buildNormalizedMap(null), persistedKeys: [], orphanedKeys: [], version: 1 };
   }
+}
+
+/**
+ * Shared atomic KV transaction shell (`INSERT ON CONFLICT DO NOTHING` + `SELECT ... FOR UPDATE` +
+ * version bump + cache commit) for all experiment config mutations.
+ */
+async function mutateExperimentsStore<TMeta>(
+  mutator: (
+    fresh: ReturnType<typeof parseStoredValue>,
+  ) => { changed: false; meta: TMeta } | { changed: true; nextRawMap: Record<string, unknown>; meta: TMeta },
+): Promise<{ changed: boolean; version: number; meta: TMeta }> {
+  const result = await db.transaction(async (tx) => {
+    await tx
+      .insert(kv)
+      .values({ key: STORE_KV_KEY, value: "{}" })
+      .onConflictDoNothing({ target: kv.key });
+
+    const [row] = await tx
+      .select({ value: kv.value })
+      .from(kv)
+      .where(eq(kv.key, STORE_KV_KEY))
+      .for("update");
+
+    const fresh = parseStoredValue(row?.value ?? null);
+    const outcome = mutator(fresh);
+    if (!outcome.changed) {
+      return {
+        changed: false as const,
+        version: fresh.version,
+        meta: outcome.meta,
+        cacheEntry: null,
+      };
+    }
+
+    const nextVersion = fresh.version + 1;
+    const serialized = JSON.stringify({ version: nextVersion, experiments: outcome.nextRawMap });
+    await tx
+      .update(kv)
+      .set({ value: serialized, updatedAt: new Date() })
+      .where(eq(kv.key, STORE_KV_KEY));
+
+    return {
+      changed: true as const,
+      version: nextVersion,
+      meta: outcome.meta,
+      cacheEntry: {
+        configs: buildNormalizedMap(outcome.nextRawMap),
+        persistedKeys: EXPERIMENT_CATALOG.filter((d) => Object.hasOwn(outcome.nextRawMap, d.key)).map(
+          (d) => d.key,
+        ),
+        orphanedKeys: findOrphanedExperimentKeys(outcome.nextRawMap, EXPERIMENT_CATALOG),
+        version: nextVersion,
+      },
+    };
+  });
+
+  if (result.changed && result.cacheEntry) {
+    commitExperimentsCache(result.cacheEntry);
+  }
+  return { changed: result.changed, version: result.version, meta: result.meta };
 }
 
 /**
@@ -224,52 +366,20 @@ export async function saveExperimentConfig(
   const def = getExperimentDefinition(key);
   if (!def) return null;
 
-  const result = await db.transaction(async (tx) => {
-    // Ensure the row always exists so `SELECT ... FOR UPDATE` locks even on a fresh database.
-    await tx
-      .insert(kv)
-      .values({ key: STORE_KV_KEY, value: "{}" })
-      .onConflictDoNothing({ target: kv.key });
-
-    const [row] = await tx
-      .select({ value: kv.value })
-      .from(kv)
-      .where(eq(kv.key, STORE_KV_KEY))
-      .for("update");
-
-    const fresh = parseStoredValue(row?.value ?? null);
+  const { version, meta } = await mutateExperimentsStore((fresh) => {
     const current = fresh.configs[key] ?? defaultExperimentConfig(def);
     const next = normalizeExperimentConfig(def, {
       ...updater(current),
       updatedAt: new Date().toISOString(),
     });
-    const nextMap: ExperimentConfigMap = { ...fresh.configs, [key]: next };
-    const nextVersion = fresh.version + 1;
-    const serialized = JSON.stringify({ version: nextVersion, experiments: nextMap });
-
-    await tx
-      .update(kv)
-      .set({ value: serialized, updatedAt: new Date() })
-      .where(eq(kv.key, STORE_KV_KEY));
-
-    return { config: next, configs: nextMap, version: nextVersion };
+    return {
+      changed: true,
+      nextRawMap: { ...fresh.rawMap, [key]: next },
+      meta: next,
+    };
   });
 
-  const epoch = bumpEpoch();
-  globalForExperiments.pxlExperimentsInflight = undefined;
-  globalForExperiments.pxlExperimentsLastErrorAt = 0;
-  const prev = globalForExperiments.pxlExperimentsCache;
-  if (!prev || result.version >= prev.version) {
-    globalForExperiments.pxlExperimentsCache = {
-      configs: result.configs,
-      version: result.version,
-      loadedAt: Date.now(),
-      epoch,
-    };
-    globalForExperiments.pxlExperimentsSnapshotCache?.clear();
-    globalForExperiments.pxlExperimentsPopulationCache = undefined;
-  }
-  return { config: result.config, version: result.version };
+  return { config: meta, version };
 }
 
 /** Reset an experiment back to its catalog defaults. */
@@ -281,21 +391,114 @@ export async function resetExperimentConfig(
   return saveExperimentConfig(key, () => defaultExperimentConfig(def));
 }
 
+/** Archive an active/concluded experiment (stops enrollment, PostHog sync, and preview overrides). */
+export async function archiveExperimentConfig(
+  key: string,
+  winnerVariant?: string | null,
+): Promise<{ config: ExperimentConfig; version: number } | null> {
+  const def = getExperimentDefinition(key);
+  if (!def) return null;
+  return saveExperimentConfig(key, (current) => ({
+    ...current,
+    status: "archived",
+    winnerVariant:
+      winnerVariant && isVariantOfExperiment(def, winnerVariant)
+        ? winnerVariant
+        : current.winnerVariant ?? def.defaultVariant,
+  }));
+}
+
+/** Restore a non-retired archived experiment back to `paused` so it never auto-launches live traffic. */
+export async function restoreExperimentConfig(
+  key: string,
+): Promise<{ config: ExperimentConfig; version: number } | null> {
+  const def = getExperimentDefinition(key);
+  if (!def || def.retired) return null;
+  return saveExperimentConfig(key, (current) => ({
+    ...current,
+    status: "paused",
+  }));
+}
+
+/**
+ * Remove a persisted config key from `experiments:config:v1` inside a `FOR UPDATE` transaction.
+ * Strictly limited to retired catalog experiments or orphaned keys (absent from `EXPERIMENT_CATALOG`)
+ * so active/non-retired archived experiments can never be silently reverted to `draft`.
+ */
+const FORBIDDEN_EXP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export async function deleteStoredExperimentConfig(
+  key: string,
+): Promise<{ removed: boolean; rejectedReason?: string; version: number }> {
+  const trimmed = key.trim();
+  if (!trimmed || FORBIDDEN_EXP_KEYS.has(trimmed.toLowerCase())) {
+    return { removed: false, rejectedReason: "Invalid experiment key.", version: 0 };
+  }
+  const def = getExperimentDefinition(trimmed);
+  if (def && !def.retired) {
+    return {
+      removed: false,
+      rejectedReason: "Only retired or stale experiment configs can be cleaned up.",
+      version: 0,
+    };
+  }
+
+  const { changed, version } = await mutateExperimentsStore((fresh) => {
+    if (!Object.hasOwn(fresh.rawMap, trimmed)) {
+      return { changed: false, meta: null };
+    }
+    const nextRawMap: Record<string, unknown> = { ...fresh.rawMap };
+    delete nextRawMap[trimmed];
+    return { changed: true, nextRawMap, meta: null };
+  });
+
+  return { removed: changed, version };
+}
+
+/** Strip all orphaned experiment keys (absent from `EXPERIMENT_CATALOG`) from `experiments:config:v1`. */
+export async function pruneOrphanedStoredExperiments(): Promise<{
+  removedKeys: string[];
+  version: number;
+}> {
+  const { version, meta } = await mutateExperimentsStore((fresh) => {
+    const { kept, removedKeys } = pruneOrphanedExperimentConfigs(fresh.rawMap, EXPERIMENT_CATALOG);
+    if (removedKeys.length === 0) {
+      return { changed: false, meta: [] as string[] };
+    }
+    return { changed: true, nextRawMap: kept, meta: removedKeys };
+  });
+
+  return { removedKeys: meta, version };
+}
+
 /** Read validated staff preview overrides from the request cookie (empty when unauthorized). */
 export async function readStaffExperimentOverrides(allowed: boolean): Promise<Record<string, string>> {
   if (!allowed) return {};
   const cookieStore = await cookies();
   const raw = cookieStore.get(EXP_OVERRIDE_COOKIE)?.value;
-  return parseOverrideMap(raw, EXPERIMENT_CATALOG);
+  return parseOverrideMap(raw, activeExperiments());
 }
 
 /**
- * Resolve all Arena experiments on the server for `RootLayout` (zero flicker, zero extra DB queries).
+ * Resolve all active Arena experiments on the server for `RootLayout` (zero flicker, zero extra DB queries).
  */
 export async function resolveArenaExperiments(
   user: ArenaExperimentViewer | null,
   policy: ArenaPolicyLike,
 ): Promise<EvaluatedExperiments & { overrides: Record<string, string> }> {
+  const arenaCatalog = activeExperimentsForApp("arena");
+  if (arenaCatalog.length === 0) {
+    return {
+      decisions: {},
+      variants: {},
+      posthogFlags: {},
+      posthogSuperProperties: {},
+      exposures: [],
+      hasOverrides: false,
+      overrides: {},
+    };
+  }
+
   const [store, cookieStore, reqHeaders] = await Promise.all([
     getExperimentsStore(),
     cookies(),
@@ -313,17 +516,15 @@ export async function resolveArenaExperiments(
   const subject = buildExperimentSubject(user, policy, { anonId });
 
   const allowOverrides = canUseExperimentOverrides(user, policy);
-  const overrides = allowOverrides
-    ? parseOverrideMap(cookieStore.get(EXP_OVERRIDE_COOKIE)?.value, EXPERIMENT_CATALOG)
+  const rawOverrides = allowOverrides
+    ? parseOverrideMap(cookieStore.get(EXP_OVERRIDE_COOKIE)?.value, arenaCatalog)
     : {};
 
-  const arenaCatalog = experimentsForApp("arena");
-
-  // Only invoke PostHog local flag evaluation if any running Arena experiment delegates to PostHog.
+  // Only invoke PostHog local flag evaluation if any running, non-archived Arena experiment delegates to PostHog.
   const posthogFlagKeys = arenaCatalog
     .filter((def) => {
       const cfg = store.configs[def.key];
-      return cfg?.status === "running" && cfg.controlSource === "posthog";
+      return cfg?.status === "running" && cfg.controlSource === "posthog" && !isExperimentArchived(def, cfg);
     })
     .map((def) => store.configs[def.key]?.posthogFlagKey ?? def.posthogFlagKey ?? def.key);
 
@@ -342,15 +543,23 @@ export async function resolveArenaExperiments(
       : {};
 
   const evaluated = evaluateAllExperiments(arenaCatalog, store.configs, subject, {
-    overrides,
+    overrides: rawOverrides,
     posthogFlags,
   });
 
-  return { ...evaluated, overrides };
+  // Only surface overrides that were actually applied (archived/retired overrides are ignored at Tier 0).
+  const appliedOverrides: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawOverrides)) {
+    if (evaluated.decisions[k]?.isOverride) {
+      appliedOverrides[k] = v;
+    }
+  }
+
+  return { ...evaluated, overrides: appliedOverrides };
 }
 
 /**
- * Build a zero-PII, version-cached ETag-ed snapshot of experiments for a specific PXL app.
+ * Build a zero-PII, version-cached ETag-ed snapshot of active experiments for a specific PXL app.
  * Strips admin-only fields (`posthogDashboardUrl`) and caches per `(app, version)` so 304 polls do zero HMAC work.
  */
 export async function buildPublicExperimentsSnapshot(app: ExperimentApp): Promise<{
@@ -367,7 +576,7 @@ export async function buildPublicExperimentsSnapshot(app: ExperimentApp): Promis
     return { payload: cached.payload, etag: cached.etag, token: cached.token };
   }
 
-  const appDefs = experimentsForApp(app);
+  const appDefs = activeExperimentsForApp(app);
   const experiments: Record<string, ExperimentConfig> = {};
   for (const def of appDefs) {
     const cfg = configs[def.key] ?? defaultExperimentConfig(def);
@@ -388,6 +597,7 @@ export async function buildPublicExperimentsSnapshot(app: ExperimentApp): Promis
 
 export type NavMenuUsageSummary = {
   totalMembersWithPrefs: number;
+  sidebarUsers: number;
   totalMembersWithOpenGroups: number;
   collapsedCount: number;
   groups: Array<{ key: NavGroupKey; openCount: number; openPct: number }>;
@@ -396,7 +606,7 @@ export type NavMenuUsageSummary = {
 
 /**
  * Aggregate persisted `users.nav_prefs` in a single Postgres scan so admins can see
- * which menu tabs members usually keep open and which static Arena pages they pin most.
+ * how many members opted into the left sidebar, which menu tabs they keep open, and top favorites.
  */
 export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
   const now = Date.now();
@@ -407,6 +617,7 @@ export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
 
   const rows = await db.execute<{
     total_prefs_users: number;
+    sidebar_users: number;
     total_open_group_users: number;
     collapsed_users: number;
     open_practice: number;
@@ -426,8 +637,12 @@ export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
     summary as (
       select
         count(*)::int as total_prefs_users,
+        count(*) filter (where (nav_prefs->>'layout') = 'sidebar')::int as sidebar_users,
         count(*) filter (where (nav_prefs->>'hasCustomOpenGroups') = 'true')::int as total_open_group_users,
-        count(*) filter (where (nav_prefs->>'collapsed') = 'true')::int as collapsed_users,
+        count(*) filter (
+          where (nav_prefs->>'layout') = 'sidebar'
+            and (nav_prefs->>'collapsed') = 'true'
+        )::int as collapsed_users,
         count(*) filter (
           where (nav_prefs->>'hasCustomOpenGroups') = 'true'
             and jsonb_typeof(nav_prefs->'openGroups') = 'array'
@@ -513,6 +728,7 @@ export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
 
   const data: NavMenuUsageSummary = {
     totalMembersWithPrefs: totalPrefs,
+    sidebarUsers: row?.sidebar_users ?? 0,
     totalMembersWithOpenGroups: totalOpen,
     collapsedCount: row?.collapsed_users ?? 0,
     groups,
@@ -524,14 +740,17 @@ export async function getNavMenuUsageSummary(): Promise<NavMenuUsageSummary> {
 
 /**
  * Compute exact real-member population counts (total, eligible, enrolled, holdout, and per-variant)
- * across all non-banned, non-test Arena accounts. Cached per `(experimentsVersion, policyVersion)`
- * for 30s and omits PII (`users.email`) by computing bootstrap-admin status in SQL.
+ * across all non-banned, non-test Arena accounts for active (non-archived, non-retired) experiments.
+ * Cached per `(experimentsVersion, policyVersion)` for 30s and omits PII (`users.email`).
  */
 export async function getExperimentPopulationSummaries(
   configs: ExperimentConfigMap,
   policySnapshot: PolicySnapshot,
   versions?: { experimentsVersion: number; policyVersion: number },
 ): Promise<Record<string, ExperimentPopulationSummary>> {
+  const activeDefs = EXPERIMENT_CATALOG.filter((def) => !isExperimentArchived(def, configs[def.key]));
+  if (activeDefs.length === 0) return {};
+
   const now = Date.now();
   const cacheKey = versions ? `${versions.experimentsVersion}:${versions.policyVersion}` : null;
   const cached = globalForExperiments.pxlExperimentsPopulationCache;
@@ -621,7 +840,7 @@ export async function getExperimentPopulationSummaries(
       };
     });
 
-    const data = summarizeExperimentPopulation(EXPERIMENT_CATALOG, configs, subjects);
+    const data = summarizeExperimentPopulation(activeDefs, configs, subjects);
     if (cacheKey) {
       globalForExperiments.pxlExperimentsPopulationCache = { cacheKey, loadedAt: Date.now(), data };
     }

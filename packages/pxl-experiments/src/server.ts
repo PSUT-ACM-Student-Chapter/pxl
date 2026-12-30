@@ -46,7 +46,7 @@ export function parseOverrideMap(
     const key = trimmed.slice(0, sep).trim();
     const variant = trimmed.slice(sep + 1).trim();
     const def = byKey.get(key);
-    if (!def || !isVariantOfExperiment(def, variant)) continue;
+    if (!def || def.retired || !isVariantOfExperiment(def, variant)) continue;
     out[key] = variant;
   }
   return out;
@@ -61,7 +61,7 @@ export function serializeOverrideMap(
   const entries: string[] = [];
   for (const [key, variant] of Object.entries(map)) {
     const def = byKey.get(key);
-    if (!def || !isVariantOfExperiment(def, variant)) continue;
+    if (!def || def.retired || !isVariantOfExperiment(def, variant)) continue;
     entries.push(`${key}:${variant}`);
   }
   entries.sort();

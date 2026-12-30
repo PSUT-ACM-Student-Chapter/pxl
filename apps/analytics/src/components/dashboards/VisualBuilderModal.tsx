@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { PXL_EVENT_CATALOG } from "@pxl/analytics/events";
-import { EXPERIMENT_CATALOG } from "@pxl/experiments";
+import { EXPERIMENT_CATALOG, activeExperiments, retiredExperiments } from "@pxl/experiments";
 import { Dialog } from "@pxl/ui/Dialog";
 import { WidgetCard } from "@/components/charts/WidgetCard";
 import {
@@ -58,7 +58,7 @@ export function VisualBuilderModal({
   const [datasetId, setDatasetId] = useState<DatasetId>(initSingle?.datasetId ?? "pg_arena_solves_daily");
   const [eventName, setEventName] = useState<string>(initSingle?.event ?? "nav_clicked");
   const [experimentKey, setExperimentKey] = useState<string>(
-    initSingle?.experimentKey ?? EXPERIMENT_CATALOG[0]?.key ?? "arena_nav_layout",
+    initSingle?.experimentKey ?? activeExperiments()[0]?.key ?? EXPERIMENT_CATALOG[0]?.key ?? "arena_nav_layout",
   );
   const [funnelStep1, setFunnelStep1] = useState<string>(initSingle?.funnelSteps?.[0] ?? "account_created");
   const [funnelStep2, setFunnelStep2] = useState<string>(
@@ -369,11 +369,30 @@ export function VisualBuilderModal({
                     }}
                     className="field mt-1"
                   >
-                    {EXPERIMENT_CATALOG.map((exp) => (
-                      <option key={exp.key} value={exp.key}>
-                        {exp.label} ({exp.key})
-                      </option>
-                    ))}
+                    {activeExperiments().length > 0 && retiredExperiments().length > 0 ? (
+                      <>
+                        <optgroup label="Active">
+                          {activeExperiments().map((exp) => (
+                            <option key={exp.key} value={exp.key}>
+                              {exp.label} ({exp.key})
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Retired">
+                          {retiredExperiments().map((exp) => (
+                            <option key={exp.key} value={exp.key}>
+                              {exp.label} ({exp.key}) · Retired
+                            </option>
+                          ))}
+                        </optgroup>
+                      </>
+                    ) : (
+                      EXPERIMENT_CATALOG.map((exp) => (
+                        <option key={exp.key} value={exp.key}>
+                          {exp.label} ({exp.key}){exp.retired ? " · Retired" : ""}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
               )}

@@ -38,6 +38,14 @@ test("explainExperimentReason translates experiment decisions cleanly", () => {
     explainExperimentReason({ reason: "posthog_flag", source: "posthog", status: "running" }),
     "Assigned by PostHog Flags",
   );
+  assert.equal(
+    explainExperimentReason({ reason: "archived", source: "default", status: "archived" }),
+    "Archived (inactive)",
+  );
+  assert.equal(
+    explainExperimentReason({ reason: "retired", source: "default", status: "archived" }),
+    "Retired (removed from code)",
+  );
 });
 
 test("summarizeFeatureRule surfaces restrictions without cluttering default live features", () => {

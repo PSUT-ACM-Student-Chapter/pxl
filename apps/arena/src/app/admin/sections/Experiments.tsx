@@ -1,4 +1,4 @@
-import { EXPERIMENT_CATALOG, isExperimentApp, type ExperimentApp } from "@pxl/experiments";
+import { EXPERIMENT_CATALOG, isExperimentApp, isExperimentArchived, type ExperimentApp } from "@pxl/experiments";
 import { memberKindsWithUsage } from "@/lib/admin";
 import {
   getExperimentPopulationSummaries,
@@ -20,7 +20,7 @@ export async function ExperimentsSection({
   editParam?: string;
 }) {
   const initialApp: ExperimentApp | "all" = isExperimentApp(appParam) ? appParam : "all";
-  const [{ configs, version }, policySnapshot, policyVersion, kinds, overrides, navMenuSummary] =
+  const [store, policySnapshot, policyVersion, kinds, overrides, navMenuSummary] =
     await Promise.all([
       getExperimentsStore(),
       getPolicySnapshot(),
@@ -29,11 +29,15 @@ export async function ExperimentsSection({
       readStaffExperimentOverrides(true),
       getNavMenuUsageSummary(),
     ]);
+  const { configs, persistedKeys, orphanedKeys, version } = store;
 
-  const populations = await getExperimentPopulationSummaries(configs, policySnapshot, {
-    experimentsVersion: version,
-    policyVersion,
-  });
+  const hasActive = EXPERIMENT_CATALOG.some((d) => !isExperimentArchived(d, configs[d.key]));
+  const populations = hasActive
+    ? await getExperimentPopulationSummaries(configs, policySnapshot, {
+        experimentsVersion: version,
+        policyVersion,
+      })
+    : {};
   const posthog = readPostHogConfig();
   const posthogSyncConfig = getPostHogExperimentSyncConfig();
   const posthogBaseUi = posthog?.hosts.uiHost ?? posthogSyncConfig.uiHost ?? null;
@@ -47,6 +51,8 @@ export async function ExperimentsSection({
     <ExperimentsClient
       definitions={EXPERIMENT_CATALOG}
       configs={configs}
+      persistedKeys={persistedKeys}
+      orphanedKeys={orphanedKeys}
       populations={populations}
       overrides={overrides}
       version={version}
