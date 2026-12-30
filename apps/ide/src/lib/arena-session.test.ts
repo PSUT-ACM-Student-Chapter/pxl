@@ -8,6 +8,7 @@ import {
   ideSessionEndpointUrl,
   parseArenaAuthMeta,
   requestArenaIdeSession,
+  resolveArenaProbeTokenDecision,
   serializeArenaAuthMeta,
   shouldAutoProbeArenaSession,
   shouldRefreshArenaToken,
@@ -185,4 +186,63 @@ test("classifyAuthStorageEvent scopes multi-tab storage events to current target
   assert.equal(classifyAuthStorageEvent(prod.autoSignInPaused, prod), "paused");
   assert.equal(classifyAuthStorageEvent(dev.arenaToken, prod), null);
   assert.equal(classifyAuthStorageEvent(prod.files, prod), null);
+});
+
+test("resolveArenaProbeTokenDecision replaces stored token when owner is unknown or switched, and keeps matching fresh token", () => {
+  const now = 1_700_000_000_000;
+  const freshMeta = { method: "cookie" as const, expiresAt: now + ARENA_TOKEN_REFRESH_LEAD_MS + 60_000 };
+
+  // Shared lab browser: Account A left a fresh token without syncing (lastUserId=null), then Account B signs in.
+  assert.deepEqual(
+    resolveArenaProbeTokenDecision({
+      liveToken: "tokA",
+      liveUserId: null,
+      lastUserId: null,
+      probeUserId: "user-b",
+      liveMeta: freshMeta,
+      now,
+    }),
+    {
+      accountSwitched: false,
+      tokenOwnerUnknown: true,
+      identityChanged: true,
+      needsTokenWrite: true,
+    },
+  );
+
+  // Explicit account switch: lastUserId belongs to Account A, probe returns Account B.
+  assert.deepEqual(
+    resolveArenaProbeTokenDecision({
+      liveToken: "tokA",
+      liveUserId: null,
+      lastUserId: "user-a",
+      probeUserId: "user-b",
+      liveMeta: freshMeta,
+      now,
+    }),
+    {
+      accountSwitched: true,
+      tokenOwnerUnknown: false,
+      identityChanged: true,
+      needsTokenWrite: true,
+    },
+  );
+
+  // Returning signed-in visitor: fresh token belongs to the same user -> no redundant token write.
+  assert.deepEqual(
+    resolveArenaProbeTokenDecision({
+      liveToken: "tokA",
+      liveUserId: null,
+      lastUserId: "user-a",
+      probeUserId: "user-a",
+      liveMeta: freshMeta,
+      now,
+    }),
+    {
+      accountSwitched: false,
+      tokenOwnerUnknown: false,
+      identityChanged: false,
+      needsTokenWrite: false,
+    },
+  );
 });
