@@ -13,6 +13,10 @@ export function LiveOpsTelemetrySection({
   initialDomjudge,
   liveTelemetry,
   onOpenAuditLog,
+  showQueues = true,
+  showAttendance = true,
+  showLabTools = true,
+  compactDensity = false,
 }: {
   contest: {
     slug: string;
@@ -30,6 +34,10 @@ export function LiveOpsTelemetrySection({
   };
   liveTelemetry: AdminLiveTelemetry | null;
   onOpenAuditLog: () => void;
+  showQueues?: boolean;
+  showAttendance?: boolean;
+  showLabTools?: boolean;
+  compactDensity?: boolean;
 }) {
   const [showMissingTeams, setShowMissingTeams] = useState(contest.status === "scheduled");
   const [missingLabFilter, setMissingLabFilter] = useState<string>("ALL");
@@ -65,7 +73,8 @@ export function LiveOpsTelemetrySection({
     displayTotalTeams > 0 ? Math.round((displaySignedInCount / displayTotalTeams) * 100) : 0;
 
   const needsSeenIdsSync =
-    showMissingTeams || (displayMissingCount === 0 && attendance.missingCount > 0);
+    showAttendance &&
+    (showMissingTeams || (displayMissingCount === 0 && attendance.missingCount > 0));
 
   // Fetch seenTeamIds on demand ONLY when Missing Teams is expanded (or once all teams
   // have signed in to clear stale SSR lab badges). Records the response signedInCount
@@ -139,13 +148,19 @@ export function LiveOpsTelemetrySection({
     Boolean(contest.domjudgeContestId) &&
     activeHosts === 0;
 
+  const cardPad = compactDensity ? "p-3" : "p-4";
+
   return (
-    <div className="space-y-5">
+    <div className={compactDensity ? "space-y-3" : "space-y-5"}>
       {/* Live Queue KPI Cards */}
-      <section aria-label="Live operational queues" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {showQueues && (
+      <section
+        aria-label="Live operational queues"
+        className={`grid gap-3 ${showLabTools ? "sm:grid-cols-2 xl:grid-cols-4" : "sm:grid-cols-2"}`}
+      >
         <Link
           href={`/icpc/${encodedSlug}/judge`}
-          className={`block border-2 bg-panel p-4 shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
+          className={`block border-2 bg-panel ${cardPad} shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
             unclaimedClars > 0 ? "border-amber-500" : "border-line"
           }`}
         >
@@ -170,49 +185,53 @@ export function LiveOpsTelemetrySection({
           </p>
         </Link>
 
-        <Link
-          href={`/icpc/${encodedSlug}/balloons`}
-          className={`block border-2 bg-panel p-4 shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
-            unclaimedBalloons > 0 ? "border-amber-500" : "border-line"
-          }`}
-        >
-          <div className="flex items-center justify-between font-mono text-xs font-bold uppercase text-ink/70">
-            <span>🎈 Balloon Queue</span>
-            <span className="text-acm-dark">Open →</span>
-          </div>
-          <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
-            {unclaimedBalloons}
-            <span className="ml-1.5 text-xs font-semibold text-ink/65">waiting</span>
-          </p>
-          <p className="mt-1 font-mono text-[11px] text-ink/70">
-            {claimedBalloons} in hand · {liveTelemetry?.balloonSummary.delivered ?? initialBalloonSummary.delivered}{" "}
-            delivered
-          </p>
-        </Link>
+        {showLabTools && (
+          <Link
+            href={`/icpc/${encodedSlug}/balloons`}
+            className={`block border-2 bg-panel ${cardPad} shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
+              unclaimedBalloons > 0 ? "border-amber-500" : "border-line"
+            }`}
+          >
+            <div className="flex items-center justify-between font-mono text-xs font-bold uppercase text-ink/70">
+              <span>🎈 Balloon Queue</span>
+              <span className="text-acm-dark">Open →</span>
+            </div>
+            <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
+              {unclaimedBalloons}
+              <span className="ml-1.5 text-xs font-semibold text-ink/65">waiting</span>
+            </p>
+            <p className="mt-1 font-mono text-[11px] text-ink/70">
+              {claimedBalloons} in hand · {liveTelemetry?.balloonSummary.delivered ?? initialBalloonSummary.delivered}{" "}
+              delivered
+            </p>
+          </Link>
+        )}
 
-        <Link
-          href={`/icpc/${encodedSlug}/print-queue`}
-          className={`block border-2 bg-panel p-4 shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
-            pendingPrints > 0 ? "border-amber-500" : "border-line"
-          }`}
-        >
-          <div className="flex items-center justify-between font-mono text-xs font-bold uppercase text-ink/70">
-            <span>🖨️ Print Queue</span>
-            <span className="text-acm-dark">Open →</span>
-          </div>
-          <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
-            {pendingPrints}
-            <span className="ml-1.5 text-xs font-semibold text-ink/65">pending</span>
-          </p>
-          <p className="mt-1 font-mono text-[11px] text-ink/70">
-            {pendingPrints > 0 ? "Lab printouts awaiting delivery" : "No print jobs waiting"}
-          </p>
-        </Link>
+        {showLabTools && (
+          <Link
+            href={`/icpc/${encodedSlug}/print-queue`}
+            className={`block border-2 bg-panel ${cardPad} shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
+              pendingPrints > 0 ? "border-amber-500" : "border-line"
+            }`}
+          >
+            <div className="flex items-center justify-between font-mono text-xs font-bold uppercase text-ink/70">
+              <span>🖨️ Print Queue</span>
+              <span className="text-acm-dark">Open →</span>
+            </div>
+            <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
+              {pendingPrints}
+              <span className="ml-1.5 text-xs font-semibold text-ink/65">pending</span>
+            </p>
+            <p className="mt-1 font-mono text-[11px] text-ink/70">
+              {pendingPrints > 0 ? "Lab printouts awaiting delivery" : "No print jobs waiting"}
+            </p>
+          </Link>
+        )}
 
         <button
           type="button"
           onClick={onOpenAuditLog}
-          className={`block w-full text-left border-2 bg-panel p-4 shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
+          className={`block w-full text-left border-2 bg-panel ${cardPad} shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
             lockoutAlerts > 0 || hostsCritical ? "border-signal" : "border-line"
           }`}
         >
@@ -235,17 +254,18 @@ export function LiveOpsTelemetrySection({
           </p>
         </button>
       </section>
+      )}
 
       {/* Pre-Start & Live Team Attendance Summary */}
-      {attendance.total > 0 && (
+      {showAttendance && attendance.total > 0 && (
         <section
           aria-label="Team attendance summary"
-          className="border-2 border-line bg-panel p-5 shadow-pixel-sm space-y-4"
+          className={`border-2 border-line bg-panel ${compactDensity ? "p-4 space-y-3" : "p-5 space-y-4"} shadow-pixel-sm`}
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-title">
-                👥 Team Attendance &amp; Lab Sign-In
+                {showLabTools ? "👥 Team Attendance & Lab Sign-In" : "👥 Team Attendance & Sign-In"}
               </h2>
               <p className="font-term text-base text-ink/85">
                 <strong>
@@ -279,12 +299,14 @@ export function LiveOpsTelemetrySection({
                   {showMissingTeams ? "Hide Missing Teams ▲" : `Show Missing (${displayMissingCount}) ▼`}
                 </button>
               )}
-              <Link
-                href={`/icpc/${encodedSlug}/seat-map`}
-                className="inline-flex items-center border-2 border-line/60 bg-surface px-3 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line"
-              >
-                🗺 Seat Map →
-              </Link>
+              {showLabTools && (
+                <Link
+                  href={`/icpc/${encodedSlug}/seat-map`}
+                  className="inline-flex items-center border-2 border-line/60 bg-surface px-3 py-1.5 font-mono text-xs font-bold uppercase text-ink hover:border-line"
+                >
+                  🗺 Seat Map →
+                </Link>
+              )}
             </div>
           </div>
 
@@ -375,14 +397,16 @@ export function LiveOpsTelemetrySection({
                         {t.lab ?? "Unassigned"} · {t.seat ?? "No seat"}
                       </p>
                     </div>
-                    <Link
-                      href={`/icpc/${encodedSlug}/print?team=${encodeURIComponent(t.id)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 border border-line/40 bg-panel px-2 py-0.5 text-[10px] font-bold text-ink hover:border-acm"
-                    >
-                      Print ↗
-                    </Link>
+                    {showLabTools && (
+                      <Link
+                        href={`/icpc/${encodedSlug}/print?team=${encodeURIComponent(t.id)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 border border-line/40 bg-panel px-2 py-0.5 text-[10px] font-bold text-ink hover:border-acm"
+                      >
+                        Print ↗
+                      </Link>
+                    )}
                   </div>
                 ))}
               </div>

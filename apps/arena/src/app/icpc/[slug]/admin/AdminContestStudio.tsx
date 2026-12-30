@@ -97,7 +97,7 @@ import type {
   GlobalIcpcPolicyRoleSummary,
   PastJudgeContestOption,
 } from "./RolesAndNotificationsPanel";
-import { useStudioFlowPrefs } from "./use-studio-flow-prefs";
+import { useStudioFlowPrefs, useStudioWorkspacePrefs } from "./use-studio-flow-prefs";
 import { StudioSidebar } from "./StudioSidebar";
 import { BalloonPaletteBulkEditor } from "./BalloonPaletteBulkEditor";
 import {
@@ -109,6 +109,14 @@ import {
   DEFAULT_ICPC_SCALING_SETTINGS,
   type IcpcScalingSettings,
 } from "@/lib/icpc-scaling-settings-core";
+import {
+  buildQuickJumpItems,
+  getAvailableStudioStationIds,
+  isStudioWidgetVisible,
+  resolveStudioContextVisibility,
+  STUDIO_PRESET_MAP,
+  type QuickJumpItem,
+} from "@/lib/icpc-studio-prefs";
 import {
   STATUS_BADGE_STYLE,
   STATUS_BTN_ACTIVE,
@@ -122,10 +130,13 @@ import {
   type StudioTeam,
 } from "./_types";
 import { computeInfraHealthSummary } from "@/lib/icpc-infra-health";
+import { PinnedSafeguardsCard, PinnedWorkersSummaryCard } from "./_components/ControlRoomPinnedCards";
 import { HealthSummaryStrip } from "./_components/HealthSummaryStrip";
 import { LabCheckInGrid } from "./_components/LabCheckInGrid";
+import { StudioCustomizeModal } from "./_components/StudioCustomizeModal";
 import { StudioHeader } from "./_components/StudioHeader";
 import { StudioLiveClock } from "./_components/StudioLiveClock";
+import { StudioQuickJump } from "./_components/StudioQuickJump";
 
 function TabLoading({ label }: { label: string }) {
   return (
@@ -601,6 +612,39 @@ export function AdminContestStudio({
   ]);
 
   const { manualChecks } = useStudioFlowPrefs(contest.id);
+  const workspace = useStudioWorkspacePrefs();
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+
+  const hasAssignedLabsOrSeats = useMemo(
+    () => teams.some((t) => Boolean(t.lab?.trim() || t.seat?.trim())),
+    [teams],
+  );
+  const contextVis = useMemo(
+    () =>
+      resolveStudioContextVisibility({
+        participantMode: contest.participantMode,
+        hasAssignedLabsOrSeats,
+        showLabToolsOverride: workspace.prefs.showLabToolsOverride,
+      }),
+    [contest.participantMode, hasAssignedLabsOrSeats, workspace.prefs.showLabToolsOverride],
+  );
+  const effectiveTeamsView: TeamsSubTab =
+    !contextVis.showLabTools && teamsView === "checkin" ? "roster" : teamsView;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !e.isComposing && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        e.stopPropagation();
+        setCustomizeOpen(false);
+        setQuickJumpOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
   const [launchGateOpen, setLaunchGateOpen] = useState(false);
   const clockBaseMs = Math.max(serverNowMs, runnerServerNowMs);
   const [clockTick, setClockTick] = useState<{ baseMs: number; elapsedMs: number }>({
@@ -802,8 +846,10 @@ export function AdminContestStudio({
     }
   }
 
-  function syncSubTabUrl(tabName: StudioTab, nextSub: string) {
-    setPendingJump((prev) => ({ anchorId: null, nonce: prev.nonce }));
+  function syncSubTabUrl(tabName: StudioTab, nextSub: string, options?: { preservePendingJump?: boolean }) {
+    if (!options?.preservePendingJump) {
+      setPendingJump((prev) => ({ anchorId: null, nonce: prev.nonce }));
+    }
     try {
       const url = new URL(window.location.href);
       url.searchParams.set("tab", tabName);
@@ -835,28 +881,73 @@ export function AdminContestStudio({
     syncSubTabUrl("settings", nextSub);
   }
 
-  function jumpToStudioSection(targetTab: StudioTab, anchorId?: string, explicitInfraSub?: InfraSubTab) {
+  function jumpToStudioSection(
+    targetTab: StudioTab,
+    anchorId?: string,
+    explicitInfraSub?: InfraSubTab,
+    explicitSub?: string,
+  ) {
     const resolved = resolveLegacyStudioTarget(targetTab, anchorId, explicitInfraSub);
     selectTab(resolved.tab, resolved.infraSub ?? explicitInfraSub);
     const safeAnchor = resolved.anchorId;
+    let resolvedSubForUrl: string | null = null;
     if (safeAnchor === "studio-problems-import") {
       setProblemsView("import");
       setProblemDrawer("polygon");
+      resolvedSubForUrl = "import";
     }
-    if (safeAnchor === "studio-problems-list") setProblemsView("problemset");
-    if (safeAnchor === "studio-teams-import") setTeamsView("import");
-    if (safeAnchor === "studio-teams-roster") setTeamsView("roster");
-    if (safeAnchor === "studio-checkin") setTeamsView("checkin");
+    if (safeAnchor === "studio-problems-list") {
+      setProblemsView("problemset");
+      resolvedSubForUrl = "problemset";
+    }
+    if (safeAnchor === "studio-teams-import") {
+      setTeamsView("import");
+      resolvedSubForUrl = "import";
+    }
+    if (safeAnchor === "studio-teams-roster") {
+      setTeamsView("roster");
+      resolvedSubForUrl = "roster";
+    }
+    if (safeAnchor === "studio-checkin") {
+      setTeamsView("checkin");
+      resolvedSubForUrl = "checkin";
+    }
     if (safeAnchor === "studio-domjudge-ops") setDomjudgeOpsOpen(true);
     if (resolved.tab === "settings" && resolved.settingsSub) {
       setSettingsView(resolved.settingsSub);
+      resolvedSubForUrl = resolved.settingsSub;
     } else {
-      if (safeAnchor === "studio-schedule") setSettingsView("general");
-      if (safeAnchor === "studio-format-registration") setSettingsView("registration");
+      if (safeAnchor === "studio-schedule") {
+        setSettingsView("general");
+        resolvedSubForUrl = "general";
+      }
+      if (safeAnchor === "studio-format-registration") {
+        setSettingsView("registration");
+        resolvedSubForUrl = "registration";
+      }
       if (safeAnchor === "studio-domjudge-link" || safeAnchor === "studio-adjustments" || safeAnchor === "studio-balloon-rules") {
         setSettingsView("policy");
+        resolvedSubForUrl = "policy";
       }
-      if (safeAnchor === "studio-audit-log") setSettingsView("audit");
+      if (safeAnchor === "studio-audit-log") {
+        setSettingsView("audit");
+        resolvedSubForUrl = "audit";
+      }
+    }
+    if (!resolvedSubForUrl && explicitSub && resolved.tab !== "infra") {
+      if (resolved.tab === "problems") {
+        setProblemsView(explicitSub as ProblemsSubTab);
+        resolvedSubForUrl = explicitSub;
+      } else if (resolved.tab === "teams") {
+        setTeamsView(explicitSub as TeamsSubTab);
+        resolvedSubForUrl = explicitSub;
+      } else if (resolved.tab === "settings") {
+        setSettingsView(explicitSub as SettingsSubTab);
+        resolvedSubForUrl = explicitSub;
+      }
+    }
+    if (resolvedSubForUrl && resolved.tab !== "infra") {
+      syncSubTabUrl(resolved.tab, resolvedSubForUrl, { preservePendingJump: true });
     }
     if (safeAnchor) {
       setPendingJump((prev) => ({ anchorId: safeAnchor, nonce: prev.nonce + 1 }));
@@ -936,7 +1027,7 @@ export function AdminContestStudio({
   useEffect(() => {
     if (!confirmDangerAction && !pendingStatusChange && !launchGateOpen && !systemToolsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || pending) return;
+      if (e.key !== "Escape" || pending || customizeOpen || quickJumpOpen) return;
       if (confirmDangerAction) setConfirmDangerAction(null);
       if (pendingStatusChange) setPendingStatusChange(null);
       if (launchGateOpen) setLaunchGateOpen(false);
@@ -944,7 +1035,7 @@ export function AdminContestStudio({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending]);
+  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending, customizeOpen, quickJumpOpen]);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -2421,6 +2512,92 @@ export function AdminContestStudio({
     },
   });
 
+  const quickJumpItems = useMemo(
+    () =>
+      buildQuickJumpItems({
+        slug: contest.slug,
+        shortCode: contest.shortCode,
+        contestStatus: contest.status,
+        effectiveFrozen,
+        judgeBackend: infraHealth.backend,
+        canGlobalManage,
+        canOpenDomjudge,
+        showLabTools: contextVis.showLabTools,
+        contestModeSessionId: contest.contestModeSession?.id ?? null,
+        isNonProd,
+      }),
+    [
+      contest.slug,
+      contest.shortCode,
+      contest.status,
+      contest.contestModeSession?.id,
+      effectiveFrozen,
+      infraHealth.backend,
+      canGlobalManage,
+      canOpenDomjudge,
+      contextVis.showLabTools,
+      isNonProd,
+    ],
+  );
+
+  const availableStationIds = useMemo(
+    () =>
+      getAvailableStudioStationIds({
+        contestModeSessionId: contest.contestModeSession?.id ?? null,
+        canOpenDomjudge,
+        judgeBackend: infraHealth.backend,
+        isNonProd,
+      }),
+    [contest.contestModeSession?.id, canOpenDomjudge, infraHealth.backend, isNonProd],
+  );
+
+  function handleToggleLabTools() {
+    const next = !contextVis.showLabTools;
+    const defaultVal = !contextVis.isSoloOnlineDefault;
+    workspace.setShowLabToolsOverride(next === defaultVal ? null : next);
+    if (!next && tab === "teams" && teamsView === "checkin") {
+      selectTeamsSub("roster");
+    }
+  }
+
+  function handleQuickJumpSelect(item: QuickJumpItem) {
+    const target = item.target;
+    if (target.kind === "tab") {
+      if (target.tab === "infra") {
+        jumpToStudioSection("infra", target.anchorId, target.sub as InfraSubTab | undefined);
+      } else {
+        jumpToStudioSection(target.tab, target.anchorId, undefined, target.sub);
+      }
+      return;
+    }
+    if (target.kind === "link") {
+      if (target.external) {
+        window.open(target.href, "_blank", "noopener,noreferrer");
+      } else {
+        router.push(target.href);
+      }
+      return;
+    }
+    switch (target.actionId) {
+      case "customize":
+        setCustomizeOpen(true);
+        break;
+      case "walk_in":
+        selectTab("teams");
+        setWalkInOpen(true);
+        break;
+      case "freeze_or_lifecycle":
+        triggerPrimaryLifecycleCta();
+        break;
+      case "health_check":
+        void runHealthCheck();
+        break;
+      case "toggle_lab_tools":
+        handleToggleLabTools();
+        break;
+    }
+  }
+
   return (
     <div data-wide-workspace="true" className="space-y-4 pb-8">
       {/* Slim Command Bar */}
@@ -2432,6 +2609,11 @@ export function AdminContestStudio({
         showFlowPreLaunch={showFlowPreLaunch}
         systemToolsOpen={systemToolsOpen}
         onToggleSystemTools={() => setSystemToolsOpen((v) => !v)}
+        workspacePresetLabel={
+          workspace.prefs.preset === "simple" ? undefined : STUDIO_PRESET_MAP[workspace.prefs.preset].shortLabel
+        }
+        onOpenCustomize={() => setCustomizeOpen(true)}
+        onOpenQuickJump={() => setQuickJumpOpen(true)}
         infraTone={infraHealth.tone}
         lockdownOn={lockdownOn}
         pending={pending}
@@ -2635,6 +2817,10 @@ export function AdminContestStudio({
           infraAlertTone={infraHealth.tone}
           contestDayModeActive={contestDayMode.enabled}
           isNonProd={isNonProd}
+          workspacePrefs={workspace.prefs}
+          showLabTools={contextVis.showLabTools}
+          isSoloOnlineDefault={contextVis.isSoloOnlineDefault}
+          onToggleLabTools={handleToggleLabTools}
         />
 
         <div className="min-w-0 flex-1 space-y-6">
@@ -2809,7 +2995,7 @@ export function AdminContestStudio({
           : null;
 
         return (
-          <div className="space-y-6">
+          <div className={workspace.prefs.compactDensity ? "space-y-3" : "space-y-5"}>
             {/* Hero Live Status & Clock Control Center */}
             <section id="studio-live-controls" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -3358,23 +3544,67 @@ export function AdminContestStudio({
               initialDomjudge={domjudge}
               liveTelemetry={liveTelemetry}
               onOpenAuditLog={() => jumpToStudioSection("settings", "studio-audit-log")}
+              showQueues={isStudioWidgetVisible(workspace.prefs, "queues")}
+              showAttendance={isStudioWidgetVisible(workspace.prefs, "attendance")}
+              showLabTools={contextVis.showLabTools}
+              compactDensity={workspace.prefs.compactDensity}
             />
 
             {/* Compact Infrastructure & Judging Health Strip (full panels live in Infra & Judging tab) */}
-            <HealthSummaryStrip
-              health={infraHealth}
-              domjudgeConfigured={domjudge.configured}
-              contestDayMode={contestDayMode}
-              lockdownOn={lockdownOn}
-              prodDeployPaused={prodDeployPaused}
-              livePollStore={livePollStore}
-              onInspectInfra={(sub, anchorId) => {
-                jumpToStudioSection("infra", anchorId, sub);
-              }}
-            />
+            {isStudioWidgetVisible(workspace.prefs, "health") && (
+              <HealthSummaryStrip
+                health={infraHealth}
+                domjudgeConfigured={domjudge.configured}
+                contestDayMode={contestDayMode}
+                lockdownOn={lockdownOn}
+                prodDeployPaused={prodDeployPaused}
+                livePollStore={livePollStore}
+                onInspectInfra={(sub, anchorId) => {
+                  jumpToStudioSection("infra", anchorId, sub);
+                }}
+              />
+            )}
+
+            {/* Optional Pinned Infra / Ops Summary Cards */}
+            {(() => {
+              const showWorkersCard = isStudioWidgetVisible(workspace.prefs, "workersSummary");
+              const showSafeguardsCard = canGlobalManage && isStudioWidgetVisible(workspace.prefs, "safeguards");
+              if (!showWorkersCard && !showSafeguardsCard) return null;
+              return (
+                <div className={`grid ${workspace.prefs.compactDensity ? "gap-3" : "gap-5"} ${showWorkersCard && showSafeguardsCard ? "xl:grid-cols-2" : "grid-cols-1"}`}>
+                  {showWorkersCard && (
+                    <PinnedWorkersSummaryCard
+                      backend={infraHealth.backend}
+                      workerFleet={workerFleet}
+                      nativeEngine={nativeEngine}
+                      onInspectInfra={(sub, anchorId) => jumpToStudioSection("infra", anchorId, sub)}
+                    />
+                  )}
+                  {showSafeguardsCard && (
+                    <PinnedSafeguardsCard
+                      contestDayMode={contestDayMode}
+                      lockdownOn={lockdownOn}
+                      prodDeployPaused={prodDeployPaused}
+                      protectionMode={protectionMode}
+                      onInspectInfra={(sub, anchorId) => jumpToStudioSection("infra", anchorId, sub)}
+                    />
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Row 2: Live Announcements + Private Hall Projector */}
-            <div className="grid gap-6 xl:grid-cols-2">
+            {(isStudioWidgetVisible(workspace.prefs, "announcements") ||
+              isStudioWidgetVisible(workspace.prefs, "projector")) && (
+            <div
+              className={`grid ${workspace.prefs.compactDensity ? "gap-4" : "gap-6"} ${
+                isStudioWidgetVisible(workspace.prefs, "announcements") &&
+                isStudioWidgetVisible(workspace.prefs, "projector")
+                  ? "xl:grid-cols-2"
+                  : "grid-cols-1"
+              }`}
+            >
+              {isStudioWidgetVisible(workspace.prefs, "announcements") && (
               <section className="border-2 border-line bg-panel p-6 space-y-4">
                 <div>
                   <h2 className="font-pixel text-sm text-title">PINNED PRIVATE ANNOUNCEMENTS</h2>
@@ -3461,7 +3691,9 @@ export function AdminContestStudio({
                   </div>
                 )}
               </section>
+              )}
 
+              {isStudioWidgetVisible(workspace.prefs, "projector") && (
               <section id="studio-projector" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -3539,10 +3771,12 @@ export function AdminContestStudio({
                 </div>
 
                 <p className="border-t border-line/20 pt-3 font-term text-sm text-ink/70">
-                  Use the <strong>Stations &amp; Tools</strong> sidebar links for Contest Hub, Judge Console, Balloon Runner, Print Queue, Seat Map, and Ceremony Resolver.
+                  Use the <strong>Live Stations</strong> sidebar links (or press <kbd className="rounded-[2px] border border-line-soft bg-surface px-1 py-0 font-mono text-[11px]">⌘K</kbd>) for Contest Hub, Judge Console, and Ceremony Resolver.
                 </p>
               </section>
+              )}
             </div>
+            )}
 
           </div>
         );
@@ -4802,14 +5036,16 @@ export function AdminContestStudio({
           {/* Sub-View Bar */}
           <SubTabs
             label="Teams & Seats sections"
-            activeId={teamsView}
+            activeId={effectiveTeamsView}
             onChange={selectTeamsSub}
             tabIdPrefix="teams-tab"
             panelIdPrefix="teams-panel"
             tabs={[
               { id: "roster", icon: "📋", label: "Roster", count: teams.length },
               { id: "import", icon: "➕", label: "Add / Import" },
-              { id: "checkin", icon: "🪑", label: "Lab Check-In" },
+              ...(contextVis.showLabTools
+                ? [{ id: "checkin" as const, icon: "🪑", label: "Lab Check-In" }]
+                : []),
             ]}
             trailing={
               <>
@@ -4820,9 +5056,9 @@ export function AdminContestStudio({
                   aria-expanded={walkInOpen}
                   onClick={() => setWalkInOpen((v) => !v)}
                 >
-                  {walkInOpen ? "✕ Close Walk-In" : "+ Walk-In & Print"}
+                  {walkInOpen ? "✕ Close Walk-In" : contextVis.showLabTools ? "+ Walk-In & Print" : "+ Quick Add"}
                 </Button>
-                {teams.length > 0 && (
+                {contextVis.showLabTools && teams.length > 0 && (
                   <ButtonLink
                     href={`/icpc/${encodeURIComponent(contest.slug)}/print`}
                     variant="primary"
@@ -4904,7 +5140,7 @@ export function AdminContestStudio({
           )}
 
           {/* Forms Importer + CSV Importer */}
-          {teamsView === "import" && (
+          {effectiveTeamsView === "import" && (
           <div id="teams-panel-import" role="tabpanel" aria-labelledby="teams-tab-import">
           <div id="studio-teams-import" className="scroll-mt-24 grid gap-6 xl:grid-cols-2">
             <form
@@ -5284,7 +5520,7 @@ export function AdminContestStudio({
           )}
 
           {/* Live Lab Check-In Desk Grid */}
-          {teamsView === "checkin" && (
+          {effectiveTeamsView === "checkin" && contextVis.showLabTools && (
             <div id="teams-panel-checkin" role="tabpanel" aria-labelledby="teams-tab-checkin">
             {teams.length > 0 ? (
               <LabCheckInGrid
@@ -5302,7 +5538,7 @@ export function AdminContestStudio({
           )}
 
           {/* Roster Table */}
-          {teamsView === "roster" && (
+          {effectiveTeamsView === "roster" && (
           <div id="teams-panel-roster" role="tabpanel" aria-labelledby="teams-tab-roster">
           <div id="studio-teams-roster" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
             {(nativeEngine?.judgeBackend ?? contest.judgeBackend) !== "native" &&
@@ -6338,12 +6574,26 @@ export function AdminContestStudio({
           {/* Balloon Delivery Rules, Team Penalty Adjustments & Judge Policy (under Penalties & Policy) */}
           {settingsView === "policy" && (
           <div id="settings-panel-policy" role="tabpanel" aria-labelledby="settings-tab-policy" className="space-y-5">
-          <BalloonRulesCard
-            contestSlug={contest.slug}
-            initialRules={contest.balloonRules}
-            pending={pending}
-            onRunAction={runAction}
-          />
+          {contextVis.showLabTools ? (
+            <BalloonRulesCard
+              contestSlug={contest.slug}
+              initialRules={contest.balloonRules}
+              pending={pending}
+              onRunAction={runAction}
+            />
+          ) : (
+            <Card id="studio-balloon-rules" padding="sm" className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-bold uppercase text-title">🎈 Onsite Balloon Delivery Rules</p>
+                <p className="text-xs text-ink/70">
+                  Hidden by default for solo/online contests without assigned lab seats.
+                </p>
+              </div>
+              <Button type="button" variant="secondary" size="sm" onClick={handleToggleLabTools}>
+                Show onsite lab tools
+              </Button>
+            </Card>
+          )}
           <section id="studio-adjustments" className="scroll-mt-24 rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div>
               <h2 className="font-pixel text-sm text-title">TEAM PENALTY &amp; STANDINGS ADJUSTMENTS</h2>
@@ -7033,6 +7283,40 @@ export function AdminContestStudio({
           onTeamUpdated={() => router.refresh()}
         />
       )}
+
+      <StudioCustomizeModal
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        prefs={workspace.prefs}
+        isSoloOnlineDefault={contextVis.isSoloOnlineDefault}
+        showLabTools={contextVis.showLabTools}
+        canGlobalManage={canGlobalManage}
+        availableStationIds={availableStationIds}
+        onApplyPreset={workspace.applyPreset}
+        onResetToPreset={() => {
+          workspace.resetToPreset();
+          if (contextVis.isSoloOnlineDefault && tab === "teams" && teamsView === "checkin") {
+            selectTeamsSub("roster");
+          }
+        }}
+        onToggleWidget={workspace.toggleWidget}
+        onToggleStation={workspace.toggleStation}
+        onSetCompactDensity={workspace.setCompactDensity}
+        onSetShowLabToolsOverride={(override) => {
+          workspace.setShowLabToolsOverride(override);
+          const nextShow = override ?? !contextVis.isSoloOnlineDefault;
+          if (!nextShow && tab === "teams" && teamsView === "checkin") {
+            selectTeamsSub("roster");
+          }
+        }}
+      />
+
+      <StudioQuickJump
+        open={quickJumpOpen}
+        onClose={() => setQuickJumpOpen(false)}
+        items={quickJumpItems}
+        onSelect={handleQuickJumpSelect}
+      />
     </div>
   );
 }
