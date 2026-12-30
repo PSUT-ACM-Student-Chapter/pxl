@@ -6,6 +6,8 @@ import { db, users, wrappedSnapshots } from "@/db";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
+import { findMemberByHandleAlias } from "@/lib/cf-handles";
+import { buildCanonicalHandleRedirect } from "@/lib/cf-handles-rules";
 import { SITE } from "@/lib/discord";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { canViewEdition, getOrBuildPersonalWrapped, getWrappedEdition, markWrappedViewed } from "@/lib/wrapped";
@@ -14,7 +16,12 @@ import { PersonalWrappedClient } from "./PersonalWrappedClient";
 export async function generateMetadata({ params }: { params: Promise<{ year: string; handle: string }> }): Promise<Metadata> {
   const { year: yearStr, handle } = await params;
   const year = Number(yearStr);
-  const decoded = decodeURIComponent(handle);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(handle);
+  } catch {
+    return { title: "PXL Rewind" };
+  }
   if (!Number.isInteger(year) || decoded.toLowerCase() === "me") return { title: "PXL Rewind" };
   return {
     title: `${decoded} · PXL Rewind ${year}`,
@@ -39,7 +46,12 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
   const canManage = policy.can("club.wrapped");
   if (!canViewEdition(edition, viewer, canManage)) notFound();
 
-  const decoded = decodeURIComponent(rawHandle).trim();
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawHandle).trim();
+  } catch {
+    notFound();
+  }
 
   // Convenience shortcut: /wrapped/2026/me → redirects to viewer's own handle (or sign-in)
   if (decoded.toLowerCase() === "me") {
@@ -55,6 +67,13 @@ export default async function PersonalWrappedPage({ params }: { params: Promise<
     .limit(1);
 
   if (!member?.cfHandle) {
+    const alias = await findMemberByHandleAlias(decoded);
+    if (alias && !alias.banned && !alias.testExpiresAt) {
+      const isAliasPrivileged = canManage || Boolean(viewer?.isAdmin || viewer?.isDeveloper);
+      if (!alias.hidden || viewer?.id === alias.id || isAliasPrivileged) {
+        redirect(buildCanonicalHandleRedirect(`/wrapped/${year}`, alias.cfHandle));
+      }
+    }
     redirect(`/wrapped/${year}/claim/${encodeURIComponent(decoded)}`);
   }
 

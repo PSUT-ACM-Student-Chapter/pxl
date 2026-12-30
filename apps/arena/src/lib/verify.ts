@@ -1,7 +1,9 @@
 import "server-only";
 import { and, eq, sql } from "drizzle-orm";
-import { db, handleChecks, problems, ratingChanges, solves, users } from "@/db";
+import { db, handleChecks, problems, ratingChanges, solves, userCfHandleAliases, users } from "@/db";
 import * as cf from "./cf";
+import { isPgUniqueViolation, syncAliasesOnHandleChange } from "./cf-handles";
+import { isSameAccountHandleVerification } from "./cf-handles-rules";
 import { clearAutoBadges } from "./badges";
 import { trackServer } from "./posthog-server";
 import { handleTaken, syncProblems } from "./sync";
@@ -70,7 +72,7 @@ export async function startHandleCheck(
   return { ok: true };
 }
 
-/** Step 2: look for that compile error; on success link the handle and wipe the old handle's data. */
+/** Step 2: look for that compile error; on success link the handle (preserving history on same-account CF renames). */
 export async function confirmHandleCheck(userId: string, opts?: VerifyTrackOpts): Promise<CheckResult> {
   const [check] = await db.select().from(handleChecks).where(eq(handleChecks.userId, userId));
   if (!check) {
@@ -129,51 +131,143 @@ export async function confirmHandleCheck(userId: string, opts?: VerifyTrackOpts)
     return { ok: false, status: "taken", error: "That handle was just linked to another account." };
   }
 
-  const claimOutcome = await db.transaction(async (tx): Promise<"claimed" | "already_linked" | "cancelled"> => {
-    // Claim the exact active check atomically before touching users/solves so a concurrent
-    // confirmCheck + pollHandleCheck or handle switch cannot link an abandoned handle or wipe solves.
-    const removed = await tx
-      .delete(handleChecks)
-      .where(
-        and(
-          eq(handleChecks.userId, userId),
-          eq(handleChecks.handle, check.handle),
-          eq(handleChecks.startedAt, check.startedAt),
-        ),
-      )
-      .returning({ userId: handleChecks.userId });
-    if (removed.length === 0) {
-      const [current] = await tx
-        .select({ cfHandleLower: users.cfHandleLower })
+  // Detect whether this re-link is a Codeforces handle rename of the exact same account
+  // (e.g. annual New Year Magic rename) so we preserve solves, rating history, and badges.
+  const [prevUser] = await db
+    .select({ cfHandle: users.cfHandle, cfHandleLower: users.cfHandleLower })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+
+  let verifiedSameAccountRename = false;
+  const checkLower = check.handle.toLowerCase();
+  if (prevUser?.cfHandle) {
+    const prevLower = prevUser.cfHandle.toLowerCase();
+    if (prevLower === checkLower) {
+      verifiedSameAccountRename = true;
+    } else {
+      try {
+        const [resolved] = await cf.userInfo([prevUser.cfHandle], { checkHistoricHandles: true });
+        if (resolved?.handle.toLowerCase() === checkLower) {
+          verifiedSameAccountRename = true;
+        }
+      } catch (e) {
+        // Only treat an unresolvable/deleted old handle as a different account; never wipe
+        // solves/ratings on a transient Codeforces outage or timeout.
+        if (!cf.missingHandle(e)) {
+          if (!opts?.silentPoll) {
+            trackServer(userId, "handle_verification_failed", { stage: "confirm", reason: "cf_down" }, opts);
+          }
+          return { ok: false, status: "cf_down", error: "Codeforces didn't answer. Try again in a minute." };
+        }
+      }
+    }
+  }
+
+  let claimResult: {
+    outcome: "claimed" | "already_linked" | "cancelled" | "taken";
+    preservedHistory: boolean;
+  };
+  try {
+    claimResult = await db.transaction(async (tx) => {
+      // Re-check uniqueness inside the transaction so a concurrent claim during CF HTTP calls cannot throw 23505.
+      const [otherOwner] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.cfHandleLower, checkLower), sql`${users.id} <> ${userId}`))
+        .limit(1);
+      if (otherOwner) return { outcome: "taken" as const, preservedHistory: false };
+
+      // Claim the exact active check atomically before touching users/solves so a concurrent
+      // confirmCheck + pollHandleCheck or handle switch cannot link an abandoned handle or wipe solves.
+      const removed = await tx
+        .delete(handleChecks)
+        .where(
+          and(
+            eq(handleChecks.userId, userId),
+            eq(handleChecks.handle, check.handle),
+            eq(handleChecks.startedAt, check.startedAt),
+          ),
+        )
+        .returning({ userId: handleChecks.userId });
+      if (removed.length === 0) {
+        const [current] = await tx
+          .select({ cfHandleLower: users.cfHandleLower })
+          .from(users)
+          .where(eq(users.id, userId))
+          .limit(1);
+        return {
+          outcome: current?.cfHandleLower === checkLower ? ("already_linked" as const) : ("cancelled" as const),
+          preservedHistory: false,
+        };
+      }
+
+      // Re-read current handle inside tx so concurrent sync auto-migration preserves history
+      // while concurrent admin unlink still triggers a clean link.
+      const [currentUser] = await tx
+        .select({ cfHandle: users.cfHandle, cfHandleLower: users.cfHandleLower })
         .from(users)
         .where(eq(users.id, userId))
         .limit(1);
-      return current?.cfHandleLower === check.handle.toLowerCase() ? "already_linked" : "cancelled";
-    }
 
-    await tx
-      .update(users)
-      .set({
-        cfHandle: check.handle,
-        cfHandleLower: check.handle.toLowerCase(),
-        cfVerifiedAt: new Date(),
-        cfLastSubmissionId: null,
-        cfSyncedAt: null,
-        lastSolvedAt: null,
-      })
-      .where(eq(users.id, userId));
-    // Relinking starts from a clean slate; the import brings back this handle's history.
-    await tx.delete(solves).where(eq(solves.userId, userId));
-    await tx.delete(ratingChanges).where(eq(ratingChanges.userId, userId));
-    return "claimed";
-  });
-  if (claimOutcome === "already_linked") {
+      const preserve = isSameAccountHandleVerification({
+        prevHandle: prevUser?.cfHandle,
+        currentHandle: currentUser?.cfHandle,
+        targetHandle: check.handle,
+        verifiedSameAccountRename,
+      });
+
+      if (preserve) {
+        await tx
+          .update(users)
+          .set({
+            cfHandle: check.handle,
+            cfHandleLower: checkLower,
+            cfVerifiedAt: new Date(),
+          })
+          .where(eq(users.id, userId));
+        await syncAliasesOnHandleChange(tx, userId, currentUser?.cfHandle, currentUser?.cfHandleLower, check.handle);
+        return { outcome: "claimed" as const, preservedHistory: true };
+      }
+
+      await tx
+        .update(users)
+        .set({
+          cfHandle: check.handle,
+          cfHandleLower: checkLower,
+          cfVerifiedAt: new Date(),
+          cfLastSubmissionId: null,
+          cfSyncedAt: null,
+          lastSolvedAt: null,
+        })
+        .where(eq(users.id, userId));
+      // Switching to a different Codeforces account: drop previous aliases and start from a clean slate.
+      await tx.delete(userCfHandleAliases).where(eq(userCfHandleAliases.userId, userId));
+      await tx.delete(userCfHandleAliases).where(eq(userCfHandleAliases.handleLower, checkLower));
+      await tx.delete(solves).where(eq(solves.userId, userId));
+      await tx.delete(ratingChanges).where(eq(ratingChanges.userId, userId));
+      return { outcome: "claimed" as const, preservedHistory: false };
+    });
+  } catch (err) {
+    if (isPgUniqueViolation(err)) {
+      trackServer(userId, "handle_verification_failed", { stage: "confirm", reason: "taken" }, opts);
+      return { ok: false, status: "taken", error: "That handle was just linked to another account." };
+    }
+    throw err;
+  }
+  if (claimResult.outcome === "taken") {
+    trackServer(userId, "handle_verification_failed", { stage: "confirm", reason: "taken" }, opts);
+    return { ok: false, status: "taken", error: "That handle was just linked to another account." };
+  }
+  if (claimResult.outcome === "already_linked") {
     return { ok: true, claimed: false };
   }
-  if (claimOutcome === "cancelled") {
+  if (claimResult.outcome === "cancelled") {
     return { ok: false, status: "no_check", error: "No check in progress. Start again." };
   }
-  await clearAutoBadges(userId);
+  if (!claimResult.preservedHistory) {
+    await clearAutoBadges(userId);
+  }
   // Points from the old TLE bot, if this handle had any.
   const claimedTle = await claimTleFor(userId).catch((e) => {
     console.error("tle claim failed", e);

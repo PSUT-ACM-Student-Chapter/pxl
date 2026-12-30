@@ -132,10 +132,13 @@ export function missingHandle(err: unknown) {
   return m?.[1] ?? null;
 }
 
-/** Profiles for many handles in one call (Codeforces accepts a few hundred). */
-export async function userInfo(handles: string[]) {
+/** Profiles for many handles in one call (Codeforces accepts a few hundred). Resolves historic renamed handles by default. */
+export async function userInfo(handles: string[], opts?: { checkHistoricHandles?: boolean }) {
   if (!handles.length) return [];
-  return call<CfUser[]>("user.info", { handles: handles.join(";") });
+  return call<CfUser[]>("user.info", {
+    handles: handles.join(";"),
+    checkHistoricHandles: opts?.checkHistoricHandles ?? true,
+  });
 }
 
 /** A member's submissions, newest first. Signed with their API key when given (private groups/gyms). */

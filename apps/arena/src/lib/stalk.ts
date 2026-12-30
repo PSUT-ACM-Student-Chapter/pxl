@@ -79,7 +79,15 @@ export async function stalk(handle: string): Promise<StalkResult> {
 
   const job: Promise<StalkResult> = (async () => {
     try {
-      const [info] = await cf.userInfo([handle]);
+      const [info] = await cf.userInfo([handle], { checkHistoricHandles: false });
+      const [existing] = await db
+        .select({ hidden: users.hidden, banned: users.banned })
+        .from(users)
+        .where(eq(users.cfHandleLower, info.handle.toLowerCase()))
+        .limit(1);
+      if (existing && (existing.hidden || existing.banned)) {
+        return { error: `No Codeforces user called "${handle}".` };
+      }
       const subs = await cf.userStatus(info.handle);
       const ordered = [...subs].filter((x) => x.problem.contestId).sort((a, b) => a.creationTimeSeconds - b.creationTimeSeconds);
       const first = new Map<string, Solve>();

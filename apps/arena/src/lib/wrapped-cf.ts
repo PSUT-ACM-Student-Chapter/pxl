@@ -2,6 +2,7 @@ import "server-only";
 import { and, asc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { db, users, wrappedCfRoster } from "@/db";
 import * as cf from "./cf";
+import { pairBatchUserInfo } from "./cf-handles-rules";
 import { setKv, tryLock, unlock } from "./kv";
 import { summarizeCfYear } from "./wrapped-cf-stats";
 import type { CfYearSummary } from "./wrapped-types";
@@ -192,11 +193,15 @@ export async function syncWrappedCfBatch(
       return { synced: 0, failed: 0, remaining: 0, total, errors: [] };
     }
 
-    // Batch user.info in a single CF API call first.
+    // Batch user.info in a single CF API call first (paired positionally so renamed handles still hit the batch map).
     const infoMap = new Map<string, cf.CfUser>();
     try {
       const infos = await cf.userInfo(batchRows.map((r) => r.handle));
-      for (const u of infos) infoMap.set(u.handle.toLowerCase(), u);
+      const paired = pairBatchUserInfo(
+        batchRows.map((r) => ({ cfHandle: r.handle, handleLower: r.handleLower })),
+        infos,
+      );
+      for (const { member, info } of paired) infoMap.set(member.handleLower, info);
     } catch {
       // Some handle in the batch may be invalid/renamed; fall back to individual calls below.
     }

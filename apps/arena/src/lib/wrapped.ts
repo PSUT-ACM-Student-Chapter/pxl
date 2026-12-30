@@ -30,6 +30,7 @@ import {
 import { getArenaRatingConfig } from "./arena-rating";
 import { summarizeArenaRatingYear } from "./arena-rating-rules";
 import { bustTag, cached } from "./cache";
+import { findMemberByHandleAlias } from "./cf-handles";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
 import { buildClubBotAndPetsSummary, buildPersonalBotAndPetsInsights, leaderboardChecksCount } from "./wrapped-bot-parse";
@@ -2478,6 +2479,11 @@ export async function getClaimTeaser(year: number, rawHandle: string) {
 
   if (member?.cfHandle) {
     return { kind: "member" as const, handle: member.cfHandle, hidden: member.hidden };
+  }
+
+  const alias = await findMemberByHandleAlias(handleLower);
+  if (alias && !alias.banned && !alias.testExpiresAt) {
+    return { kind: "member" as const, handle: alias.cfHandle, hidden: alias.hidden };
   }
 
   const [roster] = await db

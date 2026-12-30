@@ -5,7 +5,7 @@ import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { z } from "zod";
-import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, users } from "@/db";
+import { allowlist, allowlistInvites, clubBadges, dailyProblems, dailySolves, db, duels, kv, memberKinds, minidivs, ratingChanges, semesterHeads, solves, trackTrainers, tracks, userBadges, userCfHandleAliases, users } from "@/db";
 import { logAdmin, saveAnnouncement, saveContestFilterAsAdmin, saveGlobalHomeLayoutAsAdmin, saveSetupOrderAsAdmin, setContestOverrideAsAdmin } from "@/lib/admin";
 import { CONTEST_KEY_RE, MAX_DURATION_HOURS_MAX, MAX_DURATION_HOURS_MIN, parsePatternsText } from "@/lib/contest-filter";
 import { generateInviteCode } from "@/lib/invites";
@@ -425,6 +425,7 @@ export async function updateMember(form: FormData) {
         .update(users)
         .set({ cfHandle: null, cfHandleLower: null, cfVerifiedAt: null, cfRating: null, cfMaxRating: null, cfRank: null, cfAvatar: null, cfLastSubmissionId: null, cfSyncedAt: null, lastSolvedAt: null })
         .where(eq(users.id, id));
+      await tx.delete(userCfHandleAliases).where(eq(userCfHandleAliases.userId, id));
       await tx.delete(solves).where(eq(solves.userId, id));
       await tx.delete(ratingChanges).where(eq(ratingChanges.userId, id));
     });
