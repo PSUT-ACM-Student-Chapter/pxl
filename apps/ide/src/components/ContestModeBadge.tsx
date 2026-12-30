@@ -35,6 +35,7 @@ export function ContestModeBadge({
   arenaOrigin,
   returnOrigin,
   user,
+  authPending = false,
   syncStatus = "idle",
   lastSyncedAt,
   workspaceAccess = "full",
@@ -49,6 +50,7 @@ export function ContestModeBadge({
   arenaOrigin: string;
   returnOrigin?: string | null;
   user: ArenaUser | null;
+  authPending?: boolean;
   syncStatus?: CloudSyncStatus;
   lastSyncedAt?: number | null;
   workspaceAccess?: "full" | "read_only" | "hidden";
@@ -144,11 +146,12 @@ export function ContestModeBadge({
             aria-expanded={open}
             aria-controls={open ? popoverId : undefined}
             onClick={() => setOpen((v) => !v)}
-            className="inline-flex h-8 items-center gap-1.5 border-2 border-phosphor/60 bg-phosphor/10 px-2 font-mono text-xs text-paper hover:border-phosphor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber"
+            className="inline-flex h-8 items-center gap-1 border-2 border-phosphor/60 bg-phosphor/10 px-1.5 font-mono text-xs text-paper hover:border-phosphor focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber sm:gap-1.5 sm:px-2"
             title={syncBadge ? `${user.handle ?? user.name} — ${syncBadge.title}` : `Verified Arena account: ${user.handle ?? user.name}`}
           >
-            <span className="inline-block h-2 w-2 rounded-full bg-phosphor" aria-hidden />
-            <span className="max-w-20 truncate sm:max-w-28">{user.handle ? `@${user.handle}` : user.name}</span>
+            <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-phosphor" aria-hidden />
+            <span className="hidden truncate sm:inline sm:max-w-20 lg:max-w-28">{user.handle ? `@${user.handle}` : user.name}</span>
+            <span className="sr-only sm:hidden">{user.handle ? `@${user.handle}` : user.name}</span>
             {syncBadge && (
               <>
                 <CloudSyncIcon
@@ -166,11 +169,11 @@ export function ContestModeBadge({
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Open ${user.handle ? `@${user.handle}` : user.name} on PXL Arena (opens in new tab)`}
-              className="inline-flex items-center gap-1.5 px-2 hover:text-phosphor focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber"
+              className="hidden items-center gap-1.5 px-2 hover:text-phosphor focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber sm:inline-flex"
               title={`Open ${user.handle ? `@${user.handle}` : user.name} on PXL Arena`}
             >
               <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-phosphor" aria-hidden />
-              <span className="max-w-20 truncate sm:max-w-28">{user.handle ? `@${user.handle}` : user.name}</span>
+              <span className="max-w-20 truncate lg:max-w-28">{user.handle ? `@${user.handle}` : user.name}</span>
               <span aria-hidden className="text-[10px] opacity-75">↗</span>
             </a>
             <button
@@ -180,9 +183,10 @@ export function ContestModeBadge({
               aria-expanded={open}
               aria-controls={open ? popoverId : undefined}
               aria-label={syncButtonLabel}
-              className="inline-flex min-w-7 items-center justify-center gap-1 border-l border-phosphor/40 px-1.5 hover:bg-phosphor/20 pointer-coarse:min-w-10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber"
-              title={syncBadge ? syncBadge.title : "Cloud sync & Arena account options"}
+              className="inline-flex min-w-8 items-center justify-center gap-1 px-1.5 hover:bg-phosphor/20 pointer-coarse:min-w-9 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-amber sm:min-w-7 sm:border-l sm:border-phosphor/40"
+              title={syncBadge ? `${user.handle ? `@${user.handle}` : user.name} — ${syncBadge.title}` : "Cloud sync & Arena account options"}
             >
+              <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-phosphor sm:hidden" aria-hidden />
               {syncBadge && (
                 <CloudSyncIcon
                   status={workspaceAccess === "full" ? syncStatus : "idle"}
@@ -193,15 +197,20 @@ export function ContestModeBadge({
             </button>
           </div>
         )
+      ) : authPending ? (
+        <span
+          aria-hidden="true"
+          className="inline-flex h-8 w-[4.25rem] shrink-0 border-2 border-paper/20 bg-paper/5 lg:w-[7.5rem]"
+        />
       ) : (
         <a
           href={launchUrl}
           onClick={onBeforeSignIn}
-          className="inline-flex h-8 items-center gap-1.5 border-2 border-paper/40 px-2 font-mono text-xs text-paper/85 hover:border-phosphor hover:text-phosphor"
+          className="inline-flex h-8 items-center gap-1.5 border-2 border-paper/40 px-1.5 font-mono text-xs text-paper/85 hover:border-phosphor hover:text-phosphor lg:px-2"
           title="Sign in with your PXL Arena account to sync your files across devices"
         >
-          <span className="sm:hidden">Sign In</span>
-          <span className="hidden sm:inline">Arena Sign-In</span>
+          <span className="lg:hidden">Sign In</span>
+          <span className="hidden lg:inline">Arena Sign-In</span>
         </a>
       )}
 

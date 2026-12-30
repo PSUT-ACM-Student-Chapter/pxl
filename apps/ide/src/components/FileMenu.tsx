@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { THEMES, type ThemeId, applyTheme, currentTheme } from "@/lib/themes";
 import { useVimMode } from "@/lib/vim-mode";
 
@@ -8,6 +8,15 @@ import { useVimMode } from "@/lib/vim-mode";
 //   - FileMenu: file operations (new, upload, share, download, reset, trash)
 //   - ThemeMenu: Light / Dark color themes
 //   - PrefsMenu: starter template defaults, auto-start timer, and shortcuts
+
+const DROPDOWN_SM_WIDTH = {
+  "w-52": "sm:w-52",
+  "w-60": "sm:w-60",
+  "w-64": "sm:w-64",
+  "w-72": "sm:w-72",
+} as const;
+
+type DropdownWidth = keyof typeof DROPDOWN_SM_WIDTH;
 
 function Dropdown({
   label,
@@ -21,18 +30,25 @@ function Dropdown({
   label: React.ReactNode;
   ariaLabel: string;
   align?: "left" | "right";
-  width?: string;
+  width?: DropdownWidth;
   triggerClassName?: string;
   onOpen?: () => void;
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
 
   useEffect(() => {
     if (!open) return;
     const outside = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", esc);
     return () => {
@@ -44,6 +60,7 @@ function Dropdown({
   return (
     <div ref={box} className="relative shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => {
           if (!open) onOpen?.();
@@ -51,19 +68,21 @@ function Dropdown({
         }}
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         aria-label={ariaLabel}
         className={
           triggerClassName ??
-          `inline-flex h-8 items-center gap-1 px-2 font-term text-lg hover:text-phosphor ${open ? "text-phosphor" : ""}`
+          `inline-flex h-8 min-w-7 items-center justify-center gap-1 px-1.5 font-term text-lg hover:text-phosphor pointer-coarse:min-w-9 sm:min-w-0 lg:px-2 ${open ? "text-phosphor" : ""}`
         }
       >
         {label}
       </button>
       {open && (
         <div
+          id={menuId}
           role="menu"
           aria-label={ariaLabel}
-          className={`absolute top-full ${align === "right" ? "right-0" : "left-0"} z-50 mt-1 max-h-[80dvh] ${width} overflow-y-auto border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)]`}
+          className={`fixed inset-x-2 top-12 z-50 max-h-[80dvh] overflow-y-auto border-[3px] border-line bg-panel py-1 text-ink shadow-[4px_4px_0_0_var(--color-shadow)] sm:absolute sm:inset-x-auto sm:top-full sm:mt-1 ${align === "right" ? "sm:right-0" : "sm:left-0"} ${DROPDOWN_SM_WIDTH[width]} sm:max-w-[calc(100vw-1rem)]`}
         >
           {children(() => setOpen(false))}
         </div>
@@ -73,7 +92,7 @@ function Dropdown({
 }
 
 const ITEM =
-  "flex w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-sm hover:bg-acm hover:text-white focus-visible:bg-acm focus-visible:text-white focus-visible:outline-none";
+  "flex min-h-9 w-full items-center gap-2 px-3 py-1.5 text-left font-mono text-sm hover:bg-acm hover:text-white focus-visible:bg-acm focus-visible:text-white focus-visible:outline-none sm:min-h-8";
 const KBD = "ml-auto font-mono text-[11px] opacity-60";
 
 export function FileMenu({
@@ -83,6 +102,10 @@ export function FileMenu({
   uploadDisabled = false,
   onDownload,
   downloadDisabled = false,
+  onShare,
+  shareDisabled = false,
+  sharePaused = false,
+  sharePausedMessage,
   onExportWorkspace,
   onImportWorkspace,
   onOpenTemplates,
@@ -100,6 +123,10 @@ export function FileMenu({
   uploadDisabled?: boolean;
   onDownload: () => void;
   downloadDisabled?: boolean;
+  onShare?: () => void;
+  shareDisabled?: boolean;
+  sharePaused?: boolean;
+  sharePausedMessage?: string;
   onExportWorkspace: () => void;
   onImportWorkspace: () => void;
   onOpenTemplates: () => void;
@@ -112,7 +139,15 @@ export function FileMenu({
   trashCount: number;
 }) {
   return (
-    <Dropdown label="File ▾" ariaLabel="File">
+    <Dropdown
+      label={
+        <>
+          <span className="sm:hidden">File</span>
+          <span className="hidden sm:inline">File ▾</span>
+        </>
+      }
+      ariaLabel="File"
+    >
       {(close) => {
         const pick = (fn: () => void) => () => {
           fn();
@@ -140,6 +175,29 @@ export function FileMenu({
               <span className="w-3.5 shrink-0 text-center">★</span>
               <span>{templatesDisabled ? "Templates (locked)" : "Manage templates"}</span>
             </button>
+            {onShare && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={shareDisabled}
+                aria-disabled={sharePaused || undefined}
+                onClick={pick(onShare)}
+                className={`${ITEM} sm:hidden disabled:cursor-not-allowed disabled:opacity-45 ${sharePaused ? "opacity-75" : ""}`}
+                title={
+                  sharePaused
+                    ? sharePausedMessage || "Sharing is currently paused by admins."
+                    : "Share a live multi-user room or a static snapshot link"
+                }
+              >
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="square" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                  <path d="M11 5.5L5 8.5M11 10.5L5 7.5" />
+                  <circle cx="12" cy="4.5" r="1.75" />
+                  <circle cx="4" cy="8" r="1.75" />
+                  <circle cx="12" cy="11.5" r="1.75" />
+                </svg>
+                <span>{sharePaused ? "Share (paused)" : "Share…"}</span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -254,7 +312,7 @@ export function ThemeMenu({
             <circle cx="8" cy="8" r="3" />
             <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4" />
           </svg>
-          {compact ? <span className="hidden sm:inline">Theme</span> : <span>Theme ▾</span>}
+          {compact ? <span className="hidden lg:inline">Theme</span> : <span className="hidden lg:inline">Theme ▾</span>}
         </>
       }
       ariaLabel="Theme"
@@ -316,7 +374,7 @@ export function PrefsMenu({
       label={
         <>
           <span aria-hidden="true">⚙</span>
-          <span className="hidden sm:inline">Prefs ▾</span>
+          <span className="hidden lg:inline">Prefs ▾</span>
         </>
       }
       ariaLabel="Preferences and shortcuts"

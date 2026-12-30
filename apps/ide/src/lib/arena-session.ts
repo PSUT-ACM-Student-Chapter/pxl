@@ -95,6 +95,38 @@ export function shouldAutoProbeArenaSession(opts: {
   return needsRefresh;
 }
 
+/**
+ * Decide whether a successful `/api/ide/session` probe represents a new/switched/unknown-owner
+ * identity whose token must replace any stored bearer token before cloud sync or Contest Mode runs.
+ * Treating an unknown token owner (`liveToken && !prevKnownUserId`) as an identity change prevents
+ * pairing a stale lab-browser token from Account A with Account B when Account A never synced.
+ */
+export function resolveArenaProbeTokenDecision(opts: {
+  liveToken: string | null;
+  liveUserId: string | null;
+  lastUserId: string | null;
+  probeUserId: string;
+  liveMeta: ArenaAuthMeta | null;
+  now?: number;
+}): {
+  accountSwitched: boolean;
+  tokenOwnerUnknown: boolean;
+  identityChanged: boolean;
+  needsTokenWrite: boolean;
+} {
+  const prevKnownUserId = opts.liveUserId ?? opts.lastUserId;
+  const accountSwitched = Boolean(opts.liveToken && prevKnownUserId && prevKnownUserId !== opts.probeUserId);
+  const tokenOwnerUnknown = Boolean(opts.liveToken && !prevKnownUserId);
+  const identityChanged =
+    !opts.liveToken ||
+    accountSwitched ||
+    tokenOwnerUnknown ||
+    (opts.liveUserId !== null && opts.liveUserId !== opts.probeUserId);
+  const needsTokenWrite =
+    identityChanged || shouldRefreshArenaToken(opts.liveMeta, Boolean(opts.liveToken), opts.now);
+  return { accountSwitched, tokenOwnerUnknown, identityChanged, needsTokenWrite };
+}
+
 export type ArenaSessionProbeResult =
   | { ok: true; authenticated: true; token: string; expiresAtMs: number; user: ArenaUser }
   | { ok: true; authenticated: false }

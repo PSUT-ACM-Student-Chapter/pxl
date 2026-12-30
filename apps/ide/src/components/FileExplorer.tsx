@@ -49,6 +49,7 @@ export function FileExplorer({
   onSetDefaultTemplate,
   onDeleteTemplate,
   onResetBuiltInDefault,
+  mobileDrawer = false,
 }: {
   files: IdeFile[];
   folders: string[];
@@ -87,6 +88,7 @@ export function FileExplorer({
   onSetDefaultTemplate: (id: string) => void;
   onDeleteTemplate: (id: string) => void;
   onResetBuiltInDefault: (lang: Language) => void;
+  mobileDrawer?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [addingFolder, setAddingFolder] = useState(false);
@@ -323,8 +325,12 @@ export function FileExplorer({
   return (
     <aside
       aria-label="Explorer and templates"
-      className="hidden shrink-0 flex-col bg-panel md:flex md:w-[var(--explorer)]"
-      style={{ "--explorer": `${width}px` } as React.CSSProperties}
+      className={
+        mobileDrawer
+          ? "flex h-full w-[min(18rem,85vw)] shrink-0 flex-col border-r-[3px] border-line bg-panel shadow-[6px_0_0_0_var(--color-shadow)]"
+          : "hidden shrink-0 flex-col bg-panel md:flex md:w-[min(var(--explorer),28vw)] lg:w-[var(--explorer)]"
+      }
+      style={mobileDrawer ? undefined : ({ "--explorer": `${width}px` } as React.CSSProperties)}
     >
       {/* Segmented header: FILES | SEARCH | TEMPLATES */}
       <div className="flex items-center gap-1.5 border-b-2 border-line/35 bg-panel px-2 py-1.5">
@@ -381,11 +387,13 @@ export function FileExplorer({
         <button
           type="button"
           onClick={onCollapse}
-          className="inline-flex h-7 w-6 shrink-0 items-center justify-center font-mono text-base text-ink/60 hover:text-acm"
-          aria-label="Collapse sidebar"
-          title="Collapse sidebar (Alt+B)"
+          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center font-mono text-base text-ink/60 hover:text-acm ${
+            mobileDrawer ? "pointer-coarse:min-h-11 pointer-coarse:min-w-11" : ""
+          }`}
+          aria-label={mobileDrawer ? "Close sidebar" : "Collapse sidebar"}
+          title={mobileDrawer ? "Close sidebar" : "Collapse sidebar (Alt+B)"}
         >
-          ‹
+          {mobileDrawer ? "×" : "‹"}
         </button>
       </div>
 

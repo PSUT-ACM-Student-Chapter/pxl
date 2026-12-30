@@ -44,6 +44,7 @@ import {
   readLastUserId,
   readSharedLastProbeAt,
   requestArenaIdeSession,
+  resolveArenaProbeTokenDecision,
   setAutoSignInPaused,
   shouldAutoProbeArenaSession,
   shouldRefreshArenaToken,
@@ -118,6 +119,7 @@ import {
 } from "@/lib/ide";
 import { parseDiagnostics, type Diagnostic } from "@/lib/ide-diagnostics";
 import {
+  baselineIdePolicyForAuth,
   DEFAULT_IDE_POLICY_STATE,
   evaluateIdePublicSnapshot,
   fetchIdePolicySnapshot,
@@ -396,6 +398,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [ioDock, setIoDock] = useState<IoDock>("right");
   const [ioHeight, setIoHeight] = useState(240);
   const [showExplorer, setShowExplorer] = useState(true);
+  const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
+  const mobileExplorerBtnRef = useRef<HTMLButtonElement>(null);
+  const mobileDrawerRef = useRef<HTMLDivElement>(null);
+  const openMobileExplorerIfNarrow = useCallback(() => {
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+      setMobileExplorerOpen(true);
+    }
+  }, []);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>("files");
   const [explorerWidth, setExplorerWidth] = useState(240);
   const [panel, setPanel] = useState(420);
@@ -405,6 +415,44 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const preContestIoDockRef = useRef<IoDock | null>(null);
   const showExplorerRef = useRef(showExplorer);
   const ioDockRef = useRef(ioDock);
+
+  const closeMobileExplorer = useCallback((restoreFocus = false) => {
+    setMobileExplorerOpen(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        if (mobileExplorerBtnRef.current && mobileExplorerBtnRef.current.offsetParent !== null) {
+          mobileExplorerBtnRef.current.focus();
+        }
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!mobileExplorerOpen) return;
+    const focusTimer = requestAnimationFrame(() => {
+      const target = mobileDrawerRef.current?.querySelector<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      (target ?? mobileDrawerRef.current)?.focus();
+    });
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onMqChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setMobileExplorerOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMobileExplorer(true);
+      }
+    };
+    mq.addEventListener("change", onMqChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(focusTimer);
+      mq.removeEventListener("change", onMqChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [mobileExplorerOpen, closeMobileExplorer]);
 
   useEffect(() => {
     const t = setTimeout(() => setCompareOpts(readCompareOptions()), 0);
@@ -424,6 +472,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [icpcProblemPaneHost, setIcpcProblemPaneHost] = useState<HTMLDivElement | null>(null);
   const [icpcSampleAction, setIcpcSampleAction] = useState<IcpcSampleQuickAction | null>(null);
   const [arenaUser, setArenaUser] = useState<ArenaUser | null>(null);
+  const [authResolved, setAuthResolved] = useState(false);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>("idle");
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [netOffline, setNetOffline] = useState(false);
@@ -442,10 +491,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     if (!ready) return;
     if (arenaUser?.id) {
       identifyIdeUser(arenaUser.id);
-    } else if (!arenaToken) {
+    } else if (authResolved && !arenaToken) {
       identifyIdeUser(null);
     }
-  }, [ready, arenaToken, arenaUser?.id]);
+  }, [ready, authResolved, arenaToken, arenaUser?.id]);
 
   useEffect(() => {
     const visible = netOffline || reconnecting || syncStatus === "offline";
@@ -615,13 +664,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setPendingAccountSwitch(null);
       setArenaToken(null);
       setArenaUser(null);
+      setAuthResolved(true);
       setActiveContest(null);
-      const cachedPub = readCachedIdePolicy(endpointsRef.current.target);
-      updateIdePolicy(
-        cachedPub
-          ? evaluateIdePublicSnapshot(cachedPub.snapshot, { version: cachedPub.version, source: "cached" })
-          : DEFAULT_IDE_POLICY_STATE,
-      );
+      updateIdePolicy(baselineIdePolicyForAuth(readCachedIdePolicy(endpointsRef.current.target), false));
     },
     [resetCloudState, updateIdePolicy],
   );
@@ -1191,15 +1236,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     [adoptCloudWorkspaceCleanly, arenaUser, pushCloudWorkspace, markConnectivityLost, markConnectivityOk, saveDeletedTombstones],
   );
 
+  const workspaceSyncVisible = idePolicy.features["ide.workspaces"].visible;
+
   // Pull & merge cloud workspace once per Arena sign-in. Anonymous visitors skip this completely.
   useEffect(() => {
-    if (!ready || !arenaUser || !arenaToken) return;
+    if (!ready || !arenaUser || !arenaToken || !workspaceSyncVisible) return;
     if (cloudHydratedForRef.current === arenaUser.id) return;
     const timer = setTimeout(() => {
       void syncNow({ initialHydration: true });
     }, 0);
     return () => clearTimeout(timer);
-  }, [ready, arenaUser, arenaToken, syncNow]);
+  }, [ready, arenaUser, arenaToken, workspaceSyncVisible, syncNow]);
 
   // Periodic background sync (every 2 min when visible), plus sync on tab focus.
   // Network reconnect sync is handled by the global online/offline listener below.
@@ -1412,6 +1459,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               setArenaToken(null);
               setArenaUser(null);
               resetCloudState();
+              if (!data.idePolicy) {
+                updateIdePolicy(baselineIdePolicyForAuth(readCachedIdePolicy(endpointsRef.current.target), false));
+              }
               if (icpcTokenRef.current) {
                 return run(icpcTokenRef.current);
               }
@@ -1545,12 +1595,25 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             }
           }
 
-          const identityChanged = !liveToken || liveUserId !== probe.user.id;
-          const needsTokenWrite =
-            identityChanged || shouldRefreshArenaToken(liveMeta, Boolean(liveToken), Date.now());
+          const { accountSwitched, tokenOwnerUnknown, identityChanged, needsTokenWrite } =
+            resolveArenaProbeTokenDecision({
+              liveToken,
+              liveUserId,
+              lastUserId: readLastUserId(keys),
+              probeUserId: probe.user.id,
+              liveMeta,
+              now: Date.now(),
+            });
           const nextToken = needsTokenWrite ? probe.token : liveToken!;
           if (identityChanged) {
             cloudHydratedForRef.current = null;
+          }
+          // Upgrade public/default policy baseline to signedIn: true (and clear any stale previous-user
+          // overlay on account switch / unknown token owner) BEFORE setting arenaUser so `ide.workspaces`
+          // never flashes a false "CLOUD PAUSED" banner or leaks Account A's per-user caps while
+          // `/api/ide/contest/active` is in flight.
+          if (accountSwitched || tokenOwnerUnknown || idePolicyRef.current.source !== "user") {
+            updateIdePolicy(baselineIdePolicyForAuth(readCachedIdePolicy(endpointsRef.current.target), true));
           }
           if (needsTokenWrite) {
             try {
@@ -1572,7 +1635,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               ? prev
               : probe.user,
           );
-          if (identityChanged && !opts?.skipContestPoll) {
+          setAuthResolved(true);
+          if ((identityChanged && !opts?.skipContestPoll) || accountSwitched || tokenOwnerUnknown) {
             void pollContestMode(nextToken);
           }
           return { token: nextToken, user: probe.user, changed: identityChanged };
@@ -1591,7 +1655,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         sessionProbeInFlightRef.current = false;
       }
     },
-    [applySignedOutState, pollContestMode],
+    [applySignedOutState, pollContestMode, updateIdePolicy],
   );
 
   // Allow Escape to dismiss the account-switch modal safely (Stay disconnected) even if focus leaves the dialog.
@@ -1609,6 +1673,15 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Initial mount: resolve Arena target, load workspace/templates, Arena auth token, silent auto sign-in, check Contest Mode FIRST, then optional share link.
   useEffect(() => {
+    let authFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const markAuthResolved = () => {
+      if (authFallbackTimer) {
+        clearTimeout(authFallbackTimer);
+        authFallbackTimer = null;
+      }
+      setAuthResolved(true);
+    };
+
     const t = setTimeout(async () => {
       tabIdRef.current = `tab-${randomId()}`;
       clientInstanceRef.current = getOrCreateClientInstanceId();
@@ -1622,19 +1695,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       endpointsRef.current = endpoints;
       storageKeysRef.current = keys;
       setArenaTarget(initialTarget);
-
-      // Hydrate cached IDE policy immediately so offline boot & cached restrictions work with 0ms delay.
-      const cachedPolicy = readCachedIdePolicy(initialTarget);
-      if (cachedPolicy) {
-        policyEtagRef.current = cachedPolicy.etag;
-        policyVersionRef.current = cachedPolicy.version;
-        updateIdePolicy(
-          evaluateIdePublicSnapshot(cachedPolicy.snapshot, {
-            version: cachedPolicy.version,
-            source: "cached",
-          }),
-        );
-      }
 
       const saved = loadWorkspace(keys);
       const savedTemplates = parseStoredTemplates(localStorage.getItem(keys.templates));
@@ -1678,6 +1738,32 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         history.replaceState(null, "", window.location.pathname + cleanSearch);
       } else if (cleanSearch !== initialSearch) {
         history.replaceState(null, "", window.location.pathname + cleanSearch + initialHash);
+      }
+
+      // Hydrate cached/default IDE policy with the visitor's initial auth state so offline boot,
+      // cached restrictions, and signed-in cloud workspaces work with 0ms delay and zero banner flash.
+      const cachedPolicy = readCachedIdePolicy(initialTarget);
+      if (cachedPolicy) {
+        policyEtagRef.current = cachedPolicy.etag;
+        policyVersionRef.current = cachedPolicy.version;
+      }
+      updateIdePolicy(baselineIdePolicyForAuth(cachedPolicy, Boolean(token)));
+
+      const willCheckAuth =
+        Boolean(token) ||
+        (!authHash &&
+          (typeof navigator === "undefined" || navigator.onLine !== false) &&
+          shouldAutoProbeArenaSession({
+            hasToken: false,
+            meta: authMeta,
+            paused: isAutoSignInPaused(keys),
+            hasStandaloneIcpc: Boolean(icpcCreds),
+            trigger: "mount",
+          }));
+      if (!willCheckAuth) {
+        markAuthResolved();
+      } else {
+        authFallbackTimer = setTimeout(markAuthResolved, 1500);
       }
 
       setFiles(list);
@@ -1729,16 +1815,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       // (skipped on explicit #arena-auth= launch, Disconnect pause, or standalone ICPC lab-PC session).
       if (!authHash) {
         if (token && !shouldRefreshArenaToken(authMeta, true)) {
-          // Existing token is fresh: verify/refresh cookie session in background without adding mount RTT.
-          void probeArenaSession("mount");
+          // Existing token is fresh: verify/refresh cookie session in background without adding mount RTT
+          // or competing with the mount pollContestMode call right below.
+          void probeArenaSession("mount", { skipContestPoll: true });
         } else {
           const probed = await probeArenaSession("mount", { skipContestPoll: true });
           token = probed.token;
+          if (!token) {
+            markAuthResolved();
+          }
         }
       }
 
       // Check Contest Mode BEFORE importing any #share hash so students cannot bypass the lock on load.
       const poll = await pollContestMode(token || icpcCreds?.token, joinCode);
+      markAuthResolved();
       if (authHash) {
         notifyArenaSignIn(poll);
       } else if (initialHash && !icpcHash) {
@@ -1767,7 +1858,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         }
       }
     }, 0);
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      if (authFallbackTimer) clearTimeout(authFallbackTimer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1822,6 +1916,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         cloudHydratedForRef.current = null;
         arenaUserIdRef.current = null;
         arenaTokenRef.current = nextToken;
+        updateIdePolicy(baselineIdePolicyForAuth(readCachedIdePolicy(endpointsRef.current.target), true));
         setArenaToken(nextToken);
         void pollContestMode(nextToken);
       }
@@ -1857,6 +1952,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         writeArenaAuthMeta(keys, nextMeta);
         setAutoSignInPaused(keys, false);
         arenaAuthMetaRef.current = nextMeta;
+        if (authHash.token !== arenaTokenRef.current) {
+          cloudHydratedForRef.current = null;
+          arenaUserIdRef.current = null;
+        }
+        updateIdePolicy(baselineIdePolicyForAuth(readCachedIdePolicy(endpointsRef.current.target), true));
         setArenaToken(authHash.token);
         arenaTokenRef.current = authHash.token;
         if (authHash.joinCode) pendingJoinCodeRef.current = authHash.joinCode;
@@ -1881,7 +1981,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       document.removeEventListener("visibilitychange", onVisibilityOrFocus);
       window.removeEventListener("storage", onStorageSync);
     };
-  }, [ready, applySignedOutState, pollContestMode, probeArenaSession, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy]);
+  }, [ready, applySignedOutState, pollContestMode, probeArenaSession, flushContestEvents, notifyArenaSignIn, refreshPublicIdePolicy, updateIdePolicy]);
 
   // Anti-cheat listeners while Contest Mode is active: tab switches, window blur/focus, DevTools shortcuts.
   useEffect(() => {
@@ -2324,7 +2424,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   useEffect(() => {
-    if (ioDock !== "bottom") return;
     const onResize = () => setIoHeight((h) => clampIoHeight(h));
     const raf = requestAnimationFrame(onResize);
     window.addEventListener("resize", onResize);
@@ -2332,7 +2431,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", onResize);
     };
-  }, [ioDock]);
+  }, []);
 
   const startExplorerResize = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -3695,7 +3794,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     collabPolicy,
     ideFeatureMessage(shareLinksPolicy, "Sharing is temporarily paused."),
   );
-  const showCloudPolicyBanner = Boolean(arenaUser) && !workspacePolicy.canWrite;
+  const workspacePolicyConfirmed =
+    idePolicy.source === "user" || workspacePolicy.mode === "disabled" || workspacePolicy.mode === "read_only";
+  const effectiveWorkspaceAccess =
+    !workspacePolicyConfirmed && workspacePolicy.access === "hidden" ? "full" : workspacePolicy.access;
+  const showCloudPolicyBanner = Boolean(arenaUser) && !workspacePolicy.canWrite && workspacePolicyConfirmed;
 
   const confirmDisconnectArena = () => {
     setPendingConfirm({
@@ -3778,9 +3881,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 arenaOrigin={arenaOrigin}
                 returnOrigin={returnOrigin}
                 user={arenaUser}
+                authPending={!authResolved}
                 syncStatus={syncStatus}
                 lastSyncedAt={lastSyncedAt}
-                workspaceAccess={workspacePolicy.access}
+                workspaceAccess={effectiveWorkspaceAccess}
                 workspaceMessage={workspacePolicy.message}
                 onSyncNow={() => void syncNow({ announce: true })}
                 activeSession={activeContest}
@@ -3874,7 +3978,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             </div>
           </header>
         ) : (
-          <header className="relative z-30 flex h-11 shrink-0 items-center gap-2 border-b-[3px] border-line bg-navy px-2 text-paper sm:gap-2.5 sm:px-3">
+          <header className="relative z-30 flex h-11 shrink-0 items-center gap-1 border-b-[3px] border-line bg-navy px-1.5 text-paper sm:gap-1.5 sm:px-2.5 lg:gap-2.5 lg:px-3">
             <a href="https://psutacm.com" className="flex shrink-0 items-center gap-2" aria-label="PSUT ACM">
               {/* PXL wears today's seasonal or holiday outfit (LookFx). */}
               {logo}
@@ -3895,7 +3999,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               value={currentLang}
               disabled={!file}
               onChange={(e) => changeLanguage(e.target.value as Language)}
-              className="h-8 border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-40"
+              className="h-8 min-w-0 max-w-[4.5rem] border-2 border-paper/40 bg-navy px-1 font-term text-lg text-paper disabled:opacity-40 sm:max-w-[7.5rem] md:max-w-none"
             >
               {(Object.keys(LANGUAGES) as Language[]).map((l) => (
                 <option key={l} value={l}>{LANGUAGES[l].label}</option>
@@ -3905,6 +4009,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               onNew={() => addFile()}
               onNewFolder={() => {
                 setShowExplorer(true);
+                openMobileExplorerIfNarrow();
                 setExplorerTab("files");
               }}
               onUpload={() => {
@@ -3918,6 +4023,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               uploadDisabled={ideRestrictions.disableUpload}
               onDownload={download}
               downloadDisabled={ideRestrictions.disableDownload}
+              onShare={!ideRestrictions.disableShare ? openShareModal : undefined}
+              shareDisabled={!file}
+              sharePaused={sharePaused}
+              sharePausedMessage={sharePausedMessage}
               onExportWorkspace={exportWorkspace}
               onImportWorkspace={() => {
                 if (ideRestrictions.disableUpload) {
@@ -3933,6 +4042,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   return;
                 }
                 setShowExplorer(true);
+                openMobileExplorerIfNarrow();
                 setExplorerTab("templates");
               }}
               templatesDisabled={ideRestrictions.disableTemplates}
@@ -3962,7 +4072,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               icpcActive={Boolean(icpcSession)}
             />
 
-            <span className="ml-auto flex min-w-0 items-center gap-1.5 font-term text-lg sm:gap-2">
+            <span className="ml-auto flex min-w-0 items-center gap-1 font-term text-lg sm:gap-1.5 lg:gap-2">
               {(netOffline || reconnecting || syncStatus === "offline") && (() => {
                 const isOffline = netOffline;
                 const savedTime = lastLocalSavedAt
@@ -4064,9 +4174,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     arenaOrigin={arenaOrigin}
                     returnOrigin={returnOrigin}
                     user={arenaUser}
+                    authPending={!authResolved}
                     syncStatus={syncStatus}
                     lastSyncedAt={lastSyncedAt}
-                    workspaceAccess={workspacePolicy.access}
+                    workspaceAccess={effectiveWorkspaceAccess}
                     workspaceMessage={workspacePolicy.message}
                     onSyncNow={() => void syncNow({ announce: true })}
                     activeSession={activeContest}
@@ -4084,7 +4195,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       value={file.timer}
                       onChange={(next) => update({ timer: next })}
                       startSignal={timerStart}
-                      className="max-sm:hidden"
+                      className="max-md:hidden"
                     />
                   )}
                   <button
@@ -4093,7 +4204,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     disabled={running || !file || runPaused}
                     aria-busy={running}
                     title={runPaused ? runPausedMessage : "Compile & run code (Ctrl/⌘+Enter)"}
-                    className={`inline-flex h-8 shrink-0 items-center gap-1.5 border-2 px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                    className={`inline-flex h-8 shrink-0 items-center gap-1 border-2 px-2 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber sm:gap-1.5 sm:px-3 ${
                       runPaused
                         ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
                         : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-60"
@@ -4119,6 +4230,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       onClick={openShareModal}
                       disabled={!file}
                       aria-disabled={sharePaused || undefined}
+                      aria-label="Share"
                       className={`hidden h-8 shrink-0 items-center gap-1.5 border-2 px-2 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:opacity-40 sm:inline-flex ${
                         sharePaused
                           ? "border-paper/30 text-paper/65 opacity-75 hover:border-amber/70 hover:text-amber"
@@ -4136,7 +4248,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                         <circle cx="4" cy="8" r="1.75" />
                         <circle cx="12" cy="11.5" r="1.75" />
                       </svg>
-                      <span>share</span>
+                      <span className="hidden md:inline">share</span>
                     </button>
                   )}
                   {!ideRestrictions.disablePresent && (
@@ -4639,11 +4751,13 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     arenaAuthMetaRef.current = nextMeta;
                     arenaTokenRef.current = target.token;
                     arenaUserIdRef.current = target.incomingUser.id;
+                    updateIdePolicy(baselineIdePolicyForAuth(readCachedIdePolicy(endpointsRef.current.target), true));
                     // Clear Account A's local state before pulling Account B's cloud workspace.
                     adoptCloudWorkspaceCleanly(target.incomingUser, null);
                     cloudHydratedForRef.current = null;
                     setArenaToken(target.token);
                     setArenaUser(target.incomingUser);
+                    setAuthResolved(true);
                     void pollContestMode(target.token);
                     setNote({
                       text: `Switched workspace cleanly to ${target.incomingUser.handle ? `@${target.incomingUser.handle}` : target.incomingUser.name}.`,
@@ -4695,6 +4809,97 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 <span>→</span>
               </a>
             </div>
+          </div>
+        </div>
+      )}
+
+      {!presenting && mobileExplorerOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Files and templates"
+          className="fixed inset-0 z-40 flex bg-navy/55 md:hidden"
+          onClick={() => closeMobileExplorer(true)}
+        >
+          <div ref={mobileDrawerRef} tabIndex={-1} className="h-full outline-none" onClick={(e) => e.stopPropagation()}>
+            <FileExplorer
+              mobileDrawer
+              files={files}
+              folders={folders}
+              activeFileId={activeId}
+              width={explorerWidth}
+              trashCount={trash.length}
+              renamingFileId={renamingFileId}
+              renameDraft={renameDraft}
+              onRenameDraftChange={setRenameDraft}
+              onCommitRename={commitRename}
+              onCancelRename={() => setRenamingFileId(null)}
+              onStartRename={startRename}
+              onSelectFile={(id) => {
+                openAndSelect(id);
+                setMobileExplorerOpen(false);
+              }}
+              onNewFile={(folder) => addFile(folder)}
+              onCreateFolder={createFolder}
+              onRenameFolder={renameFolder}
+              onDeleteFolder={deleteFolder}
+              onMoveFile={moveFile}
+              onDeleteFile={(f) => {
+                setMobileExplorerOpen(false);
+                setPendingDelete(f);
+              }}
+              onUpload={() => {
+                if (ideRestrictions.disableUpload) {
+                  if (activeContest) enqueueContestEvent("upload_attempt", { reason: "explorer" });
+                  setNote({ text: "File uploads are locked during Contest Mode." });
+                  return;
+                }
+                setMobileExplorerOpen(false);
+                uploadRef.current?.click();
+              }}
+              uploadDisabled={ideRestrictions.disableUpload}
+              onResetFile={() => {
+                setMobileExplorerOpen(false);
+                if (file) setPendingReset(true);
+              }}
+              onOpenHistory={() => {
+                setMobileExplorerOpen(false);
+                if (file) setShowHistory(true);
+              }}
+              onOpenTrash={() => {
+                setMobileExplorerOpen(false);
+                setShowTrash(true);
+              }}
+              onCollapse={() => closeMobileExplorer(true)}
+              searchFocusSignal={searchFocusSignal}
+              onOpenMatch={(fileId, line, col) => {
+                openSearchMatch(fileId, line, col);
+                setMobileExplorerOpen(false);
+              }}
+              onReplaceInFiles={replaceInWorkspaceFiles}
+              explorerTab={ideRestrictions.disableTemplates && explorerTab === "templates" ? "files" : explorerTab}
+              onExplorerTabChange={(nextTab) => {
+                if (nextTab === "templates" && ideRestrictions.disableTemplates) {
+                  setNote({ text: "Templates are disabled during Contest Mode." });
+                  return;
+                }
+                setExplorerTab(nextTab);
+              }}
+              templates={templates}
+              currentLanguage={currentLang}
+              onSaveAsTemplate={saveAsTemplate}
+              onInsertTemplate={(tpl) => {
+                setMobileExplorerOpen(false);
+                insertTemplate(tpl);
+              }}
+              onNewFileFromTemplate={(t) => {
+                addFile(undefined, t.language, t.code, t.name);
+                setMobileExplorerOpen(false);
+              }}
+              onSetDefaultTemplate={setDefaultTemplate}
+              onDeleteTemplate={deleteTemplate}
+              onResetBuiltInDefault={resetDefaultTemplate}
+            />
           </div>
         </div>
       )}
@@ -4786,12 +4991,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           </>
         )}
 
+        {/* Editor + I/O container: stacks vertically with side-by-side bottom I/O on phones & tablets (<lg), and supports right-docked I/O on laptops/desktops (lg+). */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
         {/* Center column: Code Editor + optional Bottom-docked I/O */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Editor with open tabs (closing a tab never deletes the file!) */}
         <section
           aria-label="Editor"
-          className={`flex min-h-[55dvh] min-w-0 flex-1 flex-col overflow-hidden md:min-h-0 ${draggingOsFile ? "ring-4 ring-inset ring-acm" : ""}`}
+          className={`flex min-h-[46dvh] min-w-0 flex-1 flex-col overflow-hidden md:min-h-0 ${draggingOsFile ? "ring-4 ring-inset ring-acm" : ""}`}
           onDragOver={(e) => {
             if (!e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
@@ -4810,6 +5017,18 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         >
           {(!presenting || openTabFiles.length > 1) && (
             <div role="tablist" aria-label="Open files" className="flex h-9 shrink-0 items-stretch overflow-x-auto border-b-2 border-line/35 bg-panel">
+              {!presenting && !icpcSession && (
+                <button
+                  ref={mobileExplorerBtnRef}
+                  type="button"
+                  onClick={() => setMobileExplorerOpen(true)}
+                  aria-label="Open files, search, and templates"
+                  title="Files, search & templates"
+                  className="inline-flex shrink-0 items-center gap-1 border-r border-line/30 px-2.5 font-mono text-xs text-ink/75 hover:bg-ink/5 hover:text-acm md:hidden"
+                >
+                  <span aria-hidden="true">📁</span>
+                </button>
+              )}
               {openTabFiles.map((f) => {
                 const isActive = f.id === activeId;
                 return (
@@ -4919,7 +5138,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                 onSave={saveAndSync}
               />
             ) : (
-              <div className="grid h-full min-h-[420px] place-items-center bg-[var(--code-bg)] p-6 text-center font-mono text-sm text-ink/75 md:min-h-0">
+              <div className="grid h-full min-h-[280px] place-items-center bg-[var(--code-bg)] p-6 text-center font-mono text-sm text-ink/75 md:min-h-0">
                 <div className="space-y-3">
                   <p>No file tab is open.</p>
                   <div className="flex flex-wrap justify-center gap-2 text-xs">
@@ -4936,6 +5155,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       onClick={() => {
                         setIcpcCloseSideSignal((n) => n + 1);
                         setShowExplorer(true);
+                        openMobileExplorerIfNarrow();
                         setExplorerTab("templates");
                       }}
                       className="border-2 border-line bg-surface px-3 py-1.5 hover:bg-panel"
@@ -5037,7 +5257,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   onClick={toggleIoDock}
                   aria-label="Move input and output panel to right side"
                   title="Move I/O panel to right side"
-                  className="hidden h-6 items-center gap-1 border border-line/40 bg-surface px-1.5 font-mono text-[11px] font-semibold text-ink/75 hover:border-acm hover:text-acm md:inline-flex"
+                  className="hidden h-6 items-center gap-1 border border-line/40 bg-surface px-1.5 font-mono text-[11px] font-semibold text-ink/75 hover:border-acm hover:text-acm lg:inline-flex"
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                     <rect x="2" y="2.5" width="12" height="11" />
@@ -5059,8 +5279,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     <span className="font-pixel text-[8px] tracking-widest text-ink/75">
                       INPUT / OUTPUT
                     </span>
-                    <label className="flex items-center gap-1 font-mono text-[11px] text-ink/75">
-                      <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
+                    <label className="flex cursor-pointer items-center gap-1.5 py-0.5 font-mono text-[11px] text-ink/75">
+                      <input type="checkbox" className="shrink-0" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
                       <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
                     </label>
                   </div>
@@ -5114,7 +5334,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       onClick={toggleIoDock}
                       aria-label="Move input and output panel to right side"
                       title="Move I/O panel to right side"
-                      className="hidden h-7 items-center gap-1 border border-line/45 bg-surface px-2 font-mono text-[11px] font-semibold text-ink/80 transition-colors hover:border-acm hover:text-acm md:inline-flex"
+                      className="hidden h-7 items-center gap-1 border border-line/45 bg-surface px-2 font-mono text-[11px] font-semibold text-ink/80 transition-colors hover:border-acm hover:text-acm lg:inline-flex"
                     >
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
                         <rect x="2" y="2.5" width="12" height="11" />
@@ -5126,7 +5346,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                     <button
                       type="button"
                       onClick={() => setShowIo(false)}
-                      className="hidden h-7 w-6 items-center justify-center font-mono text-sm text-ink/65 hover:text-acm md:inline-flex"
+                      className="inline-flex h-7 w-7 items-center justify-center font-mono text-sm text-ink/65 hover:text-acm pointer-coarse:min-h-10 pointer-coarse:min-w-10"
                       aria-label="Collapse input and output panel"
                       title="Collapse I/O panel (Alt+J)"
                     >
@@ -5135,39 +5355,47 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   </span>
                 </div>
 
-                <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-line/30 md:grid-cols-2 md:divide-x md:divide-y-0">
-                  <div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto p-2">
+                {/* Bottom I/O: Input & Output always sit side-by-side (3 columns on lg+ when Expected is toggled on). */}
+                <div
+                  className={`grid min-h-0 flex-1 grid-cols-2 overflow-y-auto lg:overflow-hidden ${
+                    showExpected ? "lg:grid-cols-3" : ""
+                  }`}
+                >
+                  <div className="order-1 flex min-h-0 min-w-0 flex-col gap-1.5 border-r border-line/30 p-1.5 sm:p-2 lg:overflow-y-auto">
                     <label htmlFor="stdin" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">INPUT</label>
                     <textarea
                       id="stdin"
                       value={file?.input ?? ""}
                       disabled={!file}
                       onChange={(e) => update({ input: e.target.value })}
-                      rows={showExpected ? 3 : 5}
+                      rows={5}
                       spellCheck={false}
                       placeholder="what your program reads (stdin)"
-                      className={`ph-no-capture ph-mask min-h-20 flex-1 w-full resize-none border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                      className={`ph-no-capture ph-mask min-h-24 flex-1 w-full resize-none border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
                     />
-                    {showExpected && (
-                      <>
-                        <label htmlFor="expected" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">
-                          EXPECTED
-                        </label>
-                        <textarea
-                          id="expected"
-                          value={file?.expected ?? ""}
-                          disabled={!file}
-                          onChange={(e) => update({ expected: e.target.value })}
-                          rows={2}
-                          spellCheck={false}
-                          placeholder="expected output"
-                          className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
-                        />
-                        <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
-                      </>
-                    )}
                   </div>
-                  <div aria-live="polite" className="ph-no-capture ph-mask flex min-h-28 flex-col gap-1.5 overflow-y-auto p-2 md:min-h-0">
+                  {showExpected && (
+                    <div className="order-3 col-span-2 flex min-h-0 min-w-0 flex-col gap-1.5 border-t border-line/30 p-1.5 pb-12 sm:p-2 sm:pb-12 lg:order-2 lg:col-span-1 lg:overflow-y-auto lg:border-t-0 lg:border-r lg:pb-2">
+                      <label htmlFor="expected" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">
+                        EXPECTED
+                      </label>
+                      <textarea
+                        id="expected"
+                        value={file?.expected ?? ""}
+                        disabled={!file}
+                        onChange={(e) => update({ expected: e.target.value })}
+                        rows={3}
+                        spellCheck={false}
+                        placeholder="expected output"
+                        className={`ph-no-capture ph-mask min-h-16 flex-1 w-full resize-none border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
+                      />
+                      <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
+                    </div>
+                  )}
+                  <div
+                    aria-live="polite"
+                    className="ph-no-capture ph-mask order-2 flex min-h-24 min-w-0 flex-col gap-1.5 p-1.5 pb-12 sm:p-2 sm:pb-12 md:min-h-0 lg:order-3 lg:overflow-y-auto"
+                  >
                     <p className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">OUTPUT</p>
                     <div className="min-h-0 flex-1 space-y-2">{output}</div>
                   </div>
@@ -5178,10 +5406,33 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         )}
         </div>
 
-        {/* Right-docked I/O (default in normal mode; movable to Bottom anytime) */}
+        {/* Right-docked I/O (right column on lg+ laptops/desktops; rests at bottom with side-by-side Input | Output on phones & tablets <lg) */}
         {ioDock === "right" && (
           <>
-            {/* Resize handle for I/O panel */}
+            {/* Horizontal resize handle when resting at bottom on medium viewports (md..lg) */}
+            {showIo && (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize the bottom input and output panel"
+                aria-valuemin={150}
+                aria-valuemax={600}
+                aria-valuenow={Math.round(ioHeight)}
+                tabIndex={0}
+                onPointerDown={startIoHeightResize}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setIoHeight((h) => clampIoHeight(h + 24));
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setIoHeight((h) => clampIoHeight(h - 24));
+                  }
+                }}
+                className="relative z-10 hidden h-1.5 shrink-0 cursor-row-resize bg-line/30 hover:bg-acm focus:bg-acm md:block lg:hidden"
+              />
+            )}
+            {/* Vertical resize handle on desktop (lg+) */}
             {showIo && (
               <div
                 role="separator"
@@ -5194,152 +5445,219 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                   if (e.key === "ArrowLeft") setPanel((w) => clampPanel(w + 24));
                   if (e.key === "ArrowRight") setPanel((w) => clampPanel(w - 24));
                 }}
-                className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm md:block"
+                className="hidden w-1.5 shrink-0 cursor-col-resize bg-line/30 hover:bg-acm focus:bg-acm lg:block"
               />
             )}
 
-            {/* Input and output */}
+            {/* Collapsed I/O strip: bottom bar on <lg, vertical right rail on lg+ */}
             {!showIo && (
-              <div className="hidden w-8 shrink-0 flex-col items-center border-l-2 border-line/40 bg-panel md:flex">
-                {seriousContestMode && !presenting && (
+              <>
+                <div className="relative z-10 flex h-8 shrink-0 items-center justify-between gap-2 border-t-2 border-line/40 bg-panel px-2.5 lg:hidden">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowIo(true)}
+                      className="inline-flex h-6 items-center gap-1.5 font-mono text-xs font-semibold text-ink/80 hover:text-acm"
+                      aria-label="Show input and output panel"
+                      title="Show input & output (Alt+J)"
+                    >
+                      <span className="text-sm leading-none">⌃</span>
+                      <span className="font-pixel text-[8px] tracking-widest">I/O</span>
+                    </button>
+                    {seriousContestMode && !presenting && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void run()}
+                          disabled={running || !file || runPaused}
+                          aria-label={runPaused ? "Code execution paused" : "Run code"}
+                          title={runPaused ? runPausedMessage : "Run code and show output (Ctrl/⌘+Enter)"}
+                          className={`inline-flex h-6 items-center gap-1 border px-2 font-mono text-[11px] font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                            runPaused
+                              ? "cursor-not-allowed border-amber bg-amber/15 text-title"
+                              : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-45"
+                          }`}
+                        >
+                          <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                          <span>{running ? "Running…" : runPaused ? "Paused" : "Run"}</span>
+                        </button>
+                        {icpcSampleAction && (
+                          <button
+                            type="button"
+                            onClick={icpcSampleAction.runAll}
+                            disabled={icpcSampleAction.testing || running || runPaused || !file?.code.trim()}
+                            title={
+                              runPaused
+                                ? runPausedMessage
+                                : `Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`
+                            }
+                            className={`inline-flex h-6 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                              icpcSampleAction.summary?.status === "passed"
+                                ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                                : icpcSampleAction.summary
+                                  ? "border-signal bg-signal/15 text-signal"
+                                  : "border-line/50 bg-surface text-ink hover:border-acm"
+                            }`}
+                          >
+                            {icpcSampleAction.testing
+                              ? "Testing…"
+                              : icpcSampleAction.summary
+                                ? `Samples ${icpcSampleAction.summary.passedCount}/${icpcSampleAction.summary.totalCount}`
+                                : `Test Samples (${icpcSampleAction.sampleCount})`}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="hidden w-8 shrink-0 flex-col items-center border-l-2 border-line/40 bg-panel lg:flex">
+                  {seriousContestMode && !presenting && (
+                    <button
+                      type="button"
+                      onClick={() => void run()}
+                      disabled={running || !file || runPaused}
+                      aria-label={runPaused ? "Code execution paused" : "Run code"}
+                      title={runPaused ? runPausedMessage : "Run code and show output (Ctrl/⌘+Enter)"}
+                      className={`flex h-8 w-full items-center justify-center border-b border-line/35 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                        runPaused
+                          ? "cursor-not-allowed bg-amber/15 text-title"
+                          : "bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-45"
+                      }`}
+                    >
+                      <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => void run()}
-                    disabled={running || !file || runPaused}
-                    aria-label={runPaused ? "Code execution paused" : "Run code"}
-                    title={runPaused ? runPausedMessage : "Run code and show output (Ctrl/⌘+Enter)"}
-                    className={`flex h-8 w-full items-center justify-center border-b border-line/35 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
-                      runPaused
-                        ? "cursor-not-allowed bg-amber/15 text-title"
-                        : "bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-45"
-                    }`}
+                    onClick={toggleIoDock}
+                    aria-label="Move input and output panel to bottom"
+                    title="Move I/O panel below editor"
+                    className="flex h-8 w-full items-center justify-center border-b border-line/35 text-ink/70 hover:bg-acm/15 hover:text-acm"
                   >
-                    <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5" aria-hidden="true">
+                      <rect x="2" y="2.5" width="12" height="11" />
+                      <path d="M2 9.5h12" />
+                      <rect x="2.5" y="10" width="11" height="3" fill="currentColor" stroke="none" />
+                    </svg>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={toggleIoDock}
-                  aria-label="Move input and output panel to bottom"
-                  title="Move I/O panel below editor"
-                  className="flex h-8 w-full items-center justify-center border-b border-line/35 text-ink/70 hover:bg-acm/15 hover:text-acm"
-                >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5" aria-hidden="true">
-                    <rect x="2" y="2.5" width="12" height="11" />
-                    <path d="M2 9.5h12" />
-                    <rect x="2.5" y="10" width="11" height="3" fill="currentColor" stroke="none" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowIo(true)}
-                  className="flex flex-1 w-full flex-col items-center justify-start gap-2 pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm"
-                  aria-label="Show input and output panel"
-                  title="Show input & output (Alt+J)"
-                >
-                  <span className="font-mono text-base leading-none">‹</span>
-                  <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowIo(true)}
+                    className="flex flex-1 w-full flex-col items-center justify-start gap-2 pt-3 text-ink/75 hover:bg-acm/15 hover:text-acm"
+                    aria-label="Show input and output panel"
+                    title="Show input & output (Alt+J)"
+                  >
+                    <span className="font-mono text-base leading-none">‹</span>
+                    <span className="font-pixel text-[8px] tracking-widest [writing-mode:vertical-rl]">I/O</span>
+                  </button>
+                </div>
+              </>
             )}
             {showIo && (
               <section
                 aria-label="Input and output"
-                className="flex min-h-0 w-full shrink-0 flex-col border-t-2 border-line/40 bg-panel md:w-[var(--panel)] md:border-t-0"
-                style={{ "--panel": `${panel}px` } as React.CSSProperties}
+                className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t-2 border-line/40 bg-panel md:h-[var(--io-h)] md:border-t-0 lg:h-auto lg:w-[min(var(--panel),40vw)]"
+                style={{ "--panel": `${panel}px`, "--io-h": `${ioHeight}px` } as React.CSSProperties}
               >
-                <div className="flex shrink-0 flex-col gap-1.5 border-b-2 border-line/30 p-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <label htmlFor="stdin" className="font-pixel text-[8px] tracking-widest text-ink/70">INPUT</label>
-                      <label className="flex items-center gap-1 font-mono text-[11px] text-ink/75">
-                        <input type="checkbox" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
-                        <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
-                      </label>
-                    </div>
-                    <span className="flex items-center gap-1.5">
-                      {seriousContestMode && !presenting && (
-                        <>
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line/30 px-2.5 py-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-pixel text-[8px] tracking-widest text-ink/75 lg:hidden">INPUT / OUTPUT</span>
+                    <span aria-hidden="true" className="hidden font-pixel text-[8px] tracking-widest text-ink/70 lg:inline">INPUT</span>
+                    <label className="flex cursor-pointer items-center gap-1.5 py-0.5 font-mono text-[11px] text-ink/75">
+                      <input type="checkbox" className="shrink-0" checked={showExpected} onChange={(e) => setShowExpected(e.target.checked)} />
+                      <span>{seriousContestMode ? "Expected" : "compare with expected"}</span>
+                    </label>
+                  </div>
+                  <span className="flex items-center gap-1.5">
+                    {seriousContestMode && !presenting && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void run()}
+                          disabled={running || !file || runPaused}
+                          aria-busy={running}
+                          title={runPaused ? runPausedMessage : "Compile & run with the input below (Ctrl/⌘+Enter)"}
+                          className={`inline-flex h-7 items-center gap-1 border px-2.5 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                            runPaused
+                              ? "cursor-not-allowed border-amber bg-amber/15 text-title"
+                              : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
+                          }`}
+                        >
+                          <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                          <span>{running ? "Running…" : runPaused ? "Paused" : "Run"}</span>
+                        </button>
+                        {icpcSampleAction && (
                           <button
                             type="button"
-                            onClick={() => void run()}
-                            disabled={running || !file || runPaused}
-                            aria-busy={running}
-                            title={runPaused ? runPausedMessage : "Compile & run with the input below (Ctrl/⌘+Enter)"}
-                            className={`inline-flex h-7 items-center gap-1 border px-2.5 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
+                            onClick={icpcSampleAction.runAll}
+                            disabled={icpcSampleAction.testing || running || runPaused || !file?.code.trim()}
+                            title={
                               runPaused
-                                ? "cursor-not-allowed border-amber bg-amber/15 text-title"
-                                : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
+                                ? runPausedMessage
+                                : `Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`
+                            }
+                            className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
+                              icpcSampleAction.summary?.status === "passed"
+                                ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
+                                : icpcSampleAction.summary
+                                  ? "border-signal bg-signal/15 text-signal"
+                                  : "border-line/50 bg-surface text-ink hover:border-acm"
                             }`}
                           >
-                            <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
-                            <span>{running ? "Running…" : runPaused ? "Paused" : "Run"}</span>
+                            {icpcSampleAction.testing
+                              ? "Testing…"
+                              : icpcSampleAction.summary
+                                ? `Samples ${icpcSampleAction.summary.passedCount}/${icpcSampleAction.summary.totalCount}`
+                                : `Test Samples (${icpcSampleAction.sampleCount})`}
                           </button>
-                          {icpcSampleAction && (
-                            <button
-                              type="button"
-                              onClick={icpcSampleAction.runAll}
-                              disabled={icpcSampleAction.testing || running || runPaused || !file?.code.trim()}
-                              title={
-                                runPaused
-                                  ? runPausedMessage
-                                  : `Run all ${icpcSampleAction.sampleCount} official sample tests for Problem ${icpcSampleAction.problemLetter}`
-                              }
-                              className={`inline-flex h-7 items-center gap-1 border px-2 font-mono text-[11px] font-semibold transition-colors disabled:opacity-45 ${
-                                icpcSampleAction.summary?.status === "passed"
-                                  ? "border-emerald-600 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
-                                  : icpcSampleAction.summary
-                                    ? "border-signal bg-signal/15 text-signal"
-                                    : "border-line/50 bg-surface text-ink hover:border-acm"
-                              }`}
-                            >
-                              {icpcSampleAction.testing
-                                ? "Testing…"
-                                : icpcSampleAction.summary
-                                  ? `Samples ${icpcSampleAction.summary.passedCount}/${icpcSampleAction.summary.totalCount}`
-                                  : `Test Samples (${icpcSampleAction.sampleCount})`}
-                            </button>
-                          )}
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={toggleIoDock}
-                        aria-label="Move input and output panel below editor"
-                        title="Move I/O panel below editor"
-                        className="hidden h-7 items-center gap-1 border border-line/45 bg-surface px-2 font-mono text-[11px] font-semibold text-ink/80 transition-colors hover:border-acm hover:text-acm md:inline-flex"
-                      >
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
-                          <rect x="2" y="2.5" width="12" height="11" />
-                          <path d="M2 9.5h12" />
-                          <rect x="2.5" y="10" width="11" height="3" fill="currentColor" stroke="none" />
-                        </svg>
-                        <span>Bottom</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowIo(false)}
-                        className="hidden h-6 w-5 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm md:inline-flex"
-                        aria-label="Collapse input and output panel"
-                        title="Collapse I/O panel (Alt+J)"
-                      >
-                        ›
-                      </button>
-                    </span>
+                        )}
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={toggleIoDock}
+                      aria-label="Move input and output panel below editor"
+                      title="Move I/O panel below editor"
+                      className="hidden h-7 items-center gap-1 border border-line/45 bg-surface px-2 font-mono text-[11px] font-semibold text-ink/80 transition-colors hover:border-acm hover:text-acm lg:inline-flex"
+                    >
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-3.5 w-3.5 shrink-0" aria-hidden="true">
+                        <rect x="2" y="2.5" width="12" height="11" />
+                        <path d="M2 9.5h12" />
+                        <rect x="2.5" y="10" width="11" height="3" fill="currentColor" stroke="none" />
+                      </svg>
+                      <span>Bottom</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowIo(false)}
+                      className="inline-flex h-7 w-7 items-center justify-center font-mono text-sm text-ink/60 hover:text-acm pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+                      aria-label="Collapse input and output panel"
+                      title="Collapse I/O panel (Alt+J)"
+                    >
+                      <span className="lg:hidden">⌄</span>
+                      <span className="hidden lg:inline">›</span>
+                    </button>
+                  </span>
+                </div>
+
+                {/* Side-by-side Input | Output when resting at bottom (<lg); stacked Input above Output in right sidebar (lg+). */}
+                <div className="grid min-h-0 flex-1 grid-cols-2 overflow-y-auto lg:flex lg:flex-col lg:divide-y lg:divide-line/30 lg:overflow-hidden">
+                  <div className="order-1 flex min-h-0 min-w-0 flex-col gap-1.5 border-r border-line/30 p-1.5 sm:p-2 lg:shrink-0 lg:flex-none lg:overflow-y-auto lg:border-r-0">
+                    <label htmlFor="stdin" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70 lg:sr-only">INPUT</label>
+                    <textarea
+                      id="stdin"
+                      value={file?.input ?? ""}
+                      disabled={!file}
+                      onChange={(e) => update({ input: e.target.value })}
+                      rows={5}
+                      spellCheck={false}
+                      placeholder="what your program reads (stdin)"
+                      className={`ph-no-capture ph-mask min-h-24 w-full flex-1 resize-none border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm lg:flex-none lg:resize-y ${presenting ? "text-base" : "text-sm"}`}
+                    />
                   </div>
-                  <textarea
-                    id="stdin"
-                    value={file?.input ?? ""}
-                    disabled={!file}
-                    onChange={(e) => update({ input: e.target.value })}
-                    rows={6}
-                    spellCheck={false}
-                    placeholder="what your program reads (stdin)"
-                    className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
-                  />
                   {showExpected && (
-                    <>
-                      <label htmlFor="expected" className="sr-only">Expected output</label>
+                    <div className="order-3 col-span-2 flex min-h-0 min-w-0 flex-col gap-1.5 border-t border-line/30 p-1.5 pb-12 sm:p-2 sm:pb-12 lg:order-2 lg:col-span-1 lg:shrink-0 lg:overflow-y-auto lg:border-t-0 lg:pb-2">
+                      <label htmlFor="expected" className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">EXPECTED</label>
                       <textarea
                         id="expected"
                         value={file?.expected ?? ""}
@@ -5351,17 +5669,21 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                         className={`ph-no-capture ph-mask w-full resize-y border-2 border-line bg-[var(--code-bg)] p-2 font-mono outline-none focus:border-acm ${presenting ? "text-base" : "text-sm"}`}
                       />
                       <CompareOptionsBar value={compareOpts} onChange={updateCompareOpts} />
-                    </>
+                    </div>
                   )}
-                </div>
-                <div aria-live="polite" className="ph-no-capture ph-mask min-h-48 flex-1 space-y-2 overflow-y-auto p-2">
-                  <p className="font-pixel text-[8px] tracking-widest text-ink/70">OUTPUT</p>
-                  {output}
+                  <div
+                    aria-live="polite"
+                    className="ph-no-capture ph-mask order-2 flex min-h-24 min-w-0 flex-col gap-1.5 p-1.5 pb-12 sm:p-2 sm:pb-12 md:min-h-0 lg:order-3 lg:flex-1 lg:overflow-y-auto"
+                  >
+                    <p className="shrink-0 font-pixel text-[8px] leading-none tracking-widest text-ink/70">OUTPUT</p>
+                    <div className="min-h-0 flex-1 space-y-2">{output}</div>
+                  </div>
                 </div>
               </section>
             )}
           </>
         )}
+        </div>
       </div>
 
       {/* Status bar: minimal 1-line strip in serious contest mode, full bar in normal IDE */}
