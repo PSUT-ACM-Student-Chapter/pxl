@@ -7,6 +7,7 @@ import { z } from "zod";
 import {
   db,
   hiitChecks,
+  hiitDayEngagement,
   hiitDays,
   hiitEditionMembers,
   hiitEditions,
@@ -21,6 +22,7 @@ import { isTestUser, requireUser } from "@/lib/auth";
 import { evaluateBadges } from "@/lib/badges";
 import { bustTag } from "@/lib/cache";
 import { resolveUserByHandle } from "@/lib/cf-handles";
+import { serverNow } from "@/lib/clock";
 import { postHiitLaunch } from "@/lib/discord";
 import { createBoundedRateLimiter } from "@/lib/duel-problems";
 import {
@@ -36,6 +38,7 @@ import {
   HIIT_STATUSES,
   hiitDayDate,
   isHiitDayUnlockedAt,
+  isHiitEditorialUnlockedAt,
   isIsoDate,
   isValidUnlockTime,
   normalizeUnlockTime,
@@ -1139,4 +1142,82 @@ export async function syncHiitSolves(_prev: HiitState, form: FormData): Promise<
   refreshHiit();
   if (gymAdded > 0) return { ok: `Synced latest Codeforces & Gym solves (+${gymAdded} new).` };
   return { ok: "Synced latest Codeforces solves." };
+}
+
+const allowEngagementPing = createBoundedRateLimiter({ maxPerWindow: 60, windowMs: 60_000, maxTracked: 1000 });
+
+/**
+ * Lightweight, idempotent student engagement ping for HIIT problem evaluation analytics
+ * (progressive hints revealed & editorial opens). Does not revalidate RSC pages to avoid
+ * interrupting students while reading.
+ */
+export async function recordHiitEngagement(input: {
+  dayId: string;
+  hintsRevealed?: number;
+  openedEditorial?: boolean;
+}): Promise<void> {
+  const fg = await guardFeatureWrite("hiit");
+  if (!fg.ok) return;
+  const parsedDay = uuid.safeParse(input?.dayId);
+  if (!parsedDay.success) return;
+
+  const user = await requireUser().catch(() => null);
+  if (!user || isTestUser(user)) return;
+  if (!allowEngagementPing(user.id)) return;
+
+  const hintsCount =
+    typeof input.hintsRevealed === "number" && Number.isFinite(input.hintsRevealed)
+      ? Math.max(0, Math.min(20, Math.floor(input.hintsRevealed)))
+      : 0;
+  const wantsEditorial = Boolean(input.openedEditorial);
+  if (hintsCount === 0 && !wantsEditorial) return;
+
+  const [row] = await db
+    .select({
+      dayId: hiitDays.id,
+      editionId: hiitDays.editionId,
+      day: hiitDays.day,
+      hints: hiitDays.hints,
+      editorial: hiitDays.editorial,
+      unlockAtOverride: hiitDays.unlockAtOverride,
+      editionStatus: hiitEditions.status,
+      unlockTime: hiitEditions.unlockTime,
+    })
+    .from(hiitDays)
+    .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
+    .where(and(eq(hiitDays.id, parsedDay.data), isNull(hiitDays.deletedAt), isNull(hiitEditions.deletedAt)))
+    .limit(1);
+
+  if (!row || row.editionStatus === "draft") return;
+  const now = new Date(await serverNow());
+  const isFinished = row.editionStatus === "finished";
+  if (!isFinished && !isHiitDayUnlockedAt(now, row.day, row.unlockTime, row.unlockAtOverride)) return;
+
+  const clampedHints = Math.min(hintsCount, row.hints.length);
+  const allowEditorial =
+    wantsEditorial &&
+    Boolean(row.editorial) &&
+    (isFinished || isHiitEditorialUnlockedAt(now, row.day, row.unlockTime, row.unlockAtOverride));
+  if (clampedHints === 0 && !allowEditorial) return;
+
+  await db
+    .insert(hiitDayEngagement)
+    .values({
+      hiitDayId: row.dayId,
+      editionId: row.editionId,
+      userId: user.id,
+      hintsRevealed: clampedHints,
+      editorialOpenedAt: allowEditorial ? now : null,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [hiitDayEngagement.hiitDayId, hiitDayEngagement.userId],
+      set: {
+        hintsRevealed: sql`greatest(${hiitDayEngagement.hintsRevealed}, ${clampedHints})`,
+        ...(allowEditorial
+          ? { editorialOpenedAt: sql`coalesce(${hiitDayEngagement.editorialOpenedAt}, ${now.toISOString()}::timestamptz)` }
+          : {}),
+        updatedAt: now,
+      },
+    });
 }

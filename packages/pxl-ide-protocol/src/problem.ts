@@ -198,6 +198,45 @@ export function analyticsProblemKey(
   return key;
 }
 
+const CANONICAL_CF_KEY_RE = /^\d+-[A-Z]\d*$/;
+
+/** True when a key matches Arena's canonical `"<contestId>-<INDEX>"` Codeforces/Gym format. */
+export function isCanonicalCfProblemKey(raw: string | null | undefined): boolean {
+  return typeof raw === "string" && CANONICAL_CF_KEY_RE.test(raw);
+}
+
+/**
+ * Normalize Codeforces problem keys (`1950C`, `1950-c`, `104500A1`, `104500-A1`) to Arena's
+ * canonical `"<contestId>-<INDEX>"` format so `code_runs.problem_key` joins 1:1 with
+ * `hiit_days.problem_key`, `solves.problem_key`, and `problem_tries.problem_key`.
+ * Non-CF keys are returned sanitized (empty -> null).
+ */
+export function canonicalCfProblemKey(raw: string | null | undefined): string | null {
+  const key = sanitizeIdeProblemKey(raw);
+  if (!key) return null;
+  const m = /^(\d+)[-_]?([A-Za-z]\d*)$/.exec(key);
+  if (m) return `${m[1]}-${m[2].toUpperCase()}`;
+  return key;
+}
+
+/**
+ * Extract optional, privacy-safe attribution metadata for `PublicRunRequest` from the IDE's
+ * active problem context. Coach/custom private keys are omitted so private titles never enter
+ * `code_runs`, while Codeforces/Gym numeric contest-index keys are canonicalized for Arena joins.
+ */
+export function ideRunAttributionFromContext(
+  ctx: Pick<IdeProblemContext, "source" | "key" | "isPrivate"> | null | undefined,
+): { problemKey?: string; problemSource?: IdeProblemSource } {
+  if (!ctx || !isIdeProblemSource(ctx.source)) return {};
+  if (ctx.source === "coach") return { problemSource: ctx.source };
+  const key = canonicalCfProblemKey(ctx.key);
+  if (ctx.isPrivate && !isCanonicalCfProblemKey(key)) return { problemSource: ctx.source };
+  return {
+    problemSource: ctx.source,
+    ...(key ? { problemKey: key } : {}),
+  };
+}
+
 /** Derive a safe, extension-free IDE workspace filename for a problem context (e.g. "1950C"). */
 export function ideProblemFilename(ctx: Pick<IdeProblemContext, "key" | "isPrivate">): string {
   const sanitized = ctx.key.trim().slice(0, 64).replace(/[^A-Za-z0-9_-]+/g, "_");

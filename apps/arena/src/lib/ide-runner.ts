@@ -413,6 +413,8 @@ export const runBody = (maxInputs: number) =>
       .array(z.object({ input: z.string().max(LIMITS.inputChars), expected: z.string().max(LIMITS.inputChars).optional() }))
       .min(1)
       .max(maxInputs),
+    problemKey: z.string().max(64).optional(),
+    problemSource: z.string().max(32).optional(),
   });
 
 /**

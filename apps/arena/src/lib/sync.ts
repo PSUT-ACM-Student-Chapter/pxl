@@ -1,6 +1,6 @@
 import "server-only";
 import { cache } from "react";
-import { and, asc, eq, inArray, isNotNull, isNull, like, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, like, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import {
   coachings,
@@ -10,6 +10,8 @@ import {
   dailyProblems,
   db,
   duels,
+  hiitDays,
+  hiitEditions,
   kv,
   liveEvents,
   problems,
@@ -25,6 +27,7 @@ import { applyResolvedHandle } from "./cf-handles";
 import { pairBatchUserInfo } from "./cf-handles-rules";
 import { LIVE, submissionRow } from "./coach-stats";
 import { helpedByHint, hintsOpened } from "./progress";
+import { isHiitDayUnlockedAt } from "./hiit-rules";
 import { decrypt } from "./crypto";
 import { bustTag, cached } from "./cache";
 import { getKv, setKv, tryLock, unlock } from "./kv";
@@ -138,10 +141,13 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
           return added;
         }
         const eligibleKeys = [...new Set(eligible.map((r) => r.problemKey))];
+        const nowDate = new Date(nowMs);
         const sevenDaysAgoIso = new Date(nowMs - 8 * 86_400_000).toISOString().slice(0, 10);
+        const thirtyDaysAgoIso = new Date(nowMs - 30 * 86_400_000).toISOString().slice(0, 10);
         const questSet = new Set<string>();
         const dailySet = new Set<string>();
         const duelSet = new Set<string>();
+        const hiitSet = new Set<string>();
         const trackSet = new Set<string>();
 
         // Bound `daily_problems` by its PK prefix (`day`) to scan at most ~32 rows instead of full table scan.
@@ -153,7 +159,7 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
 
         for (let i = 0; i < eligibleKeys.length; i += 500) {
           const chunk = eligibleKeys.slice(i, i + 500);
-          const [questRows, duelRows, trackRows] = await Promise.all([
+          const [questRows, duelRows, hiitRows, trackRows] = await Promise.all([
             db
               .select({ k: quests.problemKey })
               .from(quests)
@@ -174,12 +180,36 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
                 ),
               ),
             db
+              .select({
+                k: hiitDays.problemKey,
+                day: hiitDays.day,
+                unlockAtOverride: hiitDays.unlockAtOverride,
+                unlockTime: hiitEditions.unlockTime,
+                editionStatus: hiitEditions.status,
+              })
+              .from(hiitDays)
+              .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
+              .where(
+                and(
+                  isNull(hiitDays.deletedAt),
+                  isNull(hiitEditions.deletedAt),
+                  ne(hiitEditions.status, "draft"),
+                  or(eq(hiitEditions.status, "active"), sql`${hiitEditions.endsOn} >= ${thirtyDaysAgoIso}`),
+                  inArray(hiitDays.problemKey, chunk),
+                ),
+              ),
+            db
               .select({ k: trackProblems.problemKey })
               .from(trackProblems)
               .where(inArray(trackProblems.problemKey, chunk)),
           ]);
           for (const x of questRows) questSet.add(x.k);
           for (const x of duelRows) if (x.k) duelSet.add(x.k);
+          for (const x of hiitRows) {
+            if (x.k && (x.editionStatus === "finished" || isHiitDayUnlockedAt(nowDate, x.day, x.unlockTime, x.unlockAtOverride))) {
+              hiitSet.add(x.k);
+            }
+          }
           for (const x of trackRows) if (x.k) trackSet.add(x.k);
         }
 
@@ -190,9 +220,11 @@ async function recordSolves(member: Member, subs: cf.CfSubmission[], viaKey = fa
               ? "duel"
               : dailySet.has(r.problemKey)
                 ? "daily"
-                : trackSet.has(r.problemKey)
-                  ? "training"
-                  : "organic";
+                : hiitSet.has(r.problemKey)
+                  ? "hiit"
+                  : trackSet.has(r.problemKey)
+                    ? "training"
+                    : "organic";
           const ratingDelta = computeRatingDelta(r.problemRating, member.cfRating);
           trackServer(
             member.id,
@@ -561,11 +593,18 @@ export async function syncAll({ daily = false, budgetMs = 45_000 } = {}): Promis
       report.problems = await syncProblems();
     }
     if (daily) {
-      // Drop expired transient rows (live feed >60 d, IDE code_runs >31 d, old retry caches and released refresh locks).
+      // Drop expired transient rows (live feed >60 d, unattributed IDE code_runs >31 d, attributed >365 d, old retry caches).
       const now = Date.now();
       await Promise.all([
         db.delete(liveEvents).where(lt(liveEvents.at, new Date(now - LIVE_KEEP_DAYS * 86400_000))),
-        db.delete(codeRuns).where(lt(codeRuns.at, new Date(now - 31 * 86400_000))),
+        db
+          .delete(codeRuns)
+          .where(
+            or(
+              and(isNull(codeRuns.source), lt(codeRuns.at, new Date(now - 31 * 86400_000))),
+              and(isNotNull(codeRuns.source), lt(codeRuns.at, new Date(now - 365 * 86400_000))),
+            ),
+          ),
         db
           .delete(kv)
           .where(

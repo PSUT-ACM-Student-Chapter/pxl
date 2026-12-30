@@ -321,7 +321,7 @@ export const problemTries = pgTable(
     firstAt: timestamp("first_at", { withTimezone: true }).notNull(),
     lastSubmissionId: bigint("last_submission_id", { mode: "number" }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.problemKey] })],
+  (t) => [primaryKey({ columns: [t.userId, t.problemKey] }), index("problem_tries_problem_key_idx").on(t.problemKey)],
 );
 
 export const ratingChanges = pgTable(
@@ -502,9 +502,17 @@ export const codeRuns = pgTable(
     tests: integer("tests").notNull().default(1),
     ok: boolean("ok").notNull(),
     ms: integer("ms").notNull(),
+    /** Optional canonical problem key (e.g. "1950-C") when launched from an Arena surface. */
+    problemKey: text("problem_key"),
+    /** Optional Arena origin surface (e.g. "hiit", "gitgud", "training") for cross-app analytics. */
+    source: text("source"),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("code_runs_user_at_idx").on(t.userId, t.at), index("code_runs_at_idx").on(t.at)],
+  (t) => [
+    index("code_runs_user_at_idx").on(t.userId, t.at),
+    index("code_runs_at_idx").on(t.at),
+    index("code_runs_problem_at_idx").on(t.problemKey, t.at).where(sql`${t.problemKey} is not null`),
+  ],
 );
 
 /**
@@ -2042,6 +2050,29 @@ export const hiitParticipants = pgTable(
   (t) => [
     primaryKey({ columns: [t.editionId, t.userId] }),
     index("hiit_participants_user_idx").on(t.userId),
+  ],
+);
+
+/** Per-day student engagement (progressive hints revealed & editorial opens) for HIIT problem evaluation analytics. */
+export const hiitDayEngagement = pgTable(
+  "hiit_day_engagement",
+  {
+    hiitDayId: uuid("hiit_day_id")
+      .notNull()
+      .references(() => hiitDays.id, { onDelete: "cascade" }),
+    editionId: uuid("edition_id")
+      .notNull()
+      .references(() => hiitEditions.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    hintsRevealed: integer("hints_revealed").notNull().default(0),
+    editorialOpenedAt: timestamp("editorial_opened_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.hiitDayId, t.userId] }),
+    index("hiit_day_engagement_edition_idx").on(t.editionId, t.userId),
   ],
 );
 

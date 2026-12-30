@@ -2,6 +2,8 @@
 // and pure stopwatch helpers shared between PXL Arena (server) and PXL IDE (browser).
 // Strictly zero dependencies — nothing here is server-only or DOM-only.
 
+import type { IdeProblemSource } from "./problem";
+
 export const LANGUAGES = {
   cpp: { label: "C++ 20 (g++)", file: "main.cpp" },
   java: { label: "Java 21", file: "Main.java" },
@@ -111,6 +113,10 @@ export type PublicRunRequest = {
   language: Language;
   code: string;
   inputs: PublicRunInput[];
+  /** Optional problem identifier from Arena launch context (e.g. "1950-C"); additive across rolling deploys. */
+  problemKey?: string;
+  /** Optional Arena origin surface (e.g. "hiit", "gitgud", "training"); additive across rolling deploys. */
+  problemSource?: IdeProblemSource;
 };
 
 export type RunOutput = {

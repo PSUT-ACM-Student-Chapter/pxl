@@ -1303,11 +1303,17 @@ export async function hiitStatsForUser(
 export const cachedHiitStatsForUser = cache(async (userId: string): Promise<UserHiitSummary> => hiitStatsForUser(userId));
 
 /**
- * Single batched helper for Club Wrapped (`MOON DODGER` podium & total club HIIT solves):
- * counts unique HIIT days unlocked before `min(to, now)` solved per user within `[from, to)`, combining
- * verified CF `solves` and eligible `hiit_checks`.
+ * Single batched helper for Club Wrapped (`MOON DODGER` podium & total club HIIT solves)
+ * and Admin Growth (`hiitAdoptionSummary`): counts unique HIIT days unlocked before
+ * `min(to, now)` solved per user within `[from, to)` (or `< to` when `from` is null),
+ * combining verified CF `solves` and eligible `hiit_checks`.
  */
-export async function hiitSolveCountsByUser(opts: { from: Date; to: Date; now?: Date }): Promise<Array<{ userId: string; c: number }>> {
+export async function hiitSolveCountsByUser(opts: {
+  from: Date | null;
+  to: Date;
+  now?: Date;
+  excludeTestUsers?: boolean;
+}): Promise<Array<{ userId: string; c: number }>> {
   const catalog = await loadNonDraftHiitCatalog();
   if (!catalog.length) return [];
   const unlockedCatalog = filterCatalogForWindow(catalog, opts.to, opts.now);
@@ -1324,18 +1330,32 @@ export async function hiitSolveCountsByUser(opts: { from: Date; to: Date; now?: 
     dayIdsByKey.set(d.problemKey, arr);
   }
 
+  const cfConds = [inArray(solves.problemKey, cfKeys), lt(solves.solvedAt, opts.to)];
+  if (opts.from) cfConds.push(gte(solves.solvedAt, opts.from));
+  if (opts.excludeTestUsers) cfConds.push(isNull(users.testExpiresAt));
+
+  const checkConds = [inArray(hiitChecks.hiitDayId, eligibleCheckDayIds), lt(hiitChecks.checkedAt, opts.to)];
+  if (opts.from) checkConds.push(gte(hiitChecks.checkedAt, opts.from));
+  if (opts.excludeTestUsers) checkConds.push(isNull(users.testExpiresAt));
+
   const [cfRows, checkRows] = await Promise.all([
     cfKeys.length
-      ? db
-          .select({ userId: solves.userId, key: solves.problemKey })
-          .from(solves)
-          .where(and(inArray(solves.problemKey, cfKeys), gte(solves.solvedAt, opts.from), lt(solves.solvedAt, opts.to)))
+      ? opts.excludeTestUsers
+        ? db
+            .select({ userId: solves.userId, key: solves.problemKey })
+            .from(solves)
+            .innerJoin(users, eq(users.id, solves.userId))
+            .where(and(...cfConds))
+        : db.select({ userId: solves.userId, key: solves.problemKey }).from(solves).where(and(...cfConds))
       : Promise.resolve([]),
     eligibleCheckDayIds.length
-      ? db
-          .select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId })
-          .from(hiitChecks)
-          .where(and(inArray(hiitChecks.hiitDayId, eligibleCheckDayIds), gte(hiitChecks.checkedAt, opts.from), lt(hiitChecks.checkedAt, opts.to)))
+      ? opts.excludeTestUsers
+        ? db
+            .select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId })
+            .from(hiitChecks)
+            .innerJoin(users, eq(users.id, hiitChecks.userId))
+            .where(and(...checkConds))
+        : db.select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId }).from(hiitChecks).where(and(...checkConds))
       : Promise.resolve([]),
   ]);
 
@@ -1359,3 +1379,16 @@ export async function hiitSolveCountsByUser(opts: { from: Date; to: Date; now?: 
   return [...byUser.entries()].map(([userId, set]) => ({ userId, c: set.size }));
 }
 
+/**
+ * Unified HIIT adoption summary for Admin Growth (`/admin?section=overview&tab=growth`):
+ * counts distinct real (non-test) solvers and total unique (user, HIIT day) solves.
+ */
+export async function hiitAdoptionSummary(opts: {
+  from: Date | null;
+  to: Date;
+}): Promise<{ active: number; events: number }> {
+  const counts = await hiitSolveCountsByUser({ ...opts, now: opts.to, excludeTestUsers: true });
+  let events = 0;
+  for (const row of counts) events += row.c;
+  return { active: counts.length, events };
+}
