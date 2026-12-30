@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { JudgeInviteCard } from "@/components/JudgeInviteCard";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
-import { Badge } from "@/components/ui";
+import { Badge, Button } from "@/components/ui";
 import { SubTabs } from "@/components/ui/SubTabs";
 import { Switch } from "@/components/ui/Switch";
 import {
@@ -24,6 +24,7 @@ import type { RolesSubTab } from "@/lib/icpc-studio-flow";
 import {
   assignIcpcStaffRoleAction,
   copyJudgesFromContestAction,
+  copyStaffFromContestAction,
   removeIcpcStaffRoleAction,
   saveIcpcRolePolicyAction,
   searchUsersForIcpcStaffAction,
@@ -51,6 +52,7 @@ export type GlobalIcpcPolicyRoleSummary = {
 export type PastJudgeContestOption = {
   id: string;
   title: string;
+  staffCount?: number;
   judgeCount: number;
 };
 
@@ -144,7 +146,7 @@ export function RolesAndNotificationsPanel({
     pastJudgeContests.some((c) => c.id === copySourceId)
       ? copySourceId
       : (pastJudgeContests[0]?.id ?? "");
-  const [copyingJudges, setCopyingJudges] = useState(false);
+  const [copyingMode, setCopyingMode] = useState<"all" | "judges" | null>(null);
 
   // Sync staff when parent updates it (e.g. judge approved in AdminLiveBar while Roles tab is open).
   useEffect(() => {
@@ -396,12 +398,15 @@ export function RolesAndNotificationsPanel({
     }
   }
 
-  async function handleCopyJudges() {
-    if (!effectiveCopySourceId || copyingJudges) return;
-    setCopyingJudges(true);
+  async function handleCopyStaff(mode: "all" | "judges") {
+    if (!effectiveCopySourceId || copyingMode !== null) return;
+    setCopyingMode(mode);
     setFlash(null);
     try {
-      const res = await copyJudgesFromContestAction(contestSlug, effectiveCopySourceId);
+      const res =
+        mode === "all"
+          ? await copyStaffFromContestAction(contestSlug, effectiveCopySourceId)
+          : await copyJudgesFromContestAction(contestSlug, effectiveCopySourceId);
       if (!res.ok) {
         setFlash({ ok: false, text: res.error });
         return;
@@ -419,11 +424,11 @@ export function RolesAndNotificationsPanel({
           return next;
         });
       }
-      setFlash({ ok: true, text: res.message ?? "Copied judges." });
+      setFlash({ ok: true, text: res.message ?? "Copied staff." });
     } catch {
-      setFlash({ ok: false, text: "Network error — could not copy judges." });
+      setFlash({ ok: false, text: "Network error — could not copy staff." });
     } finally {
-      setCopyingJudges(false);
+      setCopyingMode(null);
     }
   }
 
@@ -623,33 +628,69 @@ export function RolesAndNotificationsPanel({
           )}
         </div>
 
-        {/* 1-Click Copy Judges from Past Contest */}
+        {/* 1-Click Copy Staff (Admins, Judges & Balloon Runners) from Past Contest */}
         {pastJudgeContests.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border border-line/35 bg-surface/60 px-3.5 py-2.5">
-            <span className="font-mono text-[11px] font-bold uppercase text-ink/80">
-              ♻️ Copy Judges from Past Contest
-            </span>
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-2 px-4 py-3 ${
+              staff.length === 0
+                ? "border-acm bg-acm/10"
+                : "border-line-soft bg-surface/60"
+            }`}
+          >
+            <div className="space-y-0.5">
+              <span className="block font-mono text-xs font-bold uppercase text-title">
+                {staff.length === 0
+                  ? `♻️ Quick Start: Copy Staff from ${pastJudgeContests[0]?.title ?? "Last Contest"}`
+                  : "♻️ Copy Staff from Past Contest"}
+              </span>
+              <span className="block text-xs text-ink/70">
+                Copies admins, judges, and balloon runners (automatically skips competing contestants).
+              </span>
+            </div>
             <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
               <select
-                aria-label="Choose a past contest to copy judges from"
+                aria-label="Choose a past contest to copy staff from"
                 value={effectiveCopySourceId}
                 onChange={(e) => setCopySourceId(e.target.value)}
-                className="min-w-0 max-w-full border-2 border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink focus:border-acm focus:outline-none"
+                className="min-w-0 max-w-full border-2 border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink focus:border-acm focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber"
               >
-                {pastJudgeContests.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.title} ({c.judgeCount} {c.judgeCount === 1 ? "judge" : "judges"})
-                  </option>
-                ))}
+                {pastJudgeContests.map((c) => {
+                  const totalStaff = c.staffCount ?? c.judgeCount;
+                  const detail =
+                    c.staffCount !== undefined && c.judgeCount > 0 && c.judgeCount < totalStaff
+                      ? `${totalStaff} staff · ${c.judgeCount} ${c.judgeCount === 1 ? "judge" : "judges"}`
+                      : c.staffCount !== undefined
+                        ? `${totalStaff} staff`
+                        : `${c.judgeCount} ${c.judgeCount === 1 ? "judge" : "judges"}`;
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.title} ({detail})
+                    </option>
+                  );
+                })}
               </select>
-              <button
+              <Button
                 type="button"
-                disabled={copyingJudges || !effectiveCopySourceId}
-                onClick={() => void handleCopyJudges()}
-                className="min-h-9 shrink-0 border-2 border-line bg-acm px-3 py-1.5 font-mono text-xs font-bold uppercase text-white hover:opacity-90 disabled:opacity-50"
+                variant="primary"
+                size="sm"
+                disabled={copyingMode !== null || !effectiveCopySourceId}
+                onClick={() => void handleCopyStaff("all")}
               >
-                {copyingJudges ? "COPYING…" : "COPY JUDGES"}
-              </button>
+                {copyingMode === "all" ? "Copying…" : "Copy All Staff"}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={
+                  copyingMode !== null ||
+                  !effectiveCopySourceId ||
+                  (pastJudgeContests.find((c) => c.id === effectiveCopySourceId)?.judgeCount ?? 0) === 0
+                }
+                onClick={() => void handleCopyStaff("judges")}
+              >
+                {copyingMode === "judges" ? "Copying…" : "Judges only"}
+              </Button>
             </div>
           </div>
         )}

@@ -56,6 +56,13 @@ import {
 } from "@/lib/icpc-registration";
 import { DEFAULT_ICPC_SCALING_SETTINGS } from "@/lib/icpc-scaling-settings";
 import { isLoadTestEnvironmentAllowed } from "@/lib/icpc-loadtest-core";
+import {
+  contestDayModeScheduleKvKey,
+  parseContestDayModeSchedule,
+  parsePolygonSourceLink,
+  polygonSourceKvKey,
+} from "@/lib/icpc-day-mode-schedule";
+import { labBlueprintsKvKey, parseLabBlueprints } from "@/lib/icpc-seat-map";
 import { SourceRatingPublishBox } from "@/components/SourceRatingPublishBox";
 import { AdminContestStudio } from "./AdminContestStudio";
 import { createIdleDomjudgeHealth, loadDomjudgeHealth } from "./domjudge-health";
@@ -147,6 +154,9 @@ export default async function IcpcAdminStudioPage({
     contestDayMode,
     ceremonyExtras,
     linkedForm,
+    rawPolygonSource,
+    rawDayModeSchedule,
+    rawLabBlueprints,
   ] = await Promise.all([
     getContestStudioData(contest.id, { includeForms: false }),
     pollDomjudgeNow
@@ -208,7 +218,25 @@ export default async function IcpcAdminStudioPage({
       normalizeParticipantMode(contest.participantMode),
       { includeUnimportedCount: canManageForms },
     ).catch(() => null),
+    getKv(polygonSourceKvKey(contest.id)).catch(() => null),
+    getKv(contestDayModeScheduleKvKey(contest.id)).catch(() => null),
+    getKv(labBlueprintsKvKey(contest.id)).catch(() => null),
   ]);
+
+  const initialPolygonContestId = parsePolygonSourceLink(rawPolygonSource)?.polygonContestId ?? null;
+  const initialDayModeSchedule = parseContestDayModeSchedule(rawDayModeSchedule);
+  // Project only open PC stations (no floorplans, landmarks, or pixel geometry) for minimal SSR Flight payload.
+  const seatMapBlueprints = parseLabBlueprints(rawLabBlueprints).map((b) => ({
+    name: b.name,
+    seats: b.seats
+      .filter((s) => s.kind === "seat" && !s.blocked && s.label.trim().length > 0)
+      .map((s) => ({
+        label: s.label,
+        kind: "seat" as const,
+        row: s.row,
+        col: s.col,
+      })),
+  }));
 
   const staffWithPush = data.staff.map((s) => ({
     ...s,
@@ -378,6 +406,9 @@ export default async function IcpcAdminStudioPage({
         canPauseProdDeploys={Boolean(user.isAdmin && !isTestUser(user))}
         initialScalingSettings={infraExtras.scalingSettings}
         initialContestDayMode={contestDayMode}
+        initialDayModeSchedule={initialDayModeSchedule}
+        initialPolygonContestId={initialPolygonContestId}
+        seatMapBlueprints={seatMapBlueprints}
         isNonProd={isLoadTestEnvironmentAllowed(process.env, [origin])}
       />
       {contest.participantMode === "solo" && contest.arenaRated && arenaRatingConfig ? (

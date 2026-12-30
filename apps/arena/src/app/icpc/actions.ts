@@ -7,7 +7,11 @@ import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { invalidateBalloonQueueCache } from "@/lib/icpc-balloons";
 import { closeIcpcBalloonStreams, publishIcpcBalloonEvent } from "@/lib/icpc-balloon-events";
-import { normalizeBalloonHex, VALID_BALLOON_HEX_RE } from "@/lib/icpc-balloon-palette";
+import {
+  buildDistinctBalloonAssignments,
+  normalizeBalloonHex,
+  VALID_BALLOON_HEX_RE,
+} from "@/lib/icpc-balloon-palette";
 import { clearJudgeSeatCache, judgeInviteKvKey } from "@/lib/icpc-judge-invite";
 import {
   reindexContestPackagesToCas,
@@ -25,6 +29,7 @@ import {
   icpcContests,
   icpcProblems,
   icpcProblemSolutions,
+  icpcStaff,
   icpcSubmissionArchives,
   icpcSubmissions,
   icpcTeamMembers,
@@ -105,6 +110,8 @@ import {
   type IcpcCeremonyConfig,
 } from "@/lib/icpc-ceremony";
 import { getKv, setKv } from "@/lib/kv";
+import { contestDayModeScheduleKvKey, polygonSourceKvKey } from "@/lib/icpc-day-mode-schedule";
+import { getGlobalTtlCache } from "@/lib/icpc-runtime-cache";
 import { setContestLockdown } from "@/lib/contest-lockdown";
 import {
   getActiveBlueprintSeats,
@@ -348,6 +355,102 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
     };
   }
 
+  let cloneNote = "";
+  const rawCloneId = String(formData.get("cloneFromContestId") ?? "").trim();
+  if (createdId && UUID_RE.test(rawCloneId) && rawCloneId !== createdId) {
+    try {
+      if (await hasIcpcPermission(user, "icpc.manage", rawCloneId)) {
+        const [source] = await db
+          .select({
+            id: icpcContests.id,
+            title: icpcContests.title,
+            balloonRules: icpcContests.balloonRules,
+            ideRestrictions: icpcContests.ideRestrictions,
+          })
+          .from(icpcContests)
+          .where(eq(icpcContests.id, rawCloneId))
+          .limit(1);
+
+        if (source) {
+          await db
+            .update(icpcContests)
+            .set({
+              balloonRules: source.balloonRules,
+              ideRestrictions: source.ideRestrictions,
+            })
+            .where(eq(icpcContests.id, createdId));
+
+          const [srcBlueprints, srcCeremony, srcStaff] = await Promise.all([
+            !seatMapTemplateId ? getKv(labBlueprintsKvKey(source.id)) : Promise.resolve(null),
+            getKv(ceremonyConfigKvKey(source.id)),
+            db
+              .select({ userId: icpcStaff.userId, role: icpcStaff.role })
+              .from(icpcStaff)
+              .innerJoin(users, eq(icpcStaff.userId, users.id))
+              .where(
+                and(
+                  eq(icpcStaff.contestId, source.id),
+                  inArray(icpcStaff.role, ["admin", "judge", "balloon_runner"]),
+                  eq(users.banned, false),
+                  isNull(users.testExpiresAt),
+                ),
+              ),
+          ]);
+
+          const copyOps: Array<Promise<unknown>> = [];
+          if (srcBlueprints && !seatMapTemplateId) {
+            copyOps.push(setKv(labBlueprintsKvKey(createdId), srcBlueprints));
+          }
+          if (srcCeremony) {
+            const { parseCeremonyConfig } = await import("@/lib/icpc-ceremony");
+            const parsedCeremony = parseCeremonyConfig(srcCeremony);
+            const sanitizedCeremony = {
+              ...parsedCeremony,
+              specialPrizes: parsedCeremony.specialPrizes.map((p) => ({
+                ...p,
+                teamId: null,
+                winnerName: null,
+              })),
+            };
+            copyOps.push(setKv(ceremonyConfigKvKey(createdId), JSON.stringify(sanitizedCeremony)));
+          }
+          if (srcStaff.length > 0) {
+            copyOps.push(
+              db
+                .insert(icpcStaff)
+                .values(
+                  srcStaff.map((s) => ({
+                    contestId: createdId,
+                    userId: s.userId,
+                    role: s.role,
+                    assignedBy: user.id,
+                  })),
+                )
+                .onConflictDoNothing(),
+            );
+          }
+          await Promise.all(copyOps);
+          if (srcStaff.length > 0) {
+            await logIcpcAudit(db, {
+              contestId: createdId,
+              actorUserId: user.id,
+              actorName: user.name || user.email,
+              action: "staff_assign",
+              targetType: "contest",
+              targetId: createdId,
+              summary: `Cloned ${srcStaff.length} staff assignment${srcStaff.length === 1 ? "" : "s"} from "${source.title}".`,
+              details: { sourceContestId: source.id, count: srcStaff.length },
+            }).catch(() => {});
+          }
+          cloneNote = ` Cloned setup${srcStaff.length > 0 ? ` & ${srcStaff.length} staff role(s)` : ""} from "${source.title}".`;
+        }
+      }
+    } catch (err) {
+      console.error("[icpc] clone contest setup failed:", err);
+      cloneNote = " (Some cloned settings could not be copied.)";
+    }
+  }
+
   let mapNote = "";
   if (createdId && seatMapTemplateId) {
     try {
@@ -391,7 +494,7 @@ export async function createIcpcContestAction(formData: FormData): Promise<Actio
   revalidatePath("/icpc");
   revalidatePath("/contests");
   revalidatePath("/forms");
-  return { ok: true, message: `Contest created.${djNote}${mapNote}${formNote}`, data: { slug } };
+  return { ok: true, message: `Contest created.${cloneNote}${djNote}${mapNote}${formNote}`, data: { slug } };
 }
 
 export async function createDomjudgeContestAction(
@@ -469,8 +572,15 @@ export async function deleteIcpcContestAction(
   await db.delete(icpcContests).where(eq(icpcContests.id, contest.id));
   await db
     .delete(kv)
-    .where(inArray(kv.key, [judgeInviteKvKey(contest.id), runnerInviteKvKey(contest.id)]))
-    .catch((err) => console.error("[icpc] failed to delete invite KV keys on contest delete:", err));
+    .where(
+      inArray(kv.key, [
+        judgeInviteKvKey(contest.id),
+        runnerInviteKvKey(contest.id),
+        contestDayModeScheduleKvKey(contest.id),
+        polygonSourceKvKey(contest.id),
+      ]),
+    )
+    .catch((err) => console.error("[icpc] failed to delete contest KV keys on contest delete:", err));
   await deleteContestStorageDir(contest.id);
 
   clearJudgeSeatCache();
@@ -4363,5 +4473,363 @@ export async function verifyAllContestModelsAction(slug: string): Promise<Action
   return {
     ok: true,
     message: `Queued ${queued} model solution(s) across ${problemIdsQueued.size} problem(s) on the Native PXL Worker fleet (also compiles & pins custom checkers).${notes.length > 0 ? ` ${notes.join(" ")}` : ""}`,
+  };
+}
+
+const autoPrepCooldownCache = getGlobalTtlCache<number>("icpc:autoPrepCooldown", 200);
+const AUTO_PREP_COOLDOWN_MS = 30_000;
+
+/**
+ * Single batched post-import auto-prep pipeline (#779):
+ * 1. Auto-assigns distinct balloon colors if any problems share duplicate colors.
+ * 2. Fires one non-blocking background pass via `after()` to pre-warm CAS/PDFs/workers
+ *    and enqueue model solution verification so batch imports don't block the UI.
+ */
+export async function runBatchAutoPrepAction(
+  slug: string,
+): Promise<
+  ActionResult<{
+    distinctColorsFixed: number;
+    prewarmScheduled: boolean;
+    modelsCount: number;
+  }>
+> {
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.problems.edit", contest.id))) {
+    return { ok: false, error: "You need icpc.problems.edit permission." };
+  }
+
+  const problems = await db
+    .select({
+      id: icpcProblems.id,
+      letter: icpcProblems.letter,
+      balloonColor: icpcProblems.balloonColor,
+      manifestSha256: icpcProblems.manifestSha256,
+      judgeSpecHash: icpcProblems.judgeSpecHash,
+      timeLimitMs: icpcProblems.timeLimitMs,
+      memoryLimitMb: icpcProblems.memoryLimitMb,
+    })
+    .from(icpcProblems)
+    .where(eq(icpcProblems.contestId, contest.id))
+    .orderBy(asc(icpcProblems.letter));
+
+  if (problems.length === 0) {
+    return {
+      ok: true,
+      message: "No problems to prepare.",
+      data: { distinctColorsFixed: 0, prewarmScheduled: false, modelsCount: 0 },
+    };
+  }
+
+  // 1. Auto-fix duplicate balloon colors when two or more problems share the same hex color
+  let distinctColorsFixed = 0;
+  const colorSet = new Set(problems.map((p) => p.balloonColor.trim().toUpperCase()));
+  if (colorSet.size < problems.length) {
+    const assignments = buildDistinctBalloonAssignments(problems);
+    for (const a of assignments) {
+      const current = problems.find((p) => p.id === a.id);
+      if (current && current.balloonColor.trim().toUpperCase() !== a.hex.toUpperCase()) {
+        distinctColorsFixed += 1;
+        await db
+          .update(icpcProblems)
+          .set({ balloonColor: a.hex, balloonLabel: a.label })
+          .where(and(eq(icpcProblems.id, a.id), eq(icpcProblems.contestId, contest.id)));
+      }
+    }
+    if (distinctColorsFixed > 0) {
+      invalidateBalloonQueueCache(contest.id);
+    }
+  }
+
+  // 2. Cooldown-guarded background pre-warm + native model verification via after()
+  const cooldownKey = `autoprep:${contest.id}`;
+  if (autoPrepCooldownCache.get(cooldownKey) !== undefined) {
+    revalidatePath(`/icpc/${slug}/admin`, "layout");
+    const msg =
+      distinctColorsFixed > 0
+        ? `Assigned ${distinctColorsFixed} distinct balloon color${distinctColorsFixed === 1 ? "" : "s"} (pre-warm already triggered moments ago).`
+        : "Auto-prep pre-warm was already triggered moments ago.";
+    return {
+      ok: true,
+      message: msg,
+      data: {
+        distinctColorsFixed,
+        prewarmScheduled: false,
+        modelsCount: 0,
+      },
+    };
+  }
+  autoPrepCooldownCache.set(cooldownKey, Date.now(), AUTO_PREP_COOLDOWN_MS);
+
+  const { isNativeBackedContest, submitNativeSolution } = await import("@/lib/icpc-native-judge");
+  const isNative = isNativeBackedContest(contest.judgeBackend);
+  const runnableProblemIds = isNative
+    ? problems.filter((p) => Boolean(p.manifestSha256 && p.judgeSpecHash)).map((p) => p.id)
+    : [];
+  const nativeSolutions =
+    runnableProblemIds.length > 0
+      ? await db
+          .select({
+            problemId: icpcProblemSolutions.problemId,
+            name: icpcProblemSolutions.name,
+            language: icpcProblemSolutions.language,
+            sourceCode: icpcProblemSolutions.sourceCode,
+          })
+          .from(icpcProblemSolutions)
+          .where(inArray(icpcProblemSolutions.problemId, runnableProblemIds))
+      : [];
+
+  const problemById = new Map(problems.map((p) => [p.id, p]));
+  after(async () => {
+    try {
+      const { runContestPrewarmAll } = await import("@/lib/icpc-preflight");
+      await runContestPrewarmAll(contest);
+    } catch (err) {
+      console.error("[icpc] batch auto-prep prewarm failed:", err);
+    }
+
+    try {
+      if (isNative && nativeSolutions.length > 0) {
+        for (const sol of nativeSolutions) {
+          const prob = problemById.get(sol.problemId);
+          if (!prob?.manifestSha256 || !prob.judgeSpecHash) continue;
+          const lang = sol.language === "java" || sol.language === "python" ? sol.language : "cpp";
+          await submitNativeSolution({
+            contestId: contest.id,
+            contestStartsAtMs: contest.startsAt.getTime(),
+            problemId: prob.id,
+            problemLetter: prob.letter,
+            problemJudgingMode: "auto",
+            manifestSha256: prob.manifestSha256,
+            judgeSpecHash: prob.judgeSpecHash,
+            timeLimitMs: prob.timeLimitMs,
+            memoryLimitMb: prob.memoryLimitMb,
+            teamId: null,
+            teamName: null,
+            userId: user.id,
+            language: lang,
+            filename: modelSolutionFilename(sol.name, lang, sol.sourceCode),
+            code: sol.sourceCode,
+          }).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error("[icpc] batch auto-prep model verify failed:", err);
+    }
+  });
+
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  const parts: string[] = [];
+  if (distinctColorsFixed > 0) {
+    parts.push(`assigned ${distinctColorsFixed} distinct balloon color${distinctColorsFixed === 1 ? "" : "s"}`);
+  }
+  parts.push("started background pre-warm");
+  if (nativeSolutions.length > 0) {
+    parts.push(`queued ${nativeSolutions.length} model check${nativeSolutions.length === 1 ? "" : "s"}`);
+  }
+
+  return {
+    ok: true,
+    message: `Auto-prep running: ${parts.join(", ")}.`,
+    data: {
+      distinctColorsFixed,
+      prewarmScheduled: true,
+      modelsCount: nativeSolutions.length,
+    },
+  };
+}
+
+/**
+ * Opt-in scheduled Contest Day Mode toggle per contest (#779):
+ * Automatically enables Contest Day Mode `leadMinutes` before start and disables it
+ * `trailMinutes` after end (multi-contest guarded so concurrent/upcoming contests stay protected).
+ */
+export async function setContestDayModeScheduleAction(
+  slug: string,
+  input: { enabled: boolean; leadMinutes?: number; trailMinutes?: number },
+): Promise<ActionResult<{ schedule: import("@/lib/icpc-day-mode-schedule").ContestDayModeSchedule }>> {
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage"))) {
+    return {
+      ok: false,
+      error: "Scheduling global Contest Day Mode requires global icpc.manage permission.",
+    };
+  }
+
+  const { saveContestDayModeSchedule } = await import("@/lib/icpc-day-mode-schedule-server");
+  const schedule = await saveContestDayModeSchedule(
+    contest.id,
+    {
+      enabled: Boolean(input.enabled),
+      leadMinutes: input.leadMinutes ?? 15,
+      trailMinutes: input.trailMinutes ?? 15,
+    },
+    user.name || user.email,
+  );
+
+  await logIcpcAudit(db, {
+    contestId: contest.id,
+    actorUserId: user.id,
+    actorName: user.name || user.email,
+    action: "contest_status",
+    targetType: "contest",
+    targetId: contest.id,
+    summary: schedule.enabled
+      ? `Scheduled Contest Day Mode (${schedule.leadMinutes}m before start → ${schedule.trailMinutes}m after end).`
+      : "Disabled scheduled Contest Day Mode auto-toggle.",
+  }).catch((err) => console.error("[icpc] failed to audit contest day mode schedule:", err));
+
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+  return {
+    ok: true,
+    message: schedule.enabled
+      ? `Auto-schedule ON: Contest Day Mode will enable ${schedule.leadMinutes}m before start and disable ${schedule.trailMinutes}m after end (multi-contest guarded).`
+      : "Auto-schedule OFF.",
+    data: { schedule },
+  };
+}
+
+/**
+ * 1-click atomic Post-Contest Wrap-Up action (#779):
+ * Applies selected post-contest policies in one call and logs a consolidated audit entry.
+ */
+export async function wrapUpIcpcContestAction(
+  slug: string,
+  options: {
+    disableDayMode?: boolean;
+    releaseOwnCode?: boolean;
+    enableUpsolving?: boolean;
+    unfreezeBoard?: boolean;
+    publishPublicAc?: boolean;
+  },
+): Promise<ActionResult<{ applied: string[]; skipped: string[] }>> {
+  const write = await guardFeatureWrite("icpc");
+  if (!write.ok) return { ok: false, error: write.error };
+  const user = await requireUser();
+  const contest = await getIcpcContestBySlug(slug);
+  if (!contest) return { ok: false, error: "Contest not found." };
+  if (!(await hasIcpcPermission(user, "icpc.manage", contest.id))) {
+    return { ok: false, error: "Permission denied." };
+  }
+  const effectiveStatus = resolveIcpcContestStatus(contest.status, contest.startsAt, contest.endsAt);
+  if (effectiveStatus !== "ended") {
+    return { ok: false, error: "Post-contest wrap-up can only run after the contest has ended." };
+  }
+
+  const applied: string[] = [];
+  const skipped: string[] = [];
+  const actorName = user.name || user.email;
+  let disabledDayMode = false;
+
+  // 1. Disable global Contest Day Mode (only with global permission + multi-contest safety guard)
+  if (options.disableDayMode) {
+    const canGlobal = await hasIcpcPermission(user, "icpc.manage");
+    if (!canGlobal) {
+      skipped.push("Contest Day Mode (requires global icpc.manage)");
+    } else {
+      const { checkContestDayModeAutoDisableGuard } = await import(
+        "@/lib/icpc-day-mode-schedule-server"
+      );
+      const guard = await checkContestDayModeAutoDisableGuard(contest.id);
+      if (!guard.allowed) {
+        const names = guard.blockingContests.map((b) => b.title).slice(0, 2).join(", ");
+        skipped.push(`Contest Day Mode kept ON (${names} active/starting soon)`);
+      } else {
+        const { setContestDayMode, setContestProtectionMode } = await import(
+          "@/lib/contest-lockdown"
+        );
+        await setContestDayMode({ enabled: false, updatedBy: actorName });
+        await setContestLockdown(false).catch((err) =>
+          console.error("[icpc] wrap-up failed to disable contest lockdown:", err),
+        );
+        await setContestProtectionMode(false).catch((err) =>
+          console.error("[icpc] wrap-up failed to disable protection mode:", err),
+        );
+        disabledDayMode = true;
+        applied.push("Disabled Contest Day Mode");
+      }
+    }
+  }
+
+  // 2. Code Archive Policy (release own code / publish public AC) — only write if a flag flips false -> true
+  if (options.releaseOwnCode || options.publishPublicAc) {
+    const { parseCodeArchivePolicy } = await import("@/lib/icpc-code-policy");
+    const current = parseCodeArchivePolicy(await getKv(codeArchivePolicyKvKey(contest.id)));
+    const needOwn = Boolean(options.releaseOwnCode && !current.allowOwnTeamCode);
+    const needPublicAc = Boolean(options.publishPublicAc && !current.allowPublicAccepted);
+    if (needOwn || needPublicAc) {
+      const next = {
+        ...current,
+        allowOwnTeamCode: needOwn ? true : current.allowOwnTeamCode,
+        allowPublicAccepted: needPublicAc ? true : current.allowPublicAccepted,
+      };
+      const validated = validateCodeArchivePolicy(next);
+      if (validated.ok) {
+        await setKv(codeArchivePolicyKvKey(contest.id), JSON.stringify(validated.policy));
+        if (needOwn) applied.push("Released teams' own IDE code");
+        if (needPublicAc) applied.push("Published public AC solutions");
+      }
+    }
+  }
+
+  // 3. Upsolving Policy — only write if currently disabled
+  if (options.enableUpsolving) {
+    const { parseUpsolvingPolicy } = await import("@/lib/icpc-upsolving");
+    const current = parseUpsolvingPolicy(await getKv(upsolvingPolicyKvKey(contest.id)));
+    if (!current.enabled) {
+      const validated = validateUpsolvingPolicy({ ...current, enabled: true });
+      if (validated.ok) {
+        await setKv(upsolvingPolicyKvKey(contest.id), JSON.stringify(validated.policy));
+        applied.push("Enabled Upsolving");
+      }
+    }
+  }
+
+  // 4. Unfreeze Scoreboard
+  if (options.unfreezeBoard && contest.isFrozen) {
+    await db
+      .update(icpcContests)
+      .set({ isFrozen: false, updatedAt: new Date() })
+      .where(eq(icpcContests.id, contest.id));
+    invalidateContestScoreboardCache(contest.id);
+    applied.push("Unfroze public scoreboard");
+  }
+
+  if (applied.length > 0) {
+    await logIcpcAudit(db, {
+      contestId: contest.id,
+      actorUserId: user.id,
+      actorName,
+      action: "contest_status",
+      targetType: "contest",
+      targetId: contest.id,
+      summary: `Post-contest wrap-up: ${applied.join(", ")}.`,
+      details: { applied, skipped },
+    }).catch((err) => console.error("[icpc] failed to audit contest wrap-up:", err));
+  }
+
+  invalidateIcpcCache();
+  if (disabledDayMode) {
+    revalidatePath("/", "layout");
+  }
+  revalidatePath(`/icpc/${slug}`, "layout");
+  revalidatePath(`/icpc/${slug}/admin`, "layout");
+
+  const summaryParts: string[] = [];
+  if (applied.length > 0) summaryParts.push(`Applied: ${applied.join(", ")}.`);
+  if (skipped.length > 0) summaryParts.push(`Skipped: ${skipped.join("; ")}.`);
+
+  return {
+    ok: true,
+    message: summaryParts.join(" ") || "No changes needed.",
+    data: { applied, skipped },
   };
 }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, count, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db, forms, icpcContests, icpcStaff, pushSubscriptions, userRoles } from "@/db";
 import { getContestPrewarmStatus } from "@/lib/cas-gc";
 import { listClusterTopology } from "@/lib/icpc-cluster-sync";
@@ -72,6 +72,7 @@ export async function loadStudioRolesExtras(opts: {
 }> {
   const { contestId, userId, canGlobalManage } = opts;
 
+  const copyableStaffRoles = ["admin", "judge", "balloon_runner"] as const;
   const [policySnapshot, pastJudgeContestRows, resolvedStaffUserIds] = await Promise.all([
     getPolicySnapshot(),
     canGlobalManage
@@ -79,11 +80,12 @@ export async function loadStudioRolesExtras(opts: {
           .select({
             id: icpcContests.id,
             title: icpcContests.title,
-            judgeCount: count(),
+            staffCount: count(),
+            judgeCount: sql<number>`count(*) filter (where ${icpcStaff.role} = 'judge')`,
           })
           .from(icpcStaff)
           .innerJoin(icpcContests, eq(icpcStaff.contestId, icpcContests.id))
-          .where(and(eq(icpcStaff.role, "judge"), ne(icpcStaff.contestId, contestId)))
+          .where(and(inArray(icpcStaff.role, [...copyableStaffRoles]), ne(icpcStaff.contestId, contestId)))
           .groupBy(icpcContests.id, icpcContests.title, icpcContests.startsAt)
           .orderBy(desc(icpcContests.startsAt))
           .limit(12)
@@ -98,11 +100,12 @@ export async function loadStudioRolesExtras(opts: {
             .select({
               id: icpcContests.id,
               title: icpcContests.title,
-              judgeCount: count(),
+              staffCount: count(),
+              judgeCount: sql<number>`count(*) filter (where ${icpcStaff.role} = 'judge')`,
             })
             .from(icpcStaff)
             .innerJoin(icpcContests, eq(icpcStaff.contestId, icpcContests.id))
-            .where(and(eq(icpcStaff.role, "judge"), inArray(icpcStaff.contestId, managedIds)))
+            .where(and(inArray(icpcStaff.role, [...copyableStaffRoles]), inArray(icpcStaff.contestId, managedIds)))
             .groupBy(icpcContests.id, icpcContests.title, icpcContests.startsAt)
             .orderBy(desc(icpcContests.startsAt))
             .limit(12);
@@ -145,6 +148,7 @@ export async function loadStudioRolesExtras(opts: {
     pastJudgeContests: pastJudgeContestRows.map((c) => ({
       id: c.id,
       title: c.title,
+      staffCount: Number(c.staffCount),
       judgeCount: Number(c.judgeCount),
     })),
     globalPolicyRoles: icpcPolicyRoles.map((r) => ({

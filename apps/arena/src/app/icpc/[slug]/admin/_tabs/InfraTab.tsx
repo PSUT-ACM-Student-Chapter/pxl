@@ -7,6 +7,7 @@ import { CollapsibleCard } from "@/components/ui/CollapsibleCard";
 import { SubTabs } from "@/components/ui/SubTabs";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ContestDayModeConfig } from "@/lib/contest-day-mode-core";
+import type { ContestDayModeSchedule } from "@/lib/icpc-day-mode-schedule";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ShadowVerdictDiffSummary } from "@/lib/icpc-native-ops";
 import type { IcpcScalingSettings } from "@/lib/icpc-scaling-settings-core";
@@ -79,6 +80,7 @@ export type InfraTabProps = {
   shadowDiff: ShadowVerdictDiffSummary | null;
   clusterTopology: ClusterTopologySummary | null;
   contestDayMode: ContestDayModeConfig;
+  initialDayModeSchedule?: ContestDayModeSchedule;
   initialScalingSettings: IcpcScalingSettings;
   prodDeployPaused: boolean;
   lockdownOn: boolean;
@@ -123,6 +125,7 @@ export function InfraTab({
   shadowDiff,
   clusterTopology,
   contestDayMode,
+  initialDayModeSchedule,
   initialScalingSettings,
   prodDeployPaused,
   lockdownOn,
@@ -377,6 +380,7 @@ export function InfraTab({
                   canManageGlobal={canGlobalManage}
                   canPauseProdDeploys={canPauseProdDeploys}
                   initialDayMode={contestDayMode}
+                  initialDayModeSchedule={initialDayModeSchedule}
                   initialProdDeployPaused={prodDeployPaused}
                   initialContestLockdown={lockdownOn}
                   initialProtectionMode={protectionMode}
