@@ -28,7 +28,7 @@ import { semesterFor } from "@/lib/semesters";
 import { syncIfStale } from "@/lib/sync";
 import { currentLook } from "@/lib/theme";
 import { todayFor } from "@/lib/today";
-import { hiitSpotlight } from "@/lib/hiit";
+import { canManageHiit, hiitSpotlight } from "@/lib/hiit";
 import { allTracks } from "@/lib/tracks";
 import { latestLiveWrappedYear } from "@/lib/wrapped";
 import { OnboardingCard } from "./_home/OnboardingCard";
@@ -97,7 +97,7 @@ export default async function Home() {
   const hiddenSet = new Set(effectiveLayout.hidden);
   const canPickOnboardingTrack = Boolean(needsOnboarding && trainingGate?.writable);
 
-  const [today, members, publicHiit, trackList, onboardingData, popularHighlights] = await Promise.all([
+  const [today, members, publicHiit, trackList, onboardingData, popularHighlights, hiitManageAccess] = await Promise.all([
     isVerifiedMember
       ? todayFor(user!.id, {
           skipDuels: hiddenSet.has("duels"),
@@ -137,6 +137,7 @@ export default async function Home() {
         ])
       : null,
     getPopularHighlights(policy).catch(() => []),
+    user ? (policy.can("hiit.manage") ? Promise.resolve(true) : canManageHiit(user).catch(() => false)) : Promise.resolve(false),
   ]);
 
   const viewerScope = user?.id ?? "anon";
@@ -147,6 +148,7 @@ export default async function Home() {
     isFeatureVisible: (key) => policy.feature(key).visible,
     can: (cap) => policy.can(cap as Parameters<typeof policy.can>[0]),
     hasAdminAccess: allowedAdminSections(policy).length > 0,
+    canManageHiitFlag: hiitManageAccess,
     wrappedYear,
     tracks: today?.training.tracks.map((tr) => ({ slug: tr.slug, name: tr.name })) ?? [],
   });

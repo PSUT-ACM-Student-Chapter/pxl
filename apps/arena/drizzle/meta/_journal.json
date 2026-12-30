@@ -771,6 +771,13 @@
       "when": 1800560400000,
       "tag": "0109_cf_handle_aliases",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1800646800000,
+      "tag": "0110_hiit_roles_slots_schedule",
+      "breakpoints": true
     }
   ]
 }

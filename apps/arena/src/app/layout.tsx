@@ -40,7 +40,7 @@ import { PENDING_MINUTES } from "@/lib/duels";
 import { cachedLiveContests } from "@/lib/live";
 import { recentTestReactions } from "@/lib/test-accounts";
 import { trainingMenu } from "@/lib/tracks";
-import { hiitSpotlight } from "@/lib/hiit";
+import { hasHiitEditionRole, hiitSpotlight } from "@/lib/hiit";
 import { giftSeason } from "@/lib/gifts";
 import { coachingMenu } from "@/lib/coaching";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
@@ -454,7 +454,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         renderNowMs,
       ).catch(() => null)
     : Promise.resolve(null);
-  const [counts, live, announcement, tournamentBanner, icpcBanner, formBanner, training, coaching, hiit, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, returnCookie, reactions, activeContestModes, studentContest, experiments] = await Promise.all([
+  const [counts, live, announcement, tournamentBanner, icpcBanner, formBanner, training, coaching, hiit, hasEditionHiitAccess, notifyGlobal, tournamentRoles, recentNotifications, wrappedYear, returnCookie, reactions, activeContestModes, studentContest, experiments] = await Promise.all([
     user && !isContestLockedForUser ? navCounts(user.id, user.helpSeenAt, Boolean(member)) : emptyCounts,
     !skipGlobalBanners ? cachedLiveContests() : [],
     !skipGlobalBanners ? getAnnouncement() : null,
@@ -468,6 +468,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     user && !isContestLockedForUser ? trainingMenu(user.id) : null,
     user && !isContestLockedForUser ? coachingMenu(user.id) : null,
     !isContestLockedForUser ? hiitSpotlight(user?.id) : null,
+    user && !policy.can("hiit.manage") && !isContestLockedForUser ? hasHiitEditionRole(user.id).catch(() => false) : false,
     member && !user?.discordId && !discordOAuthReady && !isContestLockedForUser ? getNotifyConfig().catch(() => null) : null,
     user && !policy.can("tournaments.manage") && !isContestLockedForUser ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),
     user && !isContestLockedForUser ? listNotifications(user.id, { limit: 5 }) : [],
@@ -523,7 +524,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     features: featureNav,
     training,
     coaching: { hasCoach: false, trainees: [], pending: 0, ...coaching, manager: policy.can("coaching.manage") },
-    hiitManager: Boolean(policy.can("hiit.manage") || isTrainerOrHead),
+    hiitManager: Boolean(policy.can("hiit.manage") || isTrainerOrHead || hasEditionHiitAccess),
     formsManager: policy.can("forms.manage"),
     teamsManager: policy.can("teams.manage"),
     teamInvites: pendingTeamInvites,

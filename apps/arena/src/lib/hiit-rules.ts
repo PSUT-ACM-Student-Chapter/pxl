@@ -1,10 +1,35 @@
-// Pure date, unlock, on-time and streak rules for HIIT campaigns.
-// All dates are Amman calendar days ("YYYY-MM-DD").
+// Pure date, unlock, on-time, slot-calendar, readiness, and streak rules for HIIT campaigns.
+// All calendar dates are Amman calendar days ("YYYY-MM-DD") and unlock times are Amman "HH:MM".
 
-import { ammanMidnight, dayKey } from "./scoring";
+import { ammanMidnight, dayKey, TIME_ZONE } from "./scoring";
 
 export const HIIT_STATUSES = ["draft", "active", "finished"] as const;
 export type HiitStatus = (typeof HIIT_STATUSES)[number];
+
+export const HIIT_ROLES = ["co_lead", "author"] as const;
+export type HiitRole = (typeof HIIT_ROLES)[number];
+
+export const DEFAULT_HIIT_UNLOCK_TIME = "00:00";
+const MAX_EDITION_SLOTS = 366;
+const UNLOCK_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+/** Validate an Amman wall-clock unlock time ("HH:MM", 00:00–23:59). */
+export function isValidUnlockTime(t: string): boolean {
+  return UNLOCK_TIME_RE.test(t.trim());
+}
+
+/** Normalize an unlock time string, defaulting invalid/empty values to "00:00". */
+export function normalizeUnlockTime(t: string | null | undefined): string {
+  const clean = (t ?? "").trim();
+  return UNLOCK_TIME_RE.test(clean) ? clean : DEFAULT_HIIT_UNLOCK_TIME;
+}
+
+/** Minutes past Amman midnight for a validated "HH:MM" string. */
+export function unlockTimeOffsetMs(unlockTime: string | null | undefined): number {
+  const norm = normalizeUnlockTime(unlockTime);
+  const [h, m] = norm.split(":").map(Number);
+  return (h * 60 + m) * 60_000;
+}
 
 /** Add `offsetDays` to an Amman calendar date ("YYYY-MM-DD"). */
 export function addDays(day: string, offsetDays: number): string {
@@ -17,20 +42,160 @@ export function hiitDayDate(startsOn: string, dayNumber: number): string {
   return addDays(startsOn, Math.max(0, dayNumber - 1));
 }
 
-/** A HIIT day unlocks at 00:00 Amman on its scheduled date. */
+/** Exact UTC instant when a HIIT day unlocks (using per-day override if set, else `day` + `unlockTime` in Amman). */
+export function hiitDayUnlockAt(
+  day: string,
+  unlockTime: string | null | undefined = DEFAULT_HIIT_UNLOCK_TIME,
+  unlockAtOverride?: Date | string | null,
+): Date {
+  if (unlockAtOverride) {
+    const dt = unlockAtOverride instanceof Date ? unlockAtOverride : new Date(unlockAtOverride);
+    if (!Number.isNaN(dt.getTime())) return dt;
+  }
+  return new Date(ammanMidnight(day).getTime() + unlockTimeOffsetMs(unlockTime));
+}
+
+/**
+ * 24-hour rolling on-time cutoff & editorial unlock instant for a HIIT day:
+ * Day N stays on-time for 24 hours after its unlock instant (until Day N+1 unlocks).
+ */
+export function hiitDayDeadlineAt(
+  day: string,
+  unlockTime: string | null | undefined = DEFAULT_HIIT_UNLOCK_TIME,
+  unlockAtOverride?: Date | string | null,
+): Date {
+  return new Date(hiitDayUnlockAt(day, unlockTime, unlockAtOverride).getTime() + 86_400_000);
+}
+
+/** True when a HIIT day is unlocked at `now` (respecting edition unlockTime and optional per-day override). */
+export function isHiitDayUnlockedAt(
+  now: Date,
+  day: string,
+  unlockTime: string | null | undefined = DEFAULT_HIIT_UNLOCK_TIME,
+  unlockAtOverride?: Date | string | null,
+): boolean {
+  return now.getTime() >= hiitDayUnlockAt(day, unlockTime, unlockAtOverride).getTime();
+}
+
+/** True when a HIIT day's editorial is unlocked at `now` (24 hours after the day unlocks). */
+export function isHiitEditorialUnlockedAt(
+  now: Date,
+  day: string,
+  unlockTime: string | null | undefined = DEFAULT_HIIT_UNLOCK_TIME,
+  unlockAtOverride?: Date | string | null,
+): boolean {
+  return now.getTime() >= hiitDayDeadlineAt(day, unlockTime, unlockAtOverride).getTime();
+}
+
+/** True when `solvedAt` beats the 24-hour rolling deadline for this HIIT day. */
+export function isHiitOnTimeAt(
+  solvedAt: Date,
+  day: string,
+  unlockTime: string | null | undefined = DEFAULT_HIIT_UNLOCK_TIME,
+  unlockAtOverride?: Date | string | null,
+): boolean {
+  return solvedAt.getTime() < hiitDayDeadlineAt(day, unlockTime, unlockAtOverride).getTime();
+}
+
+/** Backwards-compatible midnight unlock check ("YYYY-MM-DD" Amman date). */
 export function isHiitDayUnlocked(day: string, todayAmman: string): boolean {
   return day <= todayAmman;
 }
 
-/** The editorial unlocks the morning after the problem's day. */
+/** Backwards-compatible midnight editorial unlock check (next Amman morning). */
 export function isHiitEditorialUnlocked(day: string, todayAmman: string): boolean {
   return day < todayAmman;
 }
 
-/** A solve counts as "on-time" if it was accepted before 23:59:59 Amman on `day`. */
+/** Backwards-compatible midnight on-time check (before 23:59:59 Amman on `day`). */
 export function isHiitOnTime(solvedAt: Date, day: string): boolean {
-  const deadline = ammanMidnight(addDays(day, 1)).getTime();
-  return solvedAt.getTime() < deadline;
+  return isHiitOnTimeAt(solvedAt, day, DEFAULT_HIIT_UNLOCK_TIME);
+}
+
+const ammanTimeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TIME_ZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Format a UTC Date as an Amman wall-clock "HH:MM" string (for prefilling per-day unlock override inputs). */
+export function formatAmmanTimeInput(d: Date | string | null | undefined): string {
+  if (!d) return "";
+  const dt = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(dt.getTime())) return "";
+  return ammanTimeFmt.format(dt);
+}
+
+/** Inclusive day count between `startsOn` and `endsOn` (bounded to [1, 366]). */
+export function editionTotalSlots(startsOn: string, endsOn: string): number {
+  if (!isIsoDate(startsOn) || !isIsoDate(endsOn)) return 1;
+  const diffDays = Math.round((ammanMidnight(endsOn).getTime() - ammanMidnight(startsOn).getTime()) / 86_400_000) + 1;
+  return Math.max(1, Math.min(MAX_EDITION_SLOTS, diffDays));
+}
+
+export type HiitCalendarSlot<T> = {
+  dayNumber: number;
+  day: string;
+  item: T | null;
+};
+
+/**
+ * Build a unified Day 1..N calendar slot list across `startsOn → endsOn` (extended to cover any
+ * dayNumber beyond `endsOn`), shared by `/hiit/manage` and public `/hiit`.
+ */
+export function buildHiitCalendarSlots<T extends { dayNumber: number; day: string }>(
+  startsOn: string,
+  endsOn: string,
+  days: readonly T[],
+): HiitCalendarSlot<T>[] {
+  const byNum = new Map<number, T>();
+  let maxNum = editionTotalSlots(startsOn, endsOn);
+  for (const d of days) {
+    byNum.set(d.dayNumber, d);
+    if (d.dayNumber > maxNum && d.dayNumber <= MAX_EDITION_SLOTS) maxNum = d.dayNumber;
+  }
+  const slots: HiitCalendarSlot<T>[] = [];
+  for (let n = 1; n <= maxNum; n++) {
+    const item = byNum.get(n) ?? null;
+    slots.push({
+      dayNumber: n,
+      day: item?.day ?? hiitDayDate(startsOn, n),
+      item,
+    });
+  }
+  return slots;
+}
+
+/** Find up to `count` open (unfilled) day numbers starting from `fromDayNumber` (default 1), capped at MAX_EDITION_SLOTS (366). */
+export function pickOpenDayNumbers(occupied: ReadonlySet<number>, count: number, fromDayNumber = 1): number[] {
+  const out: number[] = [];
+  let n = Math.max(1, fromDayNumber);
+  while (out.length < count && n <= MAX_EDITION_SLOTS) {
+    if (!occupied.has(n)) out.push(n);
+    n++;
+  }
+  return out;
+}
+
+export type HiitReadinessMissing = "hints" | "editorial" | "rating";
+
+/** Evaluate authoring readiness for a HIIT day card in `/hiit/manage`. */
+export function hiitDayReadiness(day: {
+  hints: readonly string[];
+  editorial: string | null;
+  rating: number | null;
+}): { ready: boolean; missing: HiitReadinessMissing[] } {
+  const missing: HiitReadinessMissing[] = [];
+  if (!day.hints.length) missing.push("hints");
+  if (!day.editorial?.trim()) missing.push("editorial");
+  if (day.rating == null) missing.push("rating");
+  return { ready: missing.length === 0, missing };
+}
+
+/** Browser storage key for persisting unsent Bulk Paste drafts per edition. */
+export function hiitDraftStorageKey(editionId: string): string {
+  return `pxl:hiit:bulk-draft:${editionId}`;
 }
 
 /** Longest consecutive run of day numbers (e.g. [1, 2, 3, 5, 6] → 3). */
