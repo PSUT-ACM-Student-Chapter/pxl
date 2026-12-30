@@ -121,7 +121,7 @@ export default async function IcpcDirectoryPage({ searchParams }: PageProps<"/ic
                       ? c.contestClass
                       : null,
                   deliveryMode: c.deliveryMode,
-                  venue: c.venue,
+                  venue: c.venue ?? "",
                 }))}
               />
             )}

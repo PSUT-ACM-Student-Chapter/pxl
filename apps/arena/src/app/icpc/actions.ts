@@ -4531,13 +4531,13 @@ export async function runBatchAutoPrepAction(
   if (colorSet.size < problems.length) {
     const assignments = buildDistinctBalloonAssignments(problems);
     for (const a of assignments) {
-      const current = problems.find((p) => p.id === a.id);
-      if (current && current.balloonColor.trim().toUpperCase() !== a.hex.toUpperCase()) {
+      const current = problems.find((p) => p.id === a.problemId);
+      if (current && current.balloonColor.trim().toUpperCase() !== a.balloonColor.toUpperCase()) {
         distinctColorsFixed += 1;
         await db
           .update(icpcProblems)
-          .set({ balloonColor: a.hex, balloonLabel: a.label })
-          .where(and(eq(icpcProblems.id, a.id), eq(icpcProblems.contestId, contest.id)));
+          .set({ balloonColor: a.balloonColor, balloonLabel: a.balloonLabel })
+          .where(and(eq(icpcProblems.id, a.problemId), eq(icpcProblems.contestId, contest.id)));
       }
     }
     if (distinctColorsFixed > 0) {

@@ -205,31 +205,42 @@ export function ReadinessCheckModal({
 
   const items: UnifiedItem[] = [];
 
-  for (const b of flowReport.launchBlockers) {
-    items.push({
-      id: `flow-blocker-${b.key}`,
-      severity: "fail",
-      label: b.title,
-      detail: b.detail,
-      fixLabel: b.actionLabel || "Fix",
-      onFix: () => {
+  const addFlowStepItem = (step: StudioFlowReport["launchBlockers"][number], severity: "fail" | "warn") => {
+    const target = step.primaryAction;
+    let fixLabel: string | undefined;
+    let onFix: (() => void) | undefined;
+    if (target.kind === "tab") {
+      fixLabel = target.label || (severity === "fail" ? "Fix" : "Review");
+      onFix = () => {
         onClose();
-        onJumpToSection(b.tab, b.anchorId);
-      },
+        onJumpToSection(target.tab, target.anchorId);
+      };
+    } else if (target.kind === "link") {
+      fixLabel = target.label || "Open";
+      onFix = () => {
+        onClose();
+        if (target.external) {
+          window.open(target.href, "_blank", "noopener,noreferrer");
+        } else {
+          window.location.assign(target.href);
+        }
+      };
+    }
+    items.push({
+      id: `flow-${severity}-${step.id}`,
+      severity,
+      label: step.title,
+      detail: step.detail,
+      fixLabel,
+      onFix,
     });
+  };
+
+  for (const b of flowReport.launchBlockers) {
+    addFlowStepItem(b, "fail");
   }
   for (const w of flowReport.launchWarnings) {
-    items.push({
-      id: `flow-warn-${w.key}`,
-      severity: "warn",
-      label: w.title,
-      detail: w.detail,
-      fixLabel: w.actionLabel || "Review",
-      onFix: () => {
-        onClose();
-        onJumpToSection(w.tab, w.anchorId);
-      },
-    });
+    addFlowStepItem(w, "warn");
   }
 
   if (ssePing.status === "fail") {
