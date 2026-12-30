@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { cache } from "react";
 import {
   db,
@@ -23,13 +23,17 @@ import { visibleMember } from "./filters";
 import {
   bestDayStreak,
   editionTotalSlots,
+  effectiveHiitWindowUpper,
   hiitDayDeadlineAt,
   hiitDayUnlockAt,
   isHiitDayUnlockedAt,
   isHiitEditorialUnlockedAt,
+  isHiitManualCheckEligible,
   isHiitOnTimeAt,
   sanitizeRefHandle,
+  summarizeUserHiitSolves,
   type HiitRole,
+  type UserHiitSummary,
 } from "./hiit-rules";
 import { evaluateInviteStatus, sanitizeInviteCode, type InviteStatus } from "./invite-rules";
 import { policyForUser } from "./policy";
@@ -1128,3 +1132,230 @@ export async function syncHiitGymSolvesForUser(userId: string, editionId?: strin
   gymSyncInFlight.set(userId, task);
   return task;
 }
+
+export type HiitCatalogDay = {
+  id: string;
+  editionId: string;
+  editionStatus: "draft" | "active" | "finished";
+  dayNumber: number;
+  day: string;
+  unlockTime: string;
+  unlockAtOverride: string | null;
+  problemKey: string | null;
+  groupCode: string | null;
+  allowManualCheck: boolean;
+};
+
+export const loadNonDraftHiitCatalog = cached(
+  async (): Promise<HiitCatalogDay[]> => {
+    const rows = await db
+      .select({
+        id: hiitDays.id,
+        editionId: hiitDays.editionId,
+        editionStatus: hiitEditions.status,
+        dayNumber: hiitDays.dayNumber,
+        day: hiitDays.day,
+        unlockTime: hiitEditions.unlockTime,
+        unlockAtOverride: hiitDays.unlockAtOverride,
+        problemKey: hiitDays.problemKey,
+        groupCode: hiitDays.groupCode,
+        allowManualCheck: hiitDays.allowManualCheck,
+      })
+      .from(hiitDays)
+      .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
+      .where(and(ne(hiitEditions.status, "draft"), isNull(hiitEditions.deletedAt), isNull(hiitDays.deletedAt)));
+    return rows.map((r) => ({
+      ...r,
+      unlockAtOverride: r.unlockAtOverride ? r.unlockAtOverride.toISOString() : null,
+    }));
+  },
+  ["arena:hiit-catalog-non-draft"],
+  { revalidate: 60, tags: ["hiit"] },
+);
+
+const EMPTY_HIIT_SUMMARY: UserHiitSummary = {
+  totalSolved: 0,
+  onTimeSolved: 0,
+  upsolved: 0,
+  bestStreak: 0,
+  bestOnTimeStreak: 0,
+  editionsSolved: 0,
+  editionsFinished: 0,
+  streak7Milestones: 0,
+};
+
+type HiitSelectExecutor = Pick<typeof db, "select">;
+
+function filterCatalogForWindow(catalog: readonly HiitCatalogDay[], to: Date, now?: Date) {
+  const cutoffMs = effectiveHiitWindowUpper(to, now).getTime();
+  return catalog.filter((d) => {
+    const override = d.unlockAtOverride ? new Date(d.unlockAtOverride) : null;
+    return hiitDayUnlockAt(d.day, d.unlockTime, override).getTime() < cutoffMs;
+  });
+}
+
+/**
+ * Single source of truth for a member's HIIT solve stats across all non-draft editions.
+ * Combines verified CF `solves` and anti-farming-eligible `hiit_checks`, never double-counting
+ * a day. Used by Shop GP/goals, Badges, and Personal Wrapped.
+ *
+ * When calling inside `db.transaction`, pass a preloaded `catalog` from `loadNonDraftHiitCatalog()`
+ * so we never touch a second pool connection while holding the transaction lock.
+ */
+export async function hiitStatsForUser(
+  userId: string,
+  opts?: {
+    executor?: HiitSelectExecutor;
+    catalog?: readonly HiitCatalogDay[];
+    cfSolves?: ReadonlyMap<string, Date>;
+    from?: Date;
+    to?: Date;
+    now?: Date;
+  },
+): Promise<UserHiitSummary> {
+  const isTx = Boolean(opts?.executor);
+  const executor = opts?.executor ?? db;
+  const fullCatalog = opts?.catalog ?? (await loadNonDraftHiitCatalog());
+  if (!fullCatalog.length) return EMPTY_HIIT_SUMMARY;
+
+  const activeCatalog = opts?.to ? filterCatalogForWindow(fullCatalog, opts.to, opts.now) : fullCatalog;
+  if (!activeCatalog.length) return EMPTY_HIIT_SUMMARY;
+
+  const cfKeys = [...new Set(activeCatalog.map((d) => d.problemKey).filter((k): k is string => Boolean(k)))];
+  const eligibleCheckDayIds = activeCatalog.filter(isHiitManualCheckEligible).map((d) => d.id);
+
+  const loadCfRows = () => {
+    if (opts?.cfSolves || !cfKeys.length) return Promise.resolve([] as Array<{ key: string; at: Date }>);
+    const conds = [eq(solves.userId, userId), inArray(solves.problemKey, cfKeys)];
+    if (opts?.from) conds.push(gte(solves.solvedAt, opts.from));
+    if (opts?.to) conds.push(lt(solves.solvedAt, opts.to));
+    return executor.select({ key: solves.problemKey, at: solves.solvedAt }).from(solves).where(and(...conds));
+  };
+
+  const loadCheckRows = () => {
+    if (!eligibleCheckDayIds.length) return Promise.resolve([] as Array<{ dayId: string; at: Date }>);
+    const conds = [eq(hiitChecks.userId, userId), inArray(hiitChecks.hiitDayId, eligibleCheckDayIds)];
+    if (opts?.from) conds.push(gte(hiitChecks.checkedAt, opts.from));
+    if (opts?.to) conds.push(lt(hiitChecks.checkedAt, opts.to));
+    return executor.select({ dayId: hiitChecks.hiitDayId, at: hiitChecks.checkedAt }).from(hiitChecks).where(and(...conds));
+  };
+
+  // Run sequentially when sharing a single transaction connection; concurrently on pool `db`.
+  let cfRows: Array<{ key: string; at: Date }>;
+  let checkRows: Array<{ dayId: string; at: Date }>;
+  if (isTx) {
+    cfRows = await loadCfRows();
+    checkRows = await loadCheckRows();
+  } else {
+    [cfRows, checkRows] = await Promise.all([loadCfRows(), loadCheckRows()]);
+  }
+
+  const cfByKey = new Map<string, Date>();
+  if (opts?.cfSolves) {
+    for (const k of cfKeys) {
+      const at = opts.cfSolves.get(k);
+      if (!at) continue;
+      if (opts.from && at.getTime() < opts.from.getTime()) continue;
+      if (opts.to && at.getTime() >= opts.to.getTime()) continue;
+      cfByKey.set(k, at);
+    }
+  } else {
+    for (const r of cfRows) {
+      const prev = cfByKey.get(r.key);
+      if (!prev || r.at.getTime() < prev.getTime()) cfByKey.set(r.key, r.at);
+    }
+  }
+  const checkByDay = new Map<string, Date>();
+  for (const r of checkRows) {
+    const prev = checkByDay.get(r.dayId);
+    if (!prev || r.at.getTime() < prev.getTime()) checkByDay.set(r.dayId, r.at);
+  }
+
+  const solvedAtByDayId = new Map<string, Date>();
+  for (const d of activeCatalog) {
+    const cfAt = d.problemKey ? cfByKey.get(d.problemKey) : undefined;
+    const checkAt = checkByDay.get(d.id);
+    if (cfAt && checkAt) {
+      solvedAtByDayId.set(d.id, cfAt.getTime() <= checkAt.getTime() ? cfAt : checkAt);
+    } else if (cfAt) {
+      solvedAtByDayId.set(d.id, cfAt);
+    } else if (checkAt) {
+      solvedAtByDayId.set(d.id, checkAt);
+    }
+  }
+
+  return summarizeUserHiitSolves(
+    activeCatalog.map((d) => ({
+      id: d.id,
+      editionId: d.editionId,
+      editionStatus: d.editionStatus,
+      dayNumber: d.dayNumber,
+      day: d.day,
+      unlockTime: d.unlockTime,
+      unlockAtOverride: d.unlockAtOverride ? new Date(d.unlockAtOverride) : null,
+    })),
+    solvedAtByDayId,
+    { now: opts?.to ? effectiveHiitWindowUpper(opts.to, opts.now) : opts?.now },
+  );
+}
+
+/** Per-request React-cached HIIT stats so RootLayout, Home, wallet(), and goalProgress() share 1 evaluation. */
+export const cachedHiitStatsForUser = cache(async (userId: string): Promise<UserHiitSummary> => hiitStatsForUser(userId));
+
+/**
+ * Single batched helper for Club Wrapped (`MOON DODGER` podium & total club HIIT solves):
+ * counts unique HIIT days unlocked before `min(to, now)` solved per user within `[from, to)`, combining
+ * verified CF `solves` and eligible `hiit_checks`.
+ */
+export async function hiitSolveCountsByUser(opts: { from: Date; to: Date; now?: Date }): Promise<Array<{ userId: string; c: number }>> {
+  const catalog = await loadNonDraftHiitCatalog();
+  if (!catalog.length) return [];
+  const unlockedCatalog = filterCatalogForWindow(catalog, opts.to, opts.now);
+  if (!unlockedCatalog.length) return [];
+
+  const cfKeys = [...new Set(unlockedCatalog.map((d) => d.problemKey).filter((k): k is string => Boolean(k)))];
+  const eligibleCheckDayIds = unlockedCatalog.filter(isHiitManualCheckEligible).map((d) => d.id);
+
+  const dayIdsByKey = new Map<string, string[]>();
+  for (const d of unlockedCatalog) {
+    if (!d.problemKey) continue;
+    const arr = dayIdsByKey.get(d.problemKey) ?? [];
+    arr.push(d.id);
+    dayIdsByKey.set(d.problemKey, arr);
+  }
+
+  const [cfRows, checkRows] = await Promise.all([
+    cfKeys.length
+      ? db
+          .select({ userId: solves.userId, key: solves.problemKey })
+          .from(solves)
+          .where(and(inArray(solves.problemKey, cfKeys), gte(solves.solvedAt, opts.from), lt(solves.solvedAt, opts.to)))
+      : Promise.resolve([]),
+    eligibleCheckDayIds.length
+      ? db
+          .select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId })
+          .from(hiitChecks)
+          .where(and(inArray(hiitChecks.hiitDayId, eligibleCheckDayIds), gte(hiitChecks.checkedAt, opts.from), lt(hiitChecks.checkedAt, opts.to)))
+      : Promise.resolve([]),
+  ]);
+
+  const byUser = new Map<string, Set<string>>();
+  const mark = (uid: string, dayId: string) => {
+    let set = byUser.get(uid);
+    if (!set) {
+      set = new Set();
+      byUser.set(uid, set);
+    }
+    set.add(dayId);
+  };
+
+  for (const r of cfRows) {
+    for (const dayId of dayIdsByKey.get(r.key) ?? []) mark(r.userId, dayId);
+  }
+  for (const r of checkRows) {
+    mark(r.userId, r.dayId);
+  }
+
+  return [...byUser.entries()].map(([userId, set]) => ({ userId, c: set.size }));
+}
+

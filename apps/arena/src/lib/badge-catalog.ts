@@ -110,6 +110,18 @@ export const FAMILIES: Family[] = [
   ] },
   { id: "weekend-warrior", name: "WEEKEND WARRIOR", icon: "W", category: "habits", tiers: [{ target: 4, desc: "Solve on 4 weekends (Fri/Sat) in a row" }] },
   { id: "well-rounded", name: "WELL-ROUNDED", icon: "◎", category: "habits", tiers: [{ target: 10, desc: "Solve 5+ problems in each of 10 different tags" }] },
+  { id: "hiit-solver", name: "HIIT SOLVER", icon: "🌙", category: "habits", tiers: [
+    { target: 1, label: "First Solve", desc: "Solve your first HIIT daily problem" },
+    { target: 10, label: "Regular", desc: "Solve 10 HIIT daily problems" },
+    { target: 30, label: "Veteran", desc: "Solve 30 HIIT daily problems" },
+  ] },
+  { id: "hiit-streak", name: "HIIT STREAK", icon: "🔥", category: "habits", tiers: [
+    { target: 7, label: "7 Days", desc: "Solve 7 consecutive HIIT days in one edition" },
+    { target: 14, label: "Fortnight", desc: "Solve 14 consecutive HIIT days in one edition" },
+    { target: 30, label: "Full Moon", desc: "Solve 30 consecutive HIIT days in one edition" },
+  ] },
+  { id: "hiit-on-time", name: "ON-TIME MACHINE", icon: "⏱", category: "habits", tiers: t3(5, 15, 30, (n) => `Solve ${n} HIIT problems within their 24-hour on-time window`) },
+  { id: "hiit-finisher", name: "MOON DODGER", icon: "🌕", category: "habits", tiers: t3(1, 2, 4, (n) => `Complete every scheduled day of ${n === 1 ? "a HIIT campaign (7+ days)" : `${n} HIIT campaigns (7+ days)`}`) },
 
   // Topics
   topic("graph-walker", "GRAPH WALKER", "G", "graph"),

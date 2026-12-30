@@ -79,15 +79,33 @@ test("pickFromPackageWithPity guarantees Rare+ on the 4th consecutive box and re
   assert.equal(rCommonOnly.pityTriggered, false);
 });
 
-test("computeBonusGp sums Daily, HIIT, Duel wins, and Contest participation cleanly", () => {
+test("computeBonusGp sums Daily, HIIT (base + on-time + milestones), Duel wins, and Contest participation cleanly", () => {
   const res = computeBonusGp({ daily: 2, hiit: 3, duels: 1, contests: 2 });
   assert.equal(res.breakdown.daily, 2 * GP_BONUS_RATES.daily);
   assert.equal(res.breakdown.hiit, 3 * GP_BONUS_RATES.hiit);
   assert.equal(res.breakdown.duels, 1 * GP_BONUS_RATES.duelWin);
   assert.equal(res.breakdown.contests, 2 * GP_BONUS_RATES.contest);
   assert.equal(res.total, res.breakdown.daily + res.breakdown.hiit + res.breakdown.duels + res.breakdown.contests);
-  // Negative inputs clamp to 0.
-  assert.equal(computeBonusGp({ daily: -5, hiit: 0, duels: -1, contests: 0 }).total, 0);
+
+  const hiitBoosted = computeBonusGp({
+    daily: 0,
+    hiit: 7,
+    hiitOnTime: 6,
+    hiitStreak7: 1,
+    hiitFinished: 1,
+    duels: 0,
+    contests: 0,
+  });
+  assert.equal(
+    hiitBoosted.breakdown.hiit,
+    7 * GP_BONUS_RATES.hiit + 6 * GP_BONUS_RATES.hiitOnTime + GP_BONUS_RATES.hiitStreak7 + GP_BONUS_RATES.hiitFinisher,
+  );
+  // On-time solves clamp to total HIIT solves and negative inputs clamp to 0.
+  assert.equal(computeBonusGp({ daily: 0, hiit: 2, hiitOnTime: 99, duels: 0, contests: 0 }).breakdown.hiit, 2 * (GP_BONUS_RATES.hiit + GP_BONUS_RATES.hiitOnTime));
+  assert.equal(computeBonusGp({ daily: -5, hiit: 0, hiitOnTime: 5, hiitStreak7: -2, duels: -1, contests: 0 }).total, 0);
+
+  const hiitItems = SHOP_ITEMS.filter((i) => i.goal?.kind === "hiit" || i.goal?.kind === "hiit_streak");
+  assert.ok(hiitItems.length >= 5, "at least 5 exclusive HIIT milestone cosmetics exist");
 });
 
 test("buildPostSolveShopNudge prioritizes pinned item, then Mystery Package, then affordable starter", () => {

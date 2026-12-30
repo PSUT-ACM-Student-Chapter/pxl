@@ -6,7 +6,6 @@ import {
   catFeedings,
   dailySolves,
   db,
-  hiitDays,
   icpcContests,
   icpcTeamMembers,
   icpcTeams,
@@ -28,6 +27,7 @@ import {
   unlockedOutfitsFromOwned,
 } from "./cat-shop";
 import { serverNow } from "./clock";
+import { cachedHiitStatsForUser, hiitStatsForUser, loadNonDraftHiitCatalog, type HiitCatalogDay } from "./hiit";
 import { levelFor } from "./level";
 import { holidaysOn, seasonOf } from "@pxl/ui/look-fx";
 import { dayKey, longestStreak, TIME_ZONE, weekStart } from "./scoring";
@@ -100,58 +100,70 @@ export type CatalogItem = ReturnType<typeof shopCatalog>[number];
 type WalletRow = {
   gitgud_gp: number;
   daily_count: number;
-  hiit_count: number;
   duel_wins: number;
   contest_count: number;
   spent_items: number;
   spent_treats: number;
 };
 
-type DbOrTx = Pick<typeof db, "execute">;
+type DbOrTx = Pick<typeof db, "execute" | "select">;
 
 /** Shared SQL expression that clears `shop_prefs.pinnedItemId` if it matches `itemId`. */
 function clearPinnedIfMatches(itemId: string) {
   return sql`CASE WHEN ${users.shopPrefs}->>'pinnedItemId' = ${itemId} THEN coalesce(${users.shopPrefs}, '{}'::jsonb) - 'pinnedItemId' ELSE ${users.shopPrefs} END`;
 }
 
-/** Compute multi-source wallet stats in 1 indexed Postgres query (zero N+1, minimal advisory-lock hold). */
-async function queryWallet(executor: DbOrTx, userId: string): Promise<WalletSummary> {
-  const [row] = await executor.execute<WalletRow>(sql`
-    SELECT
-      coalesce((SELECT sum(${quests.gp})::int FROM ${quests} WHERE ${quests.userId} = ${userId} AND ${quests.status} = 'solved'), 0)::int AS gitgud_gp,
-      (SELECT count(*)::int FROM ${dailySolves} WHERE ${dailySolves.userId} = ${userId}) AS daily_count,
-      (
-        SELECT count(DISTINCT ${hiitDays.id})::int
-        FROM ${hiitDays}
-        INNER JOIN ${solves} ON ${solves.problemKey} = ${hiitDays.problemKey} AND ${solves.userId} = ${userId}
-        WHERE ${hiitDays.deletedAt} IS NULL AND ${hiitDays.problemKey} IS NOT NULL
-      ) AS hiit_count,
-      coalesce((SELECT ${users.duelWins} FROM ${users} WHERE ${users.id} = ${userId}), 0)::int AS duel_wins,
-      (
+/** Compute multi-source wallet stats (sequential on tx with preloaded HIIT catalog to avoid pool deadlocks). */
+async function queryWallet(
+  executor: DbOrTx,
+  userId: string,
+  preloadedHiitCatalog?: readonly HiitCatalogDay[],
+): Promise<WalletSummary> {
+  const runBaseQuery = () =>
+    executor.execute<WalletRow>(sql`
+      SELECT
+        coalesce((SELECT sum(${quests.gp})::int FROM ${quests} WHERE ${quests.userId} = ${userId} AND ${quests.status} = 'solved'), 0)::int AS gitgud_gp,
+        (SELECT count(*)::int FROM ${dailySolves} WHERE ${dailySolves.userId} = ${userId}) AS daily_count,
+        coalesce((SELECT ${users.duelWins} FROM ${users} WHERE ${users.id} = ${userId}), 0)::int AS duel_wins,
         (
-          SELECT count(*)::int
-          FROM ${minidivPlayers}
-          INNER JOIN ${minidivs} ON ${minidivs.id} = ${minidivPlayers.minidivId}
-          WHERE ${minidivPlayers.userId} = ${userId} AND ${minidivs.status} = 'finished'
-        )
-        + (
-          SELECT count(DISTINCT ${icpcTeamMembers.teamId})::int
-          FROM ${icpcTeamMembers}
-          INNER JOIN ${icpcTeams} ON ${icpcTeams.id} = ${icpcTeamMembers.teamId}
-          INNER JOIN ${icpcContests} ON ${icpcContests.id} = ${icpcTeams.contestId}
-          WHERE ${icpcTeamMembers.userId} = ${userId}
-            AND ${icpcTeams.isDisqualified} = false
-            AND ${icpcContests.status} IN ('running', 'ended', 'archived')
-            AND ${icpcContests.startsAt} <= now()
-        )
-      )::int AS contest_count,
-      coalesce((SELECT sum(${purchases.price})::int FROM ${purchases} WHERE ${purchases.userId} = ${userId}), 0)::int AS spent_items,
-      coalesce((SELECT sum(${catFeedings.price})::int FROM ${catFeedings} WHERE ${catFeedings.userId} = ${userId}), 0)::int AS spent_treats
-  `);
+          (
+            SELECT count(*)::int
+            FROM ${minidivPlayers}
+            INNER JOIN ${minidivs} ON ${minidivs.id} = ${minidivPlayers.minidivId}
+            WHERE ${minidivPlayers.userId} = ${userId} AND ${minidivs.status} = 'finished'
+          )
+          + (
+            SELECT count(DISTINCT ${icpcTeamMembers.teamId})::int
+            FROM ${icpcTeamMembers}
+            INNER JOIN ${icpcTeams} ON ${icpcTeams.id} = ${icpcTeamMembers.teamId}
+            INNER JOIN ${icpcContests} ON ${icpcContests.id} = ${icpcTeams.contestId}
+            WHERE ${icpcTeamMembers.userId} = ${userId}
+              AND ${icpcTeams.isDisqualified} = false
+              AND ${icpcContests.status} IN ('running', 'ended', 'archived')
+              AND ${icpcContests.startsAt} <= now()
+          )
+        )::int AS contest_count,
+        coalesce((SELECT sum(${purchases.price})::int FROM ${purchases} WHERE ${purchases.userId} = ${userId}), 0)::int AS spent_items,
+        coalesce((SELECT sum(${catFeedings.price})::int FROM ${catFeedings} WHERE ${catFeedings.userId} = ${userId}), 0)::int AS spent_treats
+    `);
+
+  let row: WalletRow | undefined;
+  let hiitStats: Awaited<ReturnType<typeof hiitStatsForUser>>;
+  if (preloadedHiitCatalog) {
+    [row] = await runBaseQuery();
+    hiitStats = await hiitStatsForUser(userId, { executor, catalog: preloadedHiitCatalog });
+  } else {
+    const [rows, stats] = await Promise.all([runBaseQuery(), cachedHiitStatsForUser(userId)]);
+    row = rows[0];
+    hiitStats = stats;
+  }
   const gitgudEarned = Number(row?.gitgud_gp ?? 0);
   const bonus = computeBonusGp({
     daily: Number(row?.daily_count ?? 0),
-    hiit: Number(row?.hiit_count ?? 0),
+    hiit: hiitStats.totalSolved,
+    hiitOnTime: hiitStats.onTimeSolved,
+    hiitStreak7: hiitStats.streak7Milestones,
+    hiitFinished: hiitStats.editionsFinished,
     duels: Number(row?.duel_wins ?? 0),
     contests: Number(row?.contest_count ?? 0),
   });
@@ -235,7 +247,7 @@ export async function catFeedingStats(userId: string): Promise<Record<string, { 
 
 /** Where a member stands on every kind of goal (for locked items and their progress bars). */
 export async function goalProgress(userId: string): Promise<Record<GoalKind, number>> {
-  const [[gitgudStats], [solved], [daily], days, [me]] = await Promise.all([
+  const [[gitgudStats], [solved], [daily], days, [me], hiitStats] = await Promise.all([
     db
       .select({ n: count(), gp: sql<number>`coalesce(sum(${quests.gp}), 0)::int` })
       .from(quests)
@@ -247,6 +259,7 @@ export async function goalProgress(userId: string): Promise<Record<GoalKind, num
       .from(solves)
       .where(eq(solves.userId, userId)),
     db.select({ rating: users.cfMaxRating, duels: users.duelWins }).from(users).where(eq(users.id, userId)),
+    cachedHiitStatsForUser(userId),
   ]);
   return {
     gitguds: gitgudStats.n,
@@ -257,6 +270,8 @@ export async function goalProgress(userId: string): Promise<Record<GoalKind, num
     // Keep Level tied to Gitgud GP (same as Today / Profile), never inflated by shop bonuses.
     level: levelFor(gitgudStats.gp).level,
     duels: me?.duels ?? 0,
+    hiit: hiitStats.totalSolved,
+    hiit_streak: hiitStats.bestStreak,
   };
 }
 
@@ -272,9 +287,9 @@ export async function gpPerGitgud(userId: string) {
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Spendable GP inside a shop transaction (after its per-member lock), so two tabs can't spend the same points. */
-async function lockedBalance(tx: Tx, userId: string) {
+async function lockedBalance(tx: Tx, userId: string, hiitCatalog: readonly HiitCatalogDay[]) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`shop:${userId}`}))`);
-  const summary = await queryWallet(tx, userId);
+  const summary = await queryWallet(tx, userId, hiitCatalog);
   return summary.balance;
 }
 
@@ -294,8 +309,9 @@ export async function buy(userId: string, itemId: string): Promise<Result> {
       return { ok: false, code: "goal_locked", error: "Reach its goal first: it's a trophy as much as a purchase." };
     }
   }
+  const hiitCatalog = await loadNonDraftHiitCatalog();
   return db.transaction(async (tx) => {
-    const balance = await lockedBalance(tx, userId);
+    const balance = await lockedBalance(tx, userId, hiitCatalog);
     const [owned] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.userId, userId), eq(purchases.itemId, itemId)));
     if (owned) return { ok: false as const, code: "already_owned" as const, error: "You already have it." };
     if (balance < item.cost) {
@@ -335,9 +351,10 @@ export async function buy(userId: string, itemId: string): Promise<Result> {
 export async function openPackage(
   userId: string,
 ): Promise<{ ok: true; message: string; itemId: string; pityTriggered: boolean; nextPity: number } | { ok: false; error: string; code?: ShopErrorCode }> {
-  const catalog = shopCatalog(new Date(await serverNow()));
+  const [nowMs, hiitCatalog] = await Promise.all([serverNow(), loadNonDraftHiitCatalog()]);
+  const catalog = shopCatalog(new Date(nowMs));
   return db.transaction(async (tx) => {
-    const balance = await lockedBalance(tx, userId);
+    const balance = await lockedBalance(tx, userId, hiitCatalog);
     const [owned, [userRow]] = await Promise.all([
       tx.select({ itemId: purchases.itemId }).from(purchases).where(eq(purchases.userId, userId)),
       tx.select({ shopPrefs: users.shopPrefs }).from(users).where(eq(users.id, userId)).limit(1),
@@ -405,8 +422,9 @@ export async function pinShopItem(userId: string, itemId: string | null): Promis
 export async function buyCatUnlock(userId: string, itemId: string): Promise<Result> {
   const item = catUnlockById(itemId);
   if (!item) return { ok: false, code: "not_found", error: "That cat item doesn't exist." };
+  const hiitCatalog = await loadNonDraftHiitCatalog();
   return db.transaction(async (tx) => {
-    const balance = await lockedBalance(tx, userId);
+    const balance = await lockedBalance(tx, userId, hiitCatalog);
     const [owned] = await tx.select({ id: purchases.id }).from(purchases).where(and(eq(purchases.userId, userId), eq(purchases.itemId, itemId)));
     if (owned) return { ok: false as const, code: "already_owned" as const, error: "You already unlocked that!" };
     if (balance < item.price) {
@@ -433,8 +451,9 @@ export async function feedCat(userId: string, catId: string, treatId: string): P
   if (!isCatId(catId)) return { ok: false, code: "invalid", error: "Unknown kitty." };
   const treat = catTreatById(treatId);
   if (!treat) return { ok: false, code: "not_found", error: "That treat isn't on the menu." };
+  const hiitCatalog = await loadNonDraftHiitCatalog();
   return db.transaction(async (tx) => {
-    const balance = await lockedBalance(tx, userId);
+    const balance = await lockedBalance(tx, userId, hiitCatalog);
     const owned = await tx.select({ itemId: purchases.itemId }).from(purchases).where(eq(purchases.userId, userId));
     const unlocked = unlockedCatsFromOwned(owned.map((o) => o.itemId));
     if (!unlocked.includes(catId)) return { ok: false as const, code: "goal_locked" as const, error: `Unlock ${CATS[catId].name} in the Cat Shop first!` };

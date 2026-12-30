@@ -10,8 +10,6 @@ import {
   dailySolves,
   db,
   duels,
-  hiitChecks,
-  hiitDays,
   problemTries,
   quests,
   ratingChanges,
@@ -31,6 +29,7 @@ import { getArenaRatingConfig } from "./arena-rating";
 import { summarizeArenaRatingYear } from "./arena-rating-rules";
 import { bustTag, cached } from "./cache";
 import { resolveUserByHandle } from "./cf-handles";
+import { hiitSolveCountsByUser, hiitStatsForUser } from "./hiit";
 import { getKv, setKv, tryLock, unlock } from "./kv";
 import { dayKey, longestStreak, longestWeekendRun } from "./scoring";
 import { buildClubBotAndPetsSummary, buildPersonalBotAndPetsInsights, leaderboardChecksCount } from "./wrapped-bot-parse";
@@ -366,11 +365,7 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
       .select({ day: dailySolves.day, tier: dailySolves.tier, seconds: dailySolves.seconds })
       .from(dailySolves)
       .where(and(eq(dailySolves.userId, userId), gte(dailySolves.day, yearStartDay), lt(dailySolves.day, yearEndDay))),
-    db
-      .select({ editionId: hiitDays.editionId })
-      .from(hiitChecks)
-      .innerJoin(hiitDays, eq(hiitDays.id, hiitChecks.hiitDayId))
-      .where(and(eq(hiitChecks.userId, userId), gte(hiitChecks.checkedAt, start), lt(hiitChecks.checkedAt, end))),
+    hiitStatsForUser(userId, { from: start, to: end }),
     db
       .select()
       .from(duels)
@@ -567,7 +562,7 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
   const isArenaActive =
     questsSolved > 0 ||
     dailyRows.length > 0 ||
-    hiitRows.length > 0 ||
+    hiitRows.totalSolved > 0 ||
     duelRows.length > 0 ||
     ideRunRows.length > 0 ||
     (lecturesDoneCount[0]?.c ?? 0) > 0 ||
@@ -586,8 +581,8 @@ async function loadArenaYearSummary(userId: string, year: number): Promise<Arena
     fastestQuestSec,
     dailySolves: dailyRows.length,
     dailyFirstBloods,
-    hiitDaysSolved: hiitRows.length,
-    hiitEditionsJoined: new Set(hiitRows.map((h) => h.editionId)).size,
+    hiitDaysSolved: hiitRows.totalSolved,
+    hiitEditionsJoined: hiitRows.editionsSolved,
     duelsPlayed: duelRows.length,
     duelWins,
     duelLosses,
@@ -1064,11 +1059,7 @@ export async function buildClubWrapped(year: number, opts?: { bustCache?: boolea
       where seconds = min_sec
       group by user_id
     `),
-    db
-      .select({ userId: hiitChecks.userId, c: sql<number>`count(*)::int` })
-      .from(hiitChecks)
-      .where(and(gte(hiitChecks.checkedAt, start), lt(hiitChecks.checkedAt, end)))
-      .groupBy(hiitChecks.userId),
+    hiitSolveCountsByUser({ from: start, to: end }),
     db
       .select({
         userId: codeRuns.userId,

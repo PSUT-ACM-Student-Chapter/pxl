@@ -156,3 +156,84 @@ test("buildHiitShareSummary and sanitizeRefHandle produce clean share snippets",
   assert.equal(sanitizeRefHandle("bad handle!"), null);
   assert.equal(sanitizeRefHandle("ab"), null);
 });
+
+test("isHiitManualCheckEligible enforces anti-farming eligibility rules", async () => {
+  const { isHiitManualCheckEligible } = await import("./hiit-rules");
+  assert.equal(isHiitManualCheckEligible({ problemKey: "1950-C", groupCode: null, allowManualCheck: false }), false);
+  assert.equal(isHiitManualCheckEligible({ problemKey: "1950-C", groupCode: null, allowManualCheck: true }), true);
+  assert.equal(isHiitManualCheckEligible({ problemKey: "104114-A", groupCode: "abc123", allowManualCheck: false }), true);
+  assert.equal(isHiitManualCheckEligible({ problemKey: null, groupCode: null, allowManualCheck: false }), true);
+});
+
+test("summarizeUserHiitSolves computes on-time, upsolve, streak milestones, and campaign finishers accurately", async () => {
+  const { summarizeUserHiitSolves } = await import("./hiit-rules");
+  const days: Array<{
+    id: string;
+    editionId: string;
+    editionStatus: "draft" | "active" | "finished";
+    dayNumber: number;
+    day: string;
+    unlockTime: string;
+    unlockAtOverride: Date | null;
+  }> = Array.from({ length: 7 }, (_, i) => ({
+    id: `d${i + 1}`,
+    editionId: "ed1",
+    editionStatus: "finished",
+    dayNumber: i + 1,
+    day: `2026-03-0${i + 1}`,
+    unlockTime: "00:00",
+    unlockAtOverride: null,
+  }));
+  // Draft edition day must be ignored.
+  days.push({
+    id: "draft-1",
+    editionId: "ed-draft",
+    editionStatus: "draft",
+    dayNumber: 1,
+    day: "2026-03-01",
+    unlockTime: "00:00",
+    unlockAtOverride: null,
+  });
+
+  const solved = new Map<string, Date>([
+    ["d1", new Date("2026-03-01T10:00:00+03:00")], // on time
+    ["d2", new Date("2026-03-02T12:00:00+03:00")], // on time
+    ["d3", new Date("2026-03-05T12:00:00+03:00")], // upsolved
+    ["d4", new Date("2026-03-04T20:00:00+03:00")], // on time
+    ["d5", new Date("2026-03-05T20:00:00+03:00")], // on time
+    ["d6", new Date("2026-03-06T20:00:00+03:00")], // on time
+    ["d7", new Date("2026-03-07T20:00:00+03:00")], // on time
+    ["draft-1", new Date("2026-03-01T10:00:00+03:00")], // ignored
+  ]);
+
+  const res = summarizeUserHiitSolves(days, solved, { now: new Date("2026-04-01T00:00:00Z") });
+  assert.equal(res.totalSolved, 7);
+  assert.equal(res.onTimeSolved, 6);
+  assert.equal(res.upsolved, 1);
+  assert.equal(res.bestStreak, 7);
+  assert.equal(res.bestOnTimeStreak, 4);
+  assert.equal(res.editionsSolved, 1);
+  assert.equal(res.editionsFinished, 1);
+  assert.equal(res.streak7Milestones, 1);
+
+  // An in-progress active edition with 7 authored days must NOT grant Campaign Finisher early.
+  const activeDays = days.map((d) => (d.editionId === "ed1" ? { ...d, editionStatus: "active" as const } : d));
+  const activeRes = summarizeUserHiitSolves(activeDays, solved, { now: new Date("2026-04-01T00:00:00Z") });
+  assert.equal(activeRes.editionsFinished, 0);
+  assert.equal(activeRes.streak7Milestones, 1);
+
+  // A finished edition with < 7 days must NOT grant Campaign Finisher.
+  const shortDays = days.filter((d) => d.editionId === "ed1" && d.dayNumber <= 6);
+  const shortRes = summarizeUserHiitSolves(shortDays, solved, { now: new Date("2026-04-01T00:00:00Z") });
+  assert.equal(shortRes.editionsFinished, 0);
+  assert.equal(shortRes.totalSolved, 6);
+
+  // Current-year Wrapped upper bound clamps to `now` so locked future days never unlock early.
+  const { effectiveHiitWindowUpper } = await import("./hiit-rules");
+  const midYear = new Date("2026-06-15T12:00:00Z");
+  const nextYear = new Date("2027-01-01T00:00:00Z");
+  const pastYearEnd = new Date("2026-01-01T00:00:00Z");
+  assert.equal(effectiveHiitWindowUpper(nextYear, midYear).getTime(), midYear.getTime());
+  assert.equal(effectiveHiitWindowUpper(pastYearEnd, midYear).getTime(), pastYearEnd.getTime());
+});
+

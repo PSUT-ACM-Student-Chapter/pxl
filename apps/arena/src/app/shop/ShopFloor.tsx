@@ -215,7 +215,7 @@ export function ShopFloor({
               </>
             ) : (
               <>
-                Earn GP everywhere: Daily Gud (+{GP_BONUS_RATES.daily}), HIIT (+{GP_BONUS_RATES.hiit}), Duel wins (+{GP_BONUS_RATES.duelWin}), Contests (+{GP_BONUS_RATES.contest}), and Gitguds.
+                Earn GP everywhere: Daily Gud (+{GP_BONUS_RATES.daily}), HIIT (+{GP_BONUS_RATES.hiit}–{GP_BONUS_RATES.hiit + GP_BONUS_RATES.hiitOnTime} + streak bonuses), Duel wins (+{GP_BONUS_RATES.duelWin}), Contests (+{GP_BONUS_RATES.contest}), and Gitguds.
               </>
             )}
           </p>

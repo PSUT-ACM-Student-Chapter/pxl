@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, isNull, max, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, max, sql } from "drizzle-orm";
 import {
   coachAssignments,
   coachBlocks,
@@ -11,6 +11,8 @@ import {
   hiitChecks,
   hiitDays,
   hiitEditions,
+  hiitParticipants,
+  problemTries,
   reminderRules,
   semesters,
   solves,
@@ -29,7 +31,14 @@ import {
   formatEventSchedule,
   isUserRegisteredInForm,
 } from "./form-schema";
+import {
+  hiitDayDeadlineAt,
+  hiitDayUnlockAt,
+  isHiitDayUnlockedAt,
+  isHiitManualCheckEligible,
+} from "./hiit-rules";
 import { notifyMany, notifyUser } from "./notify";
+import { policyForUser } from "./policy";
 import {
   buildBlockUnsolvedMessage,
   buildCoachInactiveMessage,
@@ -83,7 +92,8 @@ export async function upsertReminderRule(input: {
 }) {
   const cooldownHours = Math.max(6, Math.min(336, Math.round(input.cooldownHours)));
   const maxThreshold = input.kind === "form_deadline_nudge" ? 168 : 90;
-  const threshold = Math.max(1, Math.min(maxThreshold, Math.round(input.threshold)));
+  const minThreshold = input.kind === "hiit_streak_risk" ? 0 : 1;
+  const threshold = Math.max(minThreshold, Math.min(maxThreshold, Math.round(input.threshold)));
   const customNote = (input.customNote ?? "").trim().slice(0, 300) || null;
   await db
     .insert(reminderRules)
@@ -141,7 +151,7 @@ export async function runReminderAutomations(): Promise<{ rulesChecked: number; 
           if (rule.kind === "coach_inactive") return await evalCoachInactive(rule, now, bucket);
           if (rule.kind === "track_lecture_incomplete") return await evalTrackLectureIncomplete(rule, now, bucket);
           if (rule.kind === "tournament_unregistered") return await evalTournamentUnregistered(rule, now, bucket);
-          if (rule.kind === "hiit_streak_risk") return await evalHiitStreakRisk(rule, today);
+          if (rule.kind === "hiit_streak_risk") return await evalHiitStreakRisk(rule, now);
           if (rule.kind === "form_deadline_nudge") return await evalFormDeadlineNudge(rule, now, bucket);
         } catch (e) {
           console.error(`[reminders] rule ${rule.kind}:${rule.scopeId} failed`, (e as Error).message);
@@ -424,7 +434,12 @@ async function evalTournamentUnregistered(rule: ReminderRuleRow, now: Date, buck
   return res.reached;
 }
 
-async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise<number> {
+/** Only nudge during the final 8 hours of a day's 24h on-time window (calm evening reminder). */
+const HIIT_NUDGE_FINAL_HOURS = 8;
+
+async function evalHiitStreakRisk(rule: ReminderRuleRow, now: Date): Promise<number> {
+  if (!(await policyForUser(null)).feature("hiit").visible) return 0;
+
   const [edition] = await db
     .select()
     .from(hiitEditions)
@@ -434,24 +449,54 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise
     return 0;
   }
 
-  const days = await db
+  const allDays = await db
     .select()
     .from(hiitDays)
-    .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt), sql`${hiitDays.day} <= ${today}`));
-  days.sort((a, b) => a.day.localeCompare(b.day));
+    .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)));
+  const unlockedDays = allDays
+    .filter((d) => isHiitDayUnlockedAt(now, d.day, edition.unlockTime, d.unlockAtOverride))
+    .sort((a, b) => a.dayNumber - b.dayNumber);
 
-  const todayDay = days.find((d) => d.day === today);
-  const yesterday = addDaysKey(today, -1);
-  const yesterdayDay = days.find((d) => d.day === yesterday);
-  if (!todayDay || !yesterdayDay) return 0;
+  const currentDay = unlockedDays.at(-1);
+  if (!currentDay) return 0;
 
-  const dayIds = days.map((d) => d.id);
-  const cfKeys = days.map((d) => d.problemKey).filter((k): k is string => Boolean(k));
-  const [allChecks, allSolves] = await Promise.all([
-    db.select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId }).from(hiitChecks).where(inArray(hiitChecks.hiitDayId, dayIds)),
+  // Respect configurable Amman unlock time + 24h rolling window: nudge only in the last 8h before cutoff.
+  const firstUnlockAt = hiitDayUnlockAt(unlockedDays[0].day, edition.unlockTime, unlockedDays[0].unlockAtOverride);
+  const unlockAt = hiitDayUnlockAt(currentDay.day, edition.unlockTime, currentDay.unlockAtOverride);
+  const deadlineMs = hiitDayDeadlineAt(currentDay.day, edition.unlockTime, currentDay.unlockAtOverride).getTime();
+  const remainingMs = deadlineMs - now.getTime();
+  if (remainingMs <= 0 || remainingMs > HIIT_NUDGE_FINAL_HOURS * 3_600_000) return 0;
+
+  const eligibleCheckDayIds = unlockedDays.filter(isHiitManualCheckEligible).map((d) => d.id);
+  const cfKeys = [...new Set(unlockedDays.map((d) => d.problemKey).filter((k): k is string => Boolean(k)))];
+  const eligibleUser = and(eq(users.banned, false), isNull(users.testExpiresAt));
+
+  const [enrolledRows, allChecks, allSolves, activeTryRows] = await Promise.all([
+    db
+      .select({ userId: hiitParticipants.userId })
+      .from(hiitParticipants)
+      .innerJoin(users, eq(users.id, hiitParticipants.userId))
+      .where(and(eq(hiitParticipants.editionId, edition.id), eligibleUser)),
+    eligibleCheckDayIds.length
+      ? db
+          .select({ userId: hiitChecks.userId, dayId: hiitChecks.hiitDayId })
+          .from(hiitChecks)
+          .innerJoin(users, eq(users.id, hiitChecks.userId))
+          .where(and(inArray(hiitChecks.hiitDayId, eligibleCheckDayIds), eligibleUser))
+      : Promise.resolve([]),
     cfKeys.length
-      ? db.select({ userId: solves.userId, problemKey: solves.problemKey }).from(solves).where(inArray(solves.problemKey, cfKeys))
-      : [],
+      ? db
+          .select({ userId: solves.userId, problemKey: solves.problemKey, solvedAt: solves.solvedAt })
+          .from(solves)
+          .innerJoin(users, eq(users.id, solves.userId))
+          .where(and(inArray(solves.problemKey, cfKeys), eligibleUser))
+      : Promise.resolve([]),
+    currentDay.problemKey
+      ? db
+          .select({ userId: problemTries.userId })
+          .from(problemTries)
+          .where(and(eq(problemTries.problemKey, currentDay.problemKey), gte(problemTries.firstAt, unlockAt)))
+      : Promise.resolve([]),
   ]);
 
   const checksByDay = new Map<string, Set<string>>();
@@ -461,34 +506,41 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise
     checksByDay.set(c.dayId, s);
   }
   const solvesByKey = new Map<string, Set<string>>();
+  const campaignActiveSolvers = new Set<string>();
   for (const s of allSolves) {
     const set = solvesByKey.get(s.problemKey) ?? new Set();
     set.add(s.userId);
     solvesByKey.set(s.problemKey, set);
+    // Only treat a CF solver as implicitly enrolled if they actually solved during this campaign (not years prior).
+    if (s.solvedAt.getTime() >= firstUnlockAt.getTime()) {
+      campaignActiveSolvers.add(s.userId);
+    }
   }
+  const activelySolvingIds = new Set(activeTryRows.map((r) => r.userId));
 
-  const solvedOnDay = (d: (typeof days)[number], uid: string) =>
+  const solvedOnDay = (d: (typeof unlockedDays)[number], uid: string) =>
     Boolean(checksByDay.get(d.id)?.has(uid) || (d.problemKey && solvesByKey.get(d.problemKey)?.has(uid)));
 
-  // Candidate users: solved yesterday, haven't solved today yet.
-  const yesterdayUsers = new Set<string>([
-    ...(checksByDay.get(yesterdayDay.id) ?? []),
-    ...(yesterdayDay.problemKey ? (solvesByKey.get(yesterdayDay.problemKey) ?? []) : []),
-  ]);
-  const priorDaysDesc = days.filter((d) => d.day <= yesterday).sort((a, b) => b.day.localeCompare(a.day));
+  // Enrolled audience: explicit `hiit_participants` ∪ members who solved/checked a day during this campaign.
+  const enrolledIds = new Set<string>(enrolledRows.map((r) => r.userId));
+  for (const set of checksByDay.values()) for (const uid of set) enrolledIds.add(uid);
+  for (const uid of campaignActiveSolvers) enrolledIds.add(uid);
 
+  const dayByNumber = new Map(unlockedDays.map((d) => [d.dayNumber, d]));
+  const minThreshold = Math.max(0, rule.threshold);
   const byStreak = new Map<number, string[]>();
-  for (const uid of yesterdayUsers) {
-    if (solvedOnDay(todayDay, uid)) continue;
+
+  for (const uid of enrolledIds) {
+    // Zero spam: skip anyone who already solved today OR is actively submitting right now.
+    if (solvedOnDay(currentDay, uid) || activelySolvingIds.has(uid)) continue;
+
     let streak = 0;
-    let expected = yesterday;
-    for (const d of priorDaysDesc) {
-      if (d.day !== expected) break;
-      if (!solvedOnDay(d, uid)) break;
+    for (let num = currentDay.dayNumber - 1; num >= 1; num--) {
+      const prev = dayByNumber.get(num);
+      if (!prev || !solvedOnDay(prev, uid)) break;
       streak++;
-      expected = addDaysKey(expected, -1);
     }
-    if (streak < rule.threshold) continue;
+    if (streak < minThreshold) continue;
     const list = byStreak.get(streak) ?? [];
     list.push(uid);
     byStreak.set(streak, list);
@@ -496,19 +548,27 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, today: string): Promise
 
   let sent = 0;
   for (const [streak, uids] of byStreak) {
-    const msg = buildHiitStreakRiskMessage({
-      editionName: edition.name,
-      dayNumber: todayDay.dayNumber,
-      dayTitle: todayDay.title,
-      streak,
-      customNote: rule.customNote,
-    });
+    const msg =
+      streak > 0
+        ? buildHiitStreakRiskMessage({
+            editionName: edition.name,
+            dayNumber: currentDay.dayNumber,
+            dayTitle: currentDay.title,
+            streak,
+            customNote: rule.customNote,
+          })
+        : {
+            title: `${edition.name} · Day ${currentDay.dayNumber} is still open`,
+            body: rule.customNote
+              ? `${rule.customNote}\nToday's HIIT problem "${currentDay.title}" is waiting on PXL Arena.`
+              : `Today's HIIT problem "${currentDay.title}" is still within its 24h on-time window on PXL Arena.`,
+          };
     const res = await notifyMany(uids, {
       category: "reminders",
       title: msg.title,
       body: msg.body,
-      url: "/hiit",
-      dedupeKey: `reminder:${rule.id}:${today}`,
+      url: `/hiit?edition=${encodeURIComponent(edition.slug)}`,
+      dedupeKey: `reminder:${rule.id}:${currentDay.id}`,
     });
     sent += res.reached;
   }
