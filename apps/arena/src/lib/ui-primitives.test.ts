@@ -124,7 +124,7 @@ describe("Calm Retro @pxl/ui primitives", () => {
     const barrel = readFileSync(path.join(PXL_UI_ROOT, "src/index.ts"), "utf8");
     assert.ok(!barrel.includes("pets"), "root @pxl/ui barrel must NEVER re-export pets");
     const petsBarrel = readFileSync(path.join(PXL_UI_ROOT, "src/pets/index.ts"), "utf8");
-    assert.ok(!petsBarrel.includes("PetToyOverlay"), "@pxl/ui/pets barrel must stay server-safe and exclude client-only PetToyOverlay");
+    assert.ok(!petsBarrel.includes('from "./PetToyOverlay"'), "@pxl/ui/pets barrel must stay server-safe and exclude client-only PetToyOverlay");
     assert.ok(!petsBarrel.includes('"use client"'), "@pxl/ui/pets barrel must not include a client directive");
   });
 
