@@ -6,6 +6,7 @@
 export const IDE_PROBLEM_SOURCES = [
   "gitgud",
   "daily",
+  "hiit",
   "training",
   "upsolve",
   "duel",
@@ -20,6 +21,7 @@ export type IdeProblemSource = (typeof IDE_PROBLEM_SOURCES)[number];
 export const IDE_PROBLEM_SOURCE_LABELS: Record<IdeProblemSource, string> = {
   gitgud: "Gitgud",
   daily: "Daily Gud",
+  hiit: "HIIT",
   training: "Training",
   upsolve: "Upsolve",
   duel: "Duel",

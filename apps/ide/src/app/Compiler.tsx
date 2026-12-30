@@ -500,7 +500,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const problemContextRef = useRef<IdeProblemContext | null>(null);
   const problemContextByFileRef = useRef<Map<string, IdeProblemContext>>(new Map());
   const activeIdRef = useRef<string | null>(activeId);
-  const templatesRef = useRef<IdeTemplate[]>(templates);
   const sessionTrackerRef = useRef<IdeSessionTracker | null>(null);
   const sessionStartedSentRef = useRef(false);
   const sessionSummarySentRef = useRef(false);
@@ -511,56 +510,6 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     activeIdRef.current = activeId;
   }, [activeId]);
-
-  useEffect(() => {
-    templatesRef.current = templates;
-  }, [templates]);
-
-  const getIdeMode = useCallback((): IdeMode => {
-    if (icpcTokenRef.current) return "icpc_cockpit";
-    if (activeContestRef.current) return "contest_mode";
-    return "solo";
-  }, []);
-
-  /**
-   * Focus an existing file matching `problemHash` or create a new one without overwriting
-   * existing code or clobbering concurrent cloud/user edits.
-   */
-  const applyProblemContextToWorkspace = useCallback(
-    (problemHash: IdeProblemContext, templatesOverride?: IdeTemplate[]) => {
-      const targetBase = ideProblemFilename(problemHash);
-      const currentFiles = latestWorkspaceRef.current.files;
-      const existing = findMatchingProblemFile(currentFiles, targetBase);
-      if (existing) {
-        problemContextByFileRef.current.set(existing.id, problemHash);
-        setOpenTabs((prevTabs) => (prevTabs.includes(existing.id) ? prevTabs : [...prevTabs, existing.id]));
-        setActiveId(existing.id);
-        activeIdRef.current = existing.id;
-        sessionTrackerRef.current?.recordFileOpened(existing.id);
-      } else if (currentFiles.length >= MAX_FILES) {
-        if (activeIdRef.current) problemContextByFileRef.current.set(activeIdRef.current, problemHash);
-        setNote({ text: `Workspace is full (${MAX_FILES} files) — delete a file to auto-create "${targetBase}".` });
-      } else {
-        const preferredLang = currentFiles.find((item) => item.id === activeIdRef.current)?.language ?? "cpp";
-        const activeTemplates = templatesOverride ?? templatesRef.current;
-        const created = blank(preferredLang, targetBase, defaultStarterFor(activeTemplates, preferredLang));
-        problemContextByFileRef.current.set(created.id, problemHash);
-        setFiles((prev) => {
-          if (findMatchingProblemFile(prev, targetBase) || prev.length >= MAX_FILES) return prev;
-          const next = [...prev, created];
-          latestWorkspaceRef.current = { ...latestWorkspaceRef.current, files: next };
-          return next;
-        });
-        setOpenTabs((prevTabs) => [...prevTabs.filter((id) => id !== created.id), created.id]);
-        setActiveId(created.id);
-        activeIdRef.current = created.id;
-        sessionTrackerRef.current?.recordFileOpened(created.id);
-      }
-      problemContextRef.current = problemHash;
-      setProblemContext(problemHash);
-    },
-    [],
-  );
 
   // Contest Mode & Arena identity state
   const [arenaTarget, setArenaTarget] = useState<ArenaTarget>("default");
@@ -733,6 +682,52 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   useEffect(() => {
     latestWorkspaceRef.current = { files, folders, templates, trash };
   }, [files, folders, templates, trash]);
+
+  const getIdeMode = useCallback((): IdeMode => {
+    if (icpcTokenRef.current) return "icpc_cockpit";
+    if (activeContestRef.current) return "contest_mode";
+    return "solo";
+  }, []);
+
+  /**
+   * Focus an existing file matching `problemHash` or create a new one without overwriting
+   * existing code or clobbering concurrent cloud/user edits.
+   */
+  const applyProblemContextToWorkspace = useCallback(
+    (problemHash: IdeProblemContext, templatesOverride?: IdeTemplate[]) => {
+      const targetBase = ideProblemFilename(problemHash);
+      const currentFiles = latestWorkspaceRef.current.files;
+      const existing = findMatchingProblemFile(currentFiles, targetBase);
+      if (existing) {
+        problemContextByFileRef.current.set(existing.id, problemHash);
+        setOpenTabs((prevTabs) => (prevTabs.includes(existing.id) ? prevTabs : [...prevTabs, existing.id]));
+        setActiveId(existing.id);
+        activeIdRef.current = existing.id;
+        sessionTrackerRef.current?.recordFileOpened(existing.id);
+      } else if (currentFiles.length >= MAX_FILES) {
+        if (activeIdRef.current) problemContextByFileRef.current.set(activeIdRef.current, problemHash);
+        setNote({ text: `Workspace is full (${MAX_FILES} files) — delete a file to auto-create "${targetBase}".` });
+      } else {
+        const preferredLang = currentFiles.find((item) => item.id === activeIdRef.current)?.language ?? "cpp";
+        const activeTemplates = templatesOverride ?? latestWorkspaceRef.current.templates;
+        const created = blank(preferredLang, targetBase, defaultStarterFor(activeTemplates, preferredLang));
+        problemContextByFileRef.current.set(created.id, problemHash);
+        setFiles((prev) => {
+          if (findMatchingProblemFile(prev, targetBase) || prev.length >= MAX_FILES) return prev;
+          const next = [...prev, created];
+          latestWorkspaceRef.current = { ...latestWorkspaceRef.current, files: next };
+          return next;
+        });
+        setOpenTabs((prevTabs) => [...prevTabs.filter((id) => id !== created.id), created.id]);
+        setActiveId(created.id);
+        activeIdRef.current = created.id;
+        sessionTrackerRef.current?.recordFileOpened(created.id);
+      }
+      problemContextRef.current = problemHash;
+      setProblemContext(problemHash);
+    },
+    [],
+  );
 
   const saveDeletedTombstones = useCallback((next: DeletedTombstone[]) => {
     const normalized = normalizeDeletedTombstones(next);
