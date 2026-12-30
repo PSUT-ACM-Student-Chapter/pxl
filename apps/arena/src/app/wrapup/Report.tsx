@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { problemUrl } from "@/lib/cf";
 import { rankInk } from "@/lib/scoring";
 import type { wrapup } from "@/lib/wrapup";

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { DonutChart } from "@/components/AnalyticsVisuals";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { ManagerAnalyticsSummary, ManagerTeamRow, TeamIssueKey } from "@/lib/team-analytics";
 import { formatRatingDelta } from "@/lib/team-rules";
 

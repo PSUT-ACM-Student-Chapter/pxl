@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { GitGud } from "@/components/GitGud";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { Badge, type BadgeTone, ButtonLink, FocusModeShell, PageHeader, ProblemRow } from "@/components/ui";
 import { eq } from "drizzle-orm";
 import { db, users } from "@/db";

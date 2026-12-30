@@ -1,5 +1,5 @@
 import { QuestThis } from "@/components/QuestThis";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { Button, ProblemRow } from "@/components/ui";
 import { problemUrl } from "@/lib/cf";
 import { LETTERS, MAX_POSITIONS, parsePositions, positionLabel } from "@/lib/gitgud";

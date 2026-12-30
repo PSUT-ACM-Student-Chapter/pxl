@@ -1,4 +1,4 @@
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { lastSyncedLabel, seasonStart } from "@/lib/boards";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 import { dayKey } from "@/lib/scoring";

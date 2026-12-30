@@ -1,6 +1,6 @@
 import { ButtonLink } from "@pxl/ui";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 
 export default function NotFound() {
   return (

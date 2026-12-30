@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireAdmin } from "@/lib/auth";
 import { currentAdminPolicy } from "@/lib/policy";
 import { REVIEWS_TRASH_RETENTION_DAYS, isReviewsTrashKind, reviewsTrashDaysLeft } from "@/lib/trash";

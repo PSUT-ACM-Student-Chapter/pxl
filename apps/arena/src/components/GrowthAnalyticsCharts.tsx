@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { DonutChart, SlidingCardDeck } from "@/components/AnalyticsVisuals";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { PlatformAnalytics } from "@/lib/analytics";
 import type { AnalyticsRange } from "@/lib/analytics-math";
 import { rankColor, RANKS } from "@/lib/scoring";

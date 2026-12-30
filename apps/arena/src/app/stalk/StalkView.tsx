@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { Empty } from "@/components/Empty";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { rankInk } from "@/lib/scoring";
 
 export type SerializedSolve = {

@@ -2,7 +2,8 @@
 // the server reads to render the page right, plus the matching attribute on <html> right away.
 
 export function savePref(name: "pxl-theme" | "pxl-season" | "pxl-zen", value: string) {
-  document.cookie = `${name}=${value}; path=/; max-age=31536000; samesite=lax`;
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=lax${secure}`;
 }
 
 export function setHtmlData(key: "theme" | "look" | "focusMode", value: string | null) {

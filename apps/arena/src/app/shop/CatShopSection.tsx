@@ -2,8 +2,8 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CatSprite } from "@/components/CatSprite";
-import { Window } from "@/components/Window";
+import { CatSprite } from "@pxl/ui/pets";
+import { Window } from "@pxl/ui/window";
 import {
   ALL_CAT_IDS,
   CATS,

@@ -1,4 +1,4 @@
-import { BO_PROFILE, type PandaPose } from "@/lib/panda";
+import { BO_PROFILE, type PandaPose } from "./panda";
 
 // Bo — PXL's secret ICPC 2018 World Finals Beijing panda plush.
 // Renders native light-mode and dark-mode pixel-art PNGs from /pets/{light,dark}/

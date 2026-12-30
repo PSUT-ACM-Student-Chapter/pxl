@@ -6,7 +6,7 @@ import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureG
 import { dayMonthFmt, fullDateFmt } from "@/components/format";
 import { TEAM_PAIR_MENU } from "@/components/sections";
 import { Badge, Button, ButtonLink, Card, Inset } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { isActiveCoach, coachRow, myTrainees } from "@/lib/coaching";

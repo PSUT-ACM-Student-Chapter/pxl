@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { DonutChart } from "@/components/AnalyticsVisuals";
 import { dayMonthFmt } from "@/components/format";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { SingleTeamAnalysis } from "@/lib/team-analytics";
 import { formatRatingDelta } from "@/lib/team-rules";
 

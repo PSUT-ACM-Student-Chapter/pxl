@@ -29,7 +29,7 @@ import {
 } from "./cat-shop";
 import { serverNow } from "./clock";
 import { levelFor } from "./level";
-import { holidaysOn, seasonOf } from "./look-fx";
+import { holidaysOn, seasonOf } from "@pxl/ui/look-fx";
 import { dayKey, longestStreak, TIME_ZONE, weekStart } from "./scoring";
 import {
   computeBonusGp,

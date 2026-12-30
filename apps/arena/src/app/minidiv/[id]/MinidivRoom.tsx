@@ -8,7 +8,7 @@ import { MinidivVaultPicker } from "@/components/MinidivVaultPicker";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Badge, Button, ButtonLink, FocusModeShell, Inset, type BadgeTone } from "@/components/ui";
 import { UndoForm } from "@/components/UndoToast";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { deliveryBadge, normalizeDeliveryMode } from "@/lib/contests-unified-rules";
 import type { MinidivView } from "@/lib/minidiv";
 import {

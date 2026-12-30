@@ -1,7 +1,7 @@
 import { and, eq, gt } from "drizzle-orm";
 import { db, trainers } from "@/db";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { hmac } from "@/lib/crypto";
 import { InviteForm } from "./InviteForm";
 

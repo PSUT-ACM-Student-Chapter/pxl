@@ -3,7 +3,7 @@ import { Empty } from "@/components/Empty";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
 import { Tabs } from "@/components/Tabs";
 import { Badge, Button, ButtonLink, FilterBar, PageHeader } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { checkFeature } from "@/lib/policy";
 import {

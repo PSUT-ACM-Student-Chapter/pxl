@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { LIMITS } from "@/lib/ide";
 import { activeContestCount } from "@/lib/ide-contest";
 import { ideRunnerFleetStatus, ideUsage } from "@/lib/ide-runner";

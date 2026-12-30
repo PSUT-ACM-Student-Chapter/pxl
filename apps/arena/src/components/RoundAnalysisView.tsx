@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { signed } from "@/lib/rating-moves";
 import type { AnalysisWindow, RoundAnalysisData } from "@/lib/round-analysis";
 import { rankColor, rankInk } from "@/lib/scoring";

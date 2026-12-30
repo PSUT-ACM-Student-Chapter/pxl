@@ -4,7 +4,7 @@ import { ArenaDeltaText, ArenaTierBadge, MascotClassIcon } from "@/components/Ar
 import { ArenaRatingHistoryChart } from "@/components/ArenaRatingWidgets";
 import { fullDateFmt } from "@/components/format";
 import { Badge, ButtonLink, Card } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { ProfileArenaRatingSummary } from "@/lib/arena-rating";
 
 export function ArenaRatingProfileWindow({ data }: { data: ProfileArenaRatingSummary }) {

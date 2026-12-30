@@ -8,7 +8,7 @@
     "start": "NODE_ENV=production node server.mjs",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-auth/src/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-ide-protocol/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs"
+    "test": "tsx --preserve-symlinks --test src/lib/*.test.ts ../../packages/pxl-ui/src/pets/*.test.ts ../../packages/pxl-auth/src/*.test.ts ../../packages/pxl-policy/src/*.test.ts ../../packages/pxl-ide-protocol/src/*.test.ts ../../packages/pxl-analytics/src/*.test.ts ../../packages/pxl-server/src/*.test.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

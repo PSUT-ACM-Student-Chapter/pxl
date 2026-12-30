@@ -1,5 +1,5 @@
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { TrainerDashboard } from "@/components/portal/TrainerDashboard";
 import { purgeReviewsTrashFormAction, restoreReviewsTrashFormAction } from "@/app/admin/trash-actions";
 import { requireTrainer } from "@/lib/auth";

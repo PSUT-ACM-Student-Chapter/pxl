@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { NotificationList, type NotificationListItem } from "@/components/NotificationList";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { markAllRead } from "../notifications/actions";
 
 export function recentNotificationsTitle(unread: number) {

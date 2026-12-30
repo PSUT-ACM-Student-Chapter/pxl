@@ -6,7 +6,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { Flash } from "@/components/Flash";
 import { dateTimeFmt } from "@/components/format";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import {
   archiveContestSessionAction,
   endContestSessionAction,

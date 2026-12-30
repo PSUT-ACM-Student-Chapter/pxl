@@ -1,5 +1,5 @@
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 
 // Mirrors the real /u/[handle] layout so transitions feel instant and smooth
 // while the server loads profile stats or fetches an external Codeforces user.

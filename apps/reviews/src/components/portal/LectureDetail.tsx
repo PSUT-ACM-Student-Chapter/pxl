@@ -7,7 +7,7 @@ import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
 import { SubmitButton } from "@/components/SubmitButton";
 import { UndoForm } from "@/components/UndoToast";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { portalBase, type Portal } from "@/lib/access";
 import { baseUrl } from "@/lib/base-url";
 import { acceptingReviews, CRITERIA, REVIEW_WINDOW_MINUTES } from "@/lib/criteria";

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { dateTimeFmt, dateTimeSecFmt } from "@/components/format";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { AuditDetailParticipant, IdeContestScope } from "@/lib/ide-contest";
 import type { ArchivedSnapshot, IdeContestVerdict, SimilarityPair } from "@/lib/ide-contest-rules";
 import {

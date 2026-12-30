@@ -1,4 +1,4 @@
-import { OUTFITS } from "@/lib/look-fx";
+import { OUTFITS } from "@pxl/ui/look-fx";
 
 // Crisp pixel-art sprites rendered directly onto an HTML5 Canvas.
 // Every grid is drawn at integer pixel scale so edges stay razor-sharp.

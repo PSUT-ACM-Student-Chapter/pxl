@@ -2,7 +2,7 @@ import Link from "next/link";
 import { dayMonthFmt } from "@/components/format";
 import { monthLabel, MonthNav } from "@/components/MonthNav";
 import { RouteDialog } from "@/components/RouteDialog";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { cached } from "@/lib/cache";
 import { ammanMidnight, dayKey, rankInk, weekStart } from "@/lib/scoring";
 import { firstWrapupMonth, weeksInMonth, wrapup } from "@/lib/wrapup";

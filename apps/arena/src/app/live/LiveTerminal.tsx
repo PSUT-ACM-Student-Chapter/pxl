@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hms } from "@/components/format";
 import { Pagination } from "@/components/Pagination";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { LiveView } from "@/lib/live";
 import { paginate } from "@/lib/pagination";
 

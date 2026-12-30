@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { ContestDna } from "@/lib/contest-dna-rules";
 import { signed } from "@/lib/rating-moves";
 import { rankColor, rankInk } from "@/lib/scoring";

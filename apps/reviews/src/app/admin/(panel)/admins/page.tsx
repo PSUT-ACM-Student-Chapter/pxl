@@ -2,7 +2,7 @@ import { asc } from "drizzle-orm";
 import { Badge, ButtonLink, Inset } from "@pxl/ui";
 import { admins, db } from "@/db";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { isTestAccount } from "@/lib/auth";
 import { getPolicySnapshot, requireCapability, rolesForAdmins } from "@/lib/policy";
 import { getPolicySyncStatus } from "@/lib/policy-sync";

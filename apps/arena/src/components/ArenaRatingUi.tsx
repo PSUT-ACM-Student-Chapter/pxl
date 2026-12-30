@@ -7,8 +7,8 @@ import {
 } from "@pxl/rating";
 import { Badge } from "@/components/ui";
 import { formatRatingDelta } from "@/lib/arena-rating-rules";
-import { CatFace } from "./CatSprite";
-import { PandaFace } from "./PandaSprite";
+import { CatFace } from "@pxl/ui/pets";
+import { PandaFace } from "@pxl/ui/pets";
 
 /** Mini chibi mascot sprite for a Solo ICPC Contest Class (Bo / Socks / Whiskers / Luna). */
 export function MascotClassIcon({ contestClass, size = 20 }: { contestClass: ContestClassId; size?: number }) {

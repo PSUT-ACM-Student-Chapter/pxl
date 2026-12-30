@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { FocusModeShell } from "@/components/ui";
 import type { ProblemStatus, TrackProblem } from "@/lib/tracks";
 import { ProblemSet } from "../../../ProblemSet";

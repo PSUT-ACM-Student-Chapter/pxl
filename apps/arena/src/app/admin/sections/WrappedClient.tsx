@@ -4,7 +4,7 @@ import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 import type { GuildChannelOption, GuildOption } from "@/lib/wrapped-discord";
 import type { WrappedEditionStatus } from "@/lib/wrapped-types";
 import {

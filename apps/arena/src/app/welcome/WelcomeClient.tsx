@@ -8,7 +8,7 @@ import { Handle } from "@/components/Handle";
 import { OnboardingCatGuide } from "@/components/OnboardingCatGuide";
 import { PushToggle } from "@/components/PushToggle";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { welcomeHref, type OnboardingNotifPreset, type WelcomeStep } from "@/lib/onboarding-rules";
 import {
   logOnboardingClientEvent,

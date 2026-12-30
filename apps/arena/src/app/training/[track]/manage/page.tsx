@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { dayMonthFmt, weekdayTimeFmt } from "@/components/format";
 import { ReminderRuleForm } from "@/components/ReminderRuleForm";
 import { Tabs, type TabLink } from "@/components/Tabs";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { getNotifyConfig, previewAudienceReach } from "@/lib/notify";
 import { getReminderRulesForScope } from "@/lib/reminders";

@@ -1,4 +1,4 @@
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { botGuilds, botIdentity, discordConfigured, DISCORD_EVENTS, DISCORD_PINGS, getDiscordConfig, inviteUrl, roundEventsError } from "@/lib/discord";
 import { COMMANDS } from "@/lib/discord-bot";
 import { DiscordArenaRoleSyncForm, DiscordCommandsForm, DiscordEventsForm, DiscordGuildForm, DiscordSetupForm, DiscordTestForm } from "../forms";

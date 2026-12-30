@@ -64,7 +64,7 @@ test("event badges point at real holidays", async () => {
 });
 
 test("every look has its effects, an outfit and room for it", async () => {
-  const { LOOK_FX, LOOK_NAMES, OUTFITS, headroom, outfitCss } = await import("./look-fx");
+  const { LOOK_FX, LOOK_NAMES, OUTFITS, headroom, outfitCss } = await import("@pxl/ui/look-fx");
   for (const look of LOOK_NAMES) {
     assert.ok(LOOK_FX[look].sprites.length && LOOK_FX[look].colors.length, look);
     assert.ok(OUTFITS.find((o) => o.look === look)!.pixels.length, look);

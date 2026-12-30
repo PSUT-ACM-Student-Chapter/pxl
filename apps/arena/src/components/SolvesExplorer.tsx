@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { RatingHeatmap } from "@/components/RatingHeatmap";
 import { SolvesListClient } from "@/components/SolvesListClient";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import * as cf from "@/lib/cf";
 import type { DayRatingSummary } from "@/lib/rating-heatmap";
 import { addDaysKey, currentStreak, dayKey, longestStreak, median, rankColor } from "@/lib/scoring";

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { CopyButton } from "@/components/CopyButton";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { rankInk } from "@/lib/scoring";
 import { GOAL_PLEDGES, verdictRoast } from "@/lib/wrapped-archetypes";
 import { availableShareKinds, buildDiscordCopyText, buildDiscordShareEmbed, type WrappedShareKind } from "@/lib/wrapped-share";

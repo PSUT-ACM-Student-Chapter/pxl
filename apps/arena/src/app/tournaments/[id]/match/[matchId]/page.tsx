@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { PlayerPxl, playerPxlAccent } from "@/components/PlayerPxl";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { Badge, FocusModeShell } from "@/components/ui";
 import { formatTournamentBracketFocus } from "@/lib/race-focus";
 import { tierLabelFor, type TournamentTierConfig } from "@/lib/tournament-engine";

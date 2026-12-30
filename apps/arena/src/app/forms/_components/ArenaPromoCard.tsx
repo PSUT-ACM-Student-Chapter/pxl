@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { captureArenaEvent } from "@/components/PostHogAnalytics";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 
 type ArenaPromoCardProps = {
   /** Signed-in viewer info, or null for anonymous/public form submissions. */

@@ -3,7 +3,7 @@ import { IBM_Plex_Mono, IBM_Plex_Sans, Press_Start_2P } from "next/font/google";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { NavLinks, type AnalyticsNavItem } from "@/components/NavLinks";
-import { ThemeToggle, type AnalyticsTheme } from "@/components/ThemeToggle";
+import { ThemeToggle, type ThemePreference } from "@pxl/ui/theme-toggle";
 import { currentAnalyticsUser } from "@/lib/auth";
 import { arenaPublicUrl } from "@/lib/sso";
 import "./globals.css";
@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-function parseThemeCookie(raw: string | undefined): AnalyticsTheme {
+function parseThemeCookie(raw: string | undefined): ThemePreference {
   if (raw === "light" || raw === "dark" || raw === "system") return raw;
   return "system";
 }
@@ -79,7 +79,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </div>
 
             <div className="flex items-center gap-2.5">
-              <ThemeToggle initial={theme} />
+              <ThemeToggle initial={theme} cookieName="pxl-analytics-theme" variant="button" />
               {user ? (
                 <div className="flex items-center gap-2.5">
                   <span className="hidden text-xs text-paper/80 sm:inline">

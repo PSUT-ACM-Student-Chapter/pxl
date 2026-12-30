@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { Empty } from "@/components/Empty";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 
 // Search + clickable filter chips + instant sort dropdown over a track's
 // lectures or resources. Rows are rendered on the server; this filters and

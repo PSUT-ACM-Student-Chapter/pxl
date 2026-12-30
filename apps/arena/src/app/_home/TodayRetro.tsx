@@ -2,7 +2,7 @@ import Link from "next/link";
 import { setMyTrack } from "@/app/training/actions";
 import { CatCrewPerch } from "@/components/CatCompanions";
 import { TourButton } from "@/components/PxlTour";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import type { Today } from "@/lib/today";
 import { dailyDone, DailyList, DuelList, LevelMeter, NextRound, QuestBox, until } from "./parts";

@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PettingZoo, type PettingZooPet } from "@pxl/ui/PettingZoo";
-import { CATS, type CatId, type SelectedPetPreference } from "@/lib/cats";
+import { PettingZoo, type PettingZooPet } from "../PettingZoo";
+import { CAT_IDS, CATS, type CatId } from "./cats";
 import {
   PET_BAT_BALL_EVENT,
   PET_CATCH_SNOW_EVENT,
@@ -20,7 +20,7 @@ import {
   type Snowflake,
   type ToyBroadcast,
   type ToyToolMode,
-} from "@/lib/pet-toys";
+} from "./pet-toys";
 import { CatFace, ToySprite } from "./CatSprite";
 import { BoPropSprite } from "./PandaSprite";
 
@@ -59,28 +59,41 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * Unified Petting Zoo corner & interactive physics toy overlay for PXL Arena.
- * Uses @pxl/ui/PettingZoo for the corner picker and direct DOM transforms inside
- * requestAnimationFrame for jitter-free 60 FPS ball, laser, wand, and snow motion.
+ * Unified Petting Zoo corner & interactive physics toy overlay for PXL Arena and PXL IDE.
+ * Uses `@pxl/ui/PettingZoo` for the corner picker and direct DOM transforms inside
+ * `requestAnimationFrame` for jitter-free 60 FPS ball, laser, wand, and snow motion.
  */
-export function PetToyOverlay({
+export function PetToyOverlay<TCat extends CatId = CatId>({
   enabled,
   visible = true,
-  pets,
+  pets = CAT_IDS as readonly TCat[],
   selectedPet,
   onSelectPet,
   onToggleEnabled,
   onWakeSilent,
   floorOffset = 18,
+  mobileFloorOffset,
+  shopHref,
+  shopLabel,
+  duckOpen = false,
+  onToggleDuck,
+  positionClassName = "right-3 bottom-8",
 }: {
   enabled: boolean;
   visible?: boolean;
-  pets: readonly CatId[];
-  selectedPet: SelectedPetPreference;
-  onSelectPet: (pet: SelectedPetPreference) => void;
+  pets?: readonly TCat[];
+  selectedPet: "auto" | TCat;
+  onSelectPet: (pet: "auto" | TCat) => void;
   onToggleEnabled: () => void;
   onWakeSilent?: () => void;
   floorOffset?: number;
+  /** Optional minimum floor offset on viewports narrower than 768px (e.g. `72` to clear Arena's mobile nav bar). */
+  mobileFloorOffset?: number;
+  shopHref?: string;
+  shopLabel?: string;
+  duckOpen?: boolean;
+  onToggleDuck?: () => void;
+  positionClassName?: string;
 }) {
   const [mode, setMode] = useState<ToyToolMode>("none");
   const [ballKind, setBallKind] = useState<BallKind>("yarn");
@@ -125,8 +138,11 @@ export function PetToyOverlay({
   }, []);
 
   const effectiveFloorOffset = useCallback(
-    () => (typeof window !== "undefined" && window.innerWidth < 768 ? Math.max(floorOffset, 72) : floorOffset),
-    [floorOffset],
+    () =>
+      typeof window !== "undefined" && mobileFloorOffset !== undefined && window.innerWidth < 768
+        ? Math.max(floorOffset, mobileFloorOffset)
+        : floorOffset,
+    [floorOffset, mobileFloorOffset],
   );
 
   const clearToy = useCallback(() => {
@@ -155,11 +171,12 @@ export function PetToyOverlay({
     }
   }, [clearToy, enabled, visible]);
 
-  // Escape turns off any active toy tool (ignored if a popover/dialog already handled Escape).
+  // Escape turns off any active toy tool (without interfering with CodeMirror or open popovers).
   useEffect(() => {
     if (mode === "none") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
+      if ((e.target as HTMLElement | null)?.closest?.(".cm-editor")) return;
       clearToy();
     };
     window.addEventListener("keydown", onKey);
@@ -440,7 +457,7 @@ export function PetToyOverlay({
     const onClickDrop = (e: PointerEvent) => {
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest("button, a, input, textarea, select, [role='dialog']")) return;
+      if (target?.closest("button, a, input, textarea, select, [role='dialog'], .cm-editor")) return;
       const flakes = snowRef.current;
       if (flakes.length === 0) return;
       const start = Math.floor(Math.random() * flakes.length);
@@ -703,7 +720,7 @@ export function PetToyOverlay({
         enabled={enabled}
         pets={zooPets}
         selectedPetId={activePetId ?? "auto"}
-        onSelectPet={(id) => onSelectPet(id === "auto" ? "auto" : (id as CatId))}
+        onSelectPet={(id) => onSelectPet(id === "auto" ? "auto" : (id as TCat))}
         activeToy={mode}
         ballKind={ballKind}
         onToggleBall={toggleBall}
@@ -716,9 +733,20 @@ export function PetToyOverlay({
         activePetIcon={activePetIcon}
         activePetLabel={activePetLabel}
         onToggleEnabled={onToggleEnabled}
-        shopHref="/shop"
-        shopLabel="Cat Shop"
-        positionClassName="right-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-3"
+        shopHref={shopHref}
+        shopLabel={shopLabel}
+        extraAction={
+          onToggleDuck
+            ? {
+                label: duckOpen ? "Close Duck" : "Duck Debug",
+                icon: "🦆",
+                active: duckOpen,
+                title: "Talk through a bug with your pet & rubber ducky",
+                onClick: onToggleDuck,
+              }
+            : undefined
+        }
+        positionClassName={positionClassName}
       />
     </>
   );

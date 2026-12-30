@@ -1,5 +1,5 @@
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireAdmin } from "@/lib/auth";
 import { listActiveTestAccounts } from "@/lib/test-accounts";
 import {

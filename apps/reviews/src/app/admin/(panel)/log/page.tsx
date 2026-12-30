@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ActivityTable } from "@/components/ActivityTable";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { activity, CATEGORIES, logActors, type Category } from "@/lib/activity";
 
 export default async function ActivityLogPage({ searchParams }: PageProps<"/admin/log">) {

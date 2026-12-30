@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { GiftPile } from "@/components/GiftPile";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { requireMember } from "@/lib/auth";
 import { giftSeason, isDecember, monthGifts } from "@/lib/gifts";
 

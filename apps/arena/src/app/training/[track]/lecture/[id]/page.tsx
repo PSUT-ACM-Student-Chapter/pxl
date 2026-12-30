@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { LectureFriendCat } from "@/components/CatCompanions";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { isCatId } from "@/lib/cats";
 import { serverNow } from "@/lib/clock";

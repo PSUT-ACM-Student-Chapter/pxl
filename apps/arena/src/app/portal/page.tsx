@@ -4,7 +4,7 @@ import Link from "next/link";
 import { desc, inArray, sql } from "drizzle-orm";
 import { db, icpcContests } from "@/db";
 import { dateTimeFmt } from "@/components/format";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { currentUser } from "@/lib/auth";
 import { isJudgePortalProfile } from "@/lib/lan-profile";
 import { isJudgeSsoConfigured } from "@/lib/sso";

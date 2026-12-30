@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { fullDateFmt } from "@/components/format";
 import type { FeatureDecision } from "@pxl/policy";
 

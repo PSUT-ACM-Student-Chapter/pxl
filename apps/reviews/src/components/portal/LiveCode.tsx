@@ -4,7 +4,7 @@ import QRCode from "qrcode";
 import { useEffect, useRef, useState } from "react";
 import { getLiveCodeBatch, type LiveCodeBatch } from "@/app/lecture-actions";
 import type { Portal } from "@/lib/access";
-import { isStaleDeploymentError, STALE_RELOAD_COOLDOWN_MS, tryReloadForStaleDeployment } from "@/lib/stale-action";
+import { isStaleDeploymentError, STALE_RELOAD_COOLDOWN_MS, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 
 export function LiveCode({
   portal,

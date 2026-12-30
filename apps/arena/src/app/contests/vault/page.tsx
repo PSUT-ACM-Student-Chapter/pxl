@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ConfirmButton } from "@/components/ConfirmButton";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { Badge, ButtonLink, FilterBar, Inset, PageHeader, resolveSafeHref } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { canManageProblemVault } from "@/lib/contest-policy";
 import { listVaultProblems } from "@/lib/problem-vault";

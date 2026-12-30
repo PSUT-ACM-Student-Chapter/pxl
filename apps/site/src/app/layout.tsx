@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ARENA_URL, REVIEWS_URL, SOCIAL } from "@/data/site";
 import { readPostHogConfig } from "@pxl/analytics/config";
 import { ArenaAccountPill } from "@/components/ArenaAccountPill";
-import { LookFx } from "@/components/LookFx";
+import { LookFx } from "@pxl/ui/LookFx";
 import { PostHogAnalytics } from "@/components/PostHogAnalytics";
 import "./globals.css";
 

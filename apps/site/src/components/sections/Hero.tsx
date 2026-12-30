@@ -1,5 +1,5 @@
 import { ButtonLink } from "@pxl/ui";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { ARENA_URL, STATS, TICKER } from "@/data/site";
 
 /** Full-width intro: title, CTA buttons, the PXL.EXE window, then the stats bar and highlights ticker. */

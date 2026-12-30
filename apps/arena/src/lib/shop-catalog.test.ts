@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LOOK_FX } from "./look-fx";
+import { LOOK_FX } from "@pxl/ui/look-fx";
 import {
   buildPostSolveShopNudge,
   computeBonusGp,

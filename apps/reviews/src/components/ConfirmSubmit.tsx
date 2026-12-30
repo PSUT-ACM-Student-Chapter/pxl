@@ -2,7 +2,7 @@
 
 import { useRef } from "react";
 import { useFormStatus } from "react-dom";
-import { Window } from "./Window";
+import { Window } from "@pxl/ui/window";
 
 /**
  * A destructive button that asks first. Place it inside the <form> it should

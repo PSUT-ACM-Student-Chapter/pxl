@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { dayMonthFmt, weekdayTimeFmt } from "@/components/format";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { Badge, Button, ButtonLink, FilterBar, PageHeader, type BadgeTone } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { serverNow } from "@/lib/clock";
 import { coachingMenu } from "@/lib/coaching";

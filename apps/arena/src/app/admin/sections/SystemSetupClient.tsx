@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useState, useTransition } from "react";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { ICPC_SCALING_BOUNDS } from "@/lib/icpc-scaling-settings-core";
 import type {
   MaskedSecretStatus,

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { rankInk } from "@/lib/scoring";
 import type { ChampionWing, ClubWrappedPayload } from "@/lib/wrapped-types";
 import { ArenaRecommendationsGrid, CLUB_RECOMMENDATIONS, PxlQuoteBubble } from "../_components/WrappedExtras";

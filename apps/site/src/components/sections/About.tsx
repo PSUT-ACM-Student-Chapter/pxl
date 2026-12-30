@@ -1,5 +1,5 @@
 import { SectionHead } from "@/components/SectionHead";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { MISSION, STORY } from "@/data/site";
 
 export function About() {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useKeptForm } from "@/lib/use-kept-form";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { trainerLogin } from "../actions";
 
 export function TrainerLoginForm() {

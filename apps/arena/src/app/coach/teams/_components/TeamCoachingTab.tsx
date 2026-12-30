@@ -3,7 +3,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { dayMonthFmt } from "@/components/format";
 import { Badge, ButtonLink, Card } from "@/components/ui";
 import { UserText } from "@/components/UserText";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import type { CoachedTeamCard, managerTeamPoolList } from "@/lib/team-coaching";
 import { unassignTeamCoachAction } from "../actions";
 import { AssignTeamCoachForm } from "./TeamCoachingForms";

@@ -1,5 +1,5 @@
 import { SectionHead } from "@/components/SectionHead";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import contests from "@/data/contests.json";
 
 // One window per section, in this order. A contest whose `section` isn't listed here is not shown.

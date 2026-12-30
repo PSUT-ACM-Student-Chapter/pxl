@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureGate";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { currentUser } from "@/lib/auth";
 import { allHiitEditions, canManageHiit, hiitEditionView } from "@/lib/hiit";

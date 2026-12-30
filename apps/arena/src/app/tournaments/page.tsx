@@ -6,11 +6,11 @@ import { FeatureReadOnlyBanner, FeatureUnavailable } from "@/components/FeatureG
 import { Flash } from "@/components/Flash";
 import { weekdayTimeFmt } from "@/components/format";
 import { PlayerPxl } from "@/components/PlayerPxl";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Tabs } from "@/components/Tabs";
 import { Badge, ButtonLink, PageHeader, type BadgeTone } from "@/components/ui";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { getNotifyConfig, previewScopeReach } from "@/lib/notify";
 import { checkFeature, currentPolicy } from "@/lib/policy";

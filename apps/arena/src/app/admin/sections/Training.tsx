@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { fullDateFmt } from "@/components/format";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { discordConfigured, getDiscordConfig, guildTextChannels } from "@/lib/discord";
 import { HANDOVER_DOC_URL } from "@/lib/handover-core";
 import { allSemesters, currentSemester, headsOf, semesterQuery } from "@/lib/semesters";

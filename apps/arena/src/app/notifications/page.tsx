@@ -5,7 +5,7 @@ import { Flash } from "@/components/Flash";
 import { NotificationCategoryFilter } from "@/components/NotificationCategoryFilter";
 import { NotificationList } from "@/components/NotificationList";
 import { PushToggle } from "@/components/PushToggle";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { discordOAuthConfigured } from "@/lib/discord-oauth";
 import { getNotifyConfig, getUserNotifyContext, listNotifications, unreadNotificationCount } from "@/lib/notify";

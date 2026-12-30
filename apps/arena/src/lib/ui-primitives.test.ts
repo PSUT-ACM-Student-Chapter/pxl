@@ -90,7 +90,7 @@ describe("Calm Retro @pxl/ui primitives", () => {
     const arenaCss = readFileSync(path.join(ARENA_ROOT, "src/app/globals.css"), "utf8");
     const repoRoot = path.resolve(PXL_UI_ROOT, "../..");
     assert.ok(tokensCss.includes('@source "./";'), "expected @source directive in @pxl/ui/tokens.css for Tailwind v4 scanning");
-    for (const app of ["arena", "reviews", "site", "ide"]) {
+    for (const app of ["arena", "reviews", "site", "ide", "analytics"]) {
       const appCss = readFileSync(path.join(repoRoot, "apps", app, "src/app/globals.css"), "utf8");
       assert.ok(appCss.includes('@import "@pxl/ui/tokens.css";'), `expected apps/${app}/src/app/globals.css to import @pxl/ui/tokens.css`);
     }
@@ -101,15 +101,28 @@ describe("Calm Retro @pxl/ui primitives", () => {
     assert.ok(arenaCss.includes("@layer components"), "expected .btn/.chip/.window inside @layer components");
   });
 
-  it("keeps @pxl/ui free of runtime dependencies so Next.js standalone Docker copies stay self-contained", () => {
+  it("keeps @pxl/ui free of runtime dependencies and preserves strict sideEffects & isolated @pxl/ui/pets leaf", () => {
     const pkg = JSON.parse(readFileSync(path.join(PXL_UI_ROOT, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>;
+      sideEffects?: string[];
+      exports?: Record<string, string>;
     };
     assert.equal(
       Object.keys(pkg.dependencies ?? {}).length,
       0,
       "packages/pxl-ui must remain peer-dependency-only so apps/*/.next/standalone/apps/<app> stays self-contained",
     );
+    assert.deepEqual(
+      pkg.sideEffects,
+      ["./src/tokens.css"],
+      "packages/pxl-ui sideEffects must remain strictly ['./src/tokens.css'] for tree-shaking",
+    );
+    assert.ok(pkg.exports?.["./pets"], "expected dedicated ./pets leaf export");
+    const barrel = readFileSync(path.join(PXL_UI_ROOT, "src/index.ts"), "utf8");
+    assert.ok(!barrel.includes("pets"), "root @pxl/ui barrel must NEVER re-export pets");
+    const petsBarrel = readFileSync(path.join(PXL_UI_ROOT, "src/pets/index.ts"), "utf8");
+    assert.ok(!petsBarrel.includes("PetToyOverlay"), "@pxl/ui/pets barrel must stay server-safe and exclude client-only PetToyOverlay");
+    assert.ok(!petsBarrel.includes('"use client"'), "@pxl/ui/pets barrel must not include a client directive");
   });
 
   it("exports ProblemRow from the server-safe @pxl/ui barrel", () => {

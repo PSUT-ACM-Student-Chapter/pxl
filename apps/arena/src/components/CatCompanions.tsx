@@ -58,10 +58,10 @@ import {
   type PetMotionState,
   type ToyBroadcast,
   type VerdictKind,
-} from "@/lib/pet-toys";
-import { CatSprite, CatToy, IcpcBalloonSprite } from "./CatSprite";
-import { PandaSprite } from "./PandaSprite";
-import { PetToyOverlay } from "./PetToyOverlay";
+} from "@pxl/ui/pets/pet-toys";
+import { CatSprite, CatToy, IcpcBalloonSprite } from "@pxl/ui/pets";
+import { PandaSprite } from "@pxl/ui/pets";
+import { PetToyOverlay } from "@pxl/ui/pets/PetToyOverlay";
 
 function readDisabled(): boolean {
   try {
@@ -1215,6 +1215,10 @@ export function CatCompanions() {
         onSelectPet={handleSelectPet}
         onToggleEnabled={handleToggleEnabled}
         onWakeSilent={handleWakeSilent}
+        mobileFloorOffset={72}
+        shopHref="/shop"
+        shopLabel="Cat Shop"
+        positionClassName="right-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-3"
       />
 
       {enabled && !inContestPath && active && profile && (

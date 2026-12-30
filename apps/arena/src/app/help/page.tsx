@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { requireUser } from "@/lib/auth";
 import { FEEDBACK_KINDS, FEEDBACK_LIMITS, FEEDBACK_STATUSES, markHelpSeen, myFeedback } from "@/lib/feedback";
 import { CatPreferenceToggle } from "@/components/CatCompanions";

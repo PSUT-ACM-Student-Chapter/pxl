@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { FeatureUnavailable } from "@/components/FeatureGate";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { currentUser } from "@/lib/auth";
 import { checkFeature, currentPolicy } from "@/lib/policy";
 import { rankInk } from "@/lib/scoring";

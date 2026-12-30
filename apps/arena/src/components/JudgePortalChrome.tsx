@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { LoadingBar } from "@/components/nav/LoadingBar";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
 

@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useEffect } from "react";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
-import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@/lib/stale-action";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
+import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 
 // Friendly fallback instead of a blank "Application error" page.
 export default function ErrorPage({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {

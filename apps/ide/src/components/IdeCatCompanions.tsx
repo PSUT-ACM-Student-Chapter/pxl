@@ -52,9 +52,9 @@ import {
   type PetMotionState,
   type ToyBroadcast,
   type VerdictKind,
-} from "@/lib/pet-toys";
-import { CatSprite, IcpcBalloonSprite } from "./CatSprite";
-import { PandaSprite } from "./PandaSprite";
+} from "@pxl/ui/pets/pet-toys";
+import { CatSprite, IcpcBalloonSprite } from "@pxl/ui/pets";
+import { PandaSprite } from "@pxl/ui/pets";
 
 function readDisabled(): boolean {
   try {

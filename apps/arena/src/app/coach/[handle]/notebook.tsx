@@ -1,6 +1,6 @@
 import { dateTimeFmt, fullDateFmt } from "@/components/format";
 import { UserText } from "@/components/UserText";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { problemUrl } from "@/lib/cf";
 import type { feedbackFor, notebook } from "@/lib/coach-notebook";
 import { isLink } from "@/lib/coach-stats";

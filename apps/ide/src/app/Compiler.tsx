@@ -21,7 +21,7 @@ import { IdeCatWalker, IdeDisableCatsModal, IdeWaitingCats, useIdeCatController 
 import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
 import { pickRunFinishedReaction, type RunFinishedReaction } from "@/lib/rubber-duck";
 import { matchesBoRunTrigger } from "@/lib/panda";
-import { PetToyOverlay } from "@/components/PetToyOverlay";
+import { PetToyOverlay } from "@pxl/ui/pets/PetToyOverlay";
 import { OutputDiff } from "@/components/OutputDiff";
 import {
   parseArenaTargetParam,
@@ -5539,6 +5539,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           onSelectPet={cats.selectPet}
           onToggleEnabled={cats.requestToggle}
           onWakeSilent={cats.wakeSilent}
+          floorOffset={34}
           duckOpen={duckOpen}
           onToggleDuck={() =>
             duckOpen

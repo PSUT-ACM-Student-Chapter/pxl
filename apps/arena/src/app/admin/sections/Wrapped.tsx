@@ -2,7 +2,7 @@ import { desc, eq, sql } from "drizzle-orm";
 import Link from "next/link";
 import { db, wrappedCfRoster, wrappedDiscordStats, wrappedSnapshots } from "@/db";
 import { ConfirmButton } from "@/components/ConfirmButton";
-import { Window } from "@/components/Window";
+import { Window } from "@pxl/ui/window";
 import { dateTimeFmt } from "@/components/format";
 import { getDiscordConfig } from "@/lib/discord";
 import { listWrappedDiscordChannels, listWrappedDiscordGuilds } from "@/lib/wrapped-discord";

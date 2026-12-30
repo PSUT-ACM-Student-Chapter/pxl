@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { rankInk } from "@/lib/scoring";
 import type { Semester } from "@/lib/semesters";
 import type { Track } from "@/lib/tracks";

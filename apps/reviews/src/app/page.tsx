@@ -1,6 +1,6 @@
 import { Suspense } from "react";
-import { Pxl } from "@/components/Pxl";
-import { Window } from "@/components/Window";
+import { Pxl } from "@pxl/ui/pxl";
+import { Window } from "@pxl/ui/window";
 import { JoinForm, JoinFormFromUrl } from "./JoinForm";
 
 // Static (served from the CDN): the ?e= error from /j/<token> is read in the browser.

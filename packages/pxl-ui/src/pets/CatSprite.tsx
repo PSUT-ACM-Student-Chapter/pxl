@@ -1,4 +1,4 @@
-import { CATS, type CatId, type CatOutfit, type CatPose, type CatToyKind } from "@/lib/cats";
+import { CATS, type CatId, type CatOutfit, type CatPose, type CatToyKind } from "./cats";
 import { BoPropSprite, ThemedPetImg } from "./PandaSprite";
 
 // Polished chibi pixel-art sprites for PXL's cat best friends: Luna (orange),
@@ -298,4 +298,45 @@ export function CatToy({ toy, size = 24 }: { toy: CatToyKind; size?: number }) {
   }
   const anim = toy === "box" ? "pxl-bob" : "cat-toy-bounce";
   return <ToySprite toy={toy} size={size} className={anim} />;
+}
+
+/** Crisp pixel-art yellow rubber ducky — sits beside a cat or stars solo as Quackers! */
+export function RubberDuckSprite({
+  size = 28,
+  happy = false,
+  className = "",
+  decorative = true,
+}: {
+  size?: number;
+  happy?: boolean;
+  className?: string;
+  decorative?: boolean;
+}) {
+  return (
+    <span
+      className={`relative inline-block shrink-0 select-none ${className}`}
+      style={{ width: size, height: size }}
+    >
+      <ThemedPetImg
+        file="prop_rubber_duck.png"
+        width={size}
+        height={size}
+        alt="Quackers the pixel rubber duck"
+        decorative={decorative}
+      />
+      {happy && (
+        <svg
+          viewBox="0 0 14 14"
+          width={size}
+          height={size}
+          shapeRendering="crispEdges"
+          overflow="visible"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+        >
+          <path d="M9 -1h1v1h1v-1h1v2h-1v1h-1v-1h-1z" fill="#e84565" className="cat-heart" />
+        </svg>
+      )}
+    </span>
+  );
 }

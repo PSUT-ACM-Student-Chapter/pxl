@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pxl } from "@/components/Pxl";
+import { Pxl } from "@pxl/ui/pxl";
 import { ScoreboardColorLegend } from "@/components/IcpcScoreboardTable";
 import { launchHubConfetti } from "@/lib/icpc-hub-alerts";
 import { useFullscreen } from "@/lib/use-fullscreen";
