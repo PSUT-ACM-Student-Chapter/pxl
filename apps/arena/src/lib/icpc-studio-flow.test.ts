@@ -4,8 +4,11 @@ import {
   buildStudioDeepLink,
   evaluateStudioFlow,
   parseInfraSubTab,
+  parseProblemsSubTab,
+  parseSettingsSubTab,
   parseStudioAnchor,
   parseStudioTab,
+  parseTeamsSubTab,
   resolveLegacyStudioTarget,
   type StudioFlowInput,
 } from "./icpc-studio-flow";
@@ -425,6 +428,31 @@ describe("studio deep-link helpers", () => {
       infraSub: null,
       anchorId: "studio-domjudge-ops",
     });
+  });
+
+  it("redirects legacy #studio-balloon-rules to Settings -> Policy and parses Problems/Teams/Settings sub-tabs", () => {
+    assert.deepEqual(resolveLegacyStudioTarget("ceremony", "studio-balloon-rules"), {
+      tab: "settings",
+      infraSub: null,
+      settingsSub: "policy",
+      anchorId: "studio-balloon-rules",
+    });
+    assert.equal(
+      buildStudioDeepLink("psut-2026", "ceremony", "studio-balloon-rules"),
+      "/icpc/psut-2026/admin?tab=settings&sub=policy&anchor=studio-balloon-rules",
+    );
+    assert.deepEqual(resolveLegacyStudioTarget("settings", "studio-format-registration"), {
+      tab: "settings",
+      infraSub: null,
+      settingsSub: "registration",
+      anchorId: "studio-format-registration",
+    });
+    assert.equal(parseSettingsSubTab("schedule"), "general");
+    assert.equal(parseSettingsSubTab("adjustments"), "policy");
+    assert.equal(parseSettingsSubTab("audit"), "audit");
+    assert.equal(parseSettingsSubTab("invalid"), null);
+    assert.equal(parseProblemsSubTab("import"), "import");
+    assert.equal(parseTeamsSubTab("checkin"), "checkin");
   });
 
   it("does not raise DOMjudge launch blockers on pure native contests with skipped DOMjudge health", () => {

@@ -4,6 +4,9 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { JudgeInviteCard } from "@/components/JudgeInviteCard";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
+import { Badge } from "@/components/ui";
+import { SubTabs } from "@/components/ui/SubTabs";
+import { Switch } from "@/components/ui/Switch";
 import {
   DEFAULT_ICPC_ROLE_POLICY,
   ICPC_NOTIFICATION_EVENTS,
@@ -17,6 +20,7 @@ import {
 } from "@/lib/icpc-roles";
 import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { IcpcRunnerInviteConfig } from "@/lib/icpc-runner-utils";
+import type { RolesSubTab } from "@/lib/icpc-studio-flow";
 import {
   assignIcpcStaffRoleAction,
   copyJudgesFromContestAction,
@@ -52,42 +56,6 @@ export type PastJudgeContestOption = {
 
 const STAFF_ROLES: readonly IcpcStaffRole[] = ["admin", "judge", "balloon_runner"];
 const ALL_ROLES: readonly IcpcRoleId[] = ["admin", "judge", "balloon_runner", "contestant"];
-
-function ToggleSwitch({
-  checked,
-  disabled,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-11 shrink-0 items-center border-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-acm ${
-        disabled
-          ? "cursor-not-allowed border-line/20 bg-surface opacity-50"
-          : checked
-            ? "cursor-pointer border-line bg-acm"
-            : "cursor-pointer border-line/50 bg-surface hover:border-line"
-      }`}
-    >
-      <span
-        className={`inline-block h-3.5 w-3.5 border border-line/40 transition-transform ${
-          checked ? "translate-x-5 bg-white" : "translate-x-0.5 bg-ink/50"
-        }`}
-      />
-    </button>
-  );
-}
 
 export function RolesAndNotificationsPanel({
   contestSlug,
@@ -166,6 +134,7 @@ export function RolesAndNotificationsPanel({
   onRetryRoles?: () => void;
   onOpenTeamsTab: () => void;
 }) {
+  const [subTab, setSubTab] = useState<RolesSubTab>("staff");
   const [staff, setStaff] = useState<ContestStaffEntry[]>(initialStaff);
   const [policy, setPolicy] = useState<IcpcContestRolePolicy>(initialRolePolicy);
   const [savedSnapshot, setSavedSnapshot] = useState(() => JSON.stringify(initialRolePolicy));
@@ -478,6 +447,31 @@ export function RolesAndNotificationsPanel({
         </div>
       )}
 
+      <SubTabs
+        label="Roles & Staff sections"
+        activeId={subTab}
+        onChange={setSubTab}
+        tabIdPrefix="roles-tab"
+        panelIdPrefix="roles-panel"
+        tabs={[
+          { id: "staff", icon: "👥", label: "Staff & Invites", count: staff.length },
+          {
+            id: "permissions",
+            icon: "🛡",
+            label: "Permissions Matrix",
+            badge: isDirty ? <Badge tone="warning">Unsaved</Badge> : undefined,
+          },
+          {
+            id: "notifications",
+            icon: "🔔",
+            label: "Notification Routing",
+            badge: isDirty ? <Badge tone="warning">Unsaved</Badge> : undefined,
+          },
+        ]}
+      />
+
+      {subTab === "staff" && (
+      <div id="roles-panel-staff" role="tabpanel" aria-labelledby="roles-tab-staff" className="space-y-5">
       {/* 1. Role Overview Cards */}
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border-2 border-line bg-panel p-4 space-y-2 shadow-[2px_2px_0_0_var(--color-shadow)]">
@@ -1013,13 +1007,21 @@ export function RolesAndNotificationsPanel({
           )}
         </div>
       </section>
+      </div>
+      )}
 
       {/* 3. Policy Engine Access Matrix */}
-      <section className="border-2 border-line bg-panel p-5 space-y-5 shadow-[3px_3px_0_0_var(--color-shadow)]">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line/25 pb-3">
+      {subTab === "permissions" && (
+      <section
+        id="roles-panel-permissions"
+        role="tabpanel"
+        aria-labelledby="roles-tab-permissions"
+        className="rounded-[2px] border-[1.5px] border-line-soft bg-panel p-5 space-y-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line-soft pb-3">
           <div>
-            <h2 className="font-pixel text-sm text-title">ROLE ACCESS POLICY (POLICY ENGINE)</h2>
-            <p className="font-term text-sm text-ink/75 mt-0.5">
+            <h2 className="font-mono text-sm font-bold text-title">Role Access Policy (Policy Engine)</h2>
+            <p className="text-xs text-ink/75 mt-0.5">
               Control which Policy Engine capabilities each per-contest role can access, plus what contestants can use.
             </p>
           </div>
@@ -1033,53 +1035,48 @@ export function RolesAndNotificationsPanel({
         </div>
 
         {/* Staff Capabilities Matrix */}
-        <div className="overflow-x-auto border-2 border-line/35">
+        <div className="overflow-x-auto rounded-[2px] border border-line-soft bg-surface">
           <table className="w-full border-collapse text-left">
             <thead>
-              <tr className="border-b-2 border-line/35 bg-surface font-mono text-xs uppercase text-ink/80">
+              <tr className="border-b border-line-soft bg-subtle/70 font-mono text-xs uppercase text-ink/80">
                 <th className="px-4 py-3">Policy Engine Capability</th>
                 <th className="px-3 py-3 text-center whitespace-nowrap">🛡️ Admin</th>
                 <th className="px-3 py-3 text-center whitespace-nowrap">⚖️ Judge</th>
                 <th className="px-3 py-3 text-center whitespace-nowrap">🎈 Runner</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-line/20">
+            <tbody className="divide-y divide-line-soft">
               {ICPC_POLICY_CAPABILITIES.map((cap) => {
                 const judgeHas = policy.roleCapabilities.judge.includes(cap.key);
                 const runnerHas = policy.roleCapabilities.balloon_runner.includes(cap.key);
                 return (
-                  <tr key={cap.key} className="hover:bg-surface/40 transition-colors">
+                  <tr key={cap.key} className="hover:bg-subtle/40 transition-colors">
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-term text-base font-bold text-title">{cap.label}</span>
-                        <code className="border border-line/25 bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink/70">
+                        <span className="text-sm font-semibold text-title">{cap.label}</span>
+                        <code className="rounded-[2px] border border-line-soft bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink/70">
                           {cap.key}
                         </code>
                       </div>
-                      <p className="font-term text-xs text-ink/70 mt-0.5">{cap.description}</p>
+                      <p className="text-xs text-ink/70 mt-0.5">{cap.description}</p>
                     </td>
                     <td className="px-3 py-3 text-center">
-                      <span
-                        className="inline-block border border-line/30 bg-surface px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-ink/70"
-                        title="Contest Admins always have full access"
-                      >
-                        ALWAYS
-                      </span>
+                      <Badge tone="neutral">ALWAYS</Badge>
                     </td>
                     <td className="px-3 py-3 text-center">
                       <div className="inline-flex justify-center">
-                        <ToggleSwitch
+                        <Switch
                           checked={judgeHas}
-                          label={`Grant ${cap.label} to Judges`}
+                          ariaLabel={`Grant ${cap.label} to Judges`}
                           onChange={() => toggleRoleCapability("judge", cap.key)}
                         />
                       </div>
                     </td>
                     <td className="px-3 py-3 text-center">
                       <div className="inline-flex justify-center">
-                        <ToggleSwitch
+                        <Switch
                           checked={runnerHas}
-                          label={`Grant ${cap.label} to Balloon Runners`}
+                          ariaLabel={`Grant ${cap.label} to Balloon Runners`}
                           onChange={() => toggleRoleCapability("balloon_runner", cap.key)}
                         />
                       </div>
@@ -1097,16 +1094,11 @@ export function RolesAndNotificationsPanel({
             🏆 Contestant Access Controls
           </h3>
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="flex items-center justify-between gap-3 border border-line/30 bg-surface/60 px-4 py-3">
-              <div>
-                <p className="font-term text-base font-bold text-title">Clarifications</p>
-                <p className="font-term text-xs text-ink/70">
-                  Allow contestants to send questions to judges and read judge broadcasts.
-                </p>
-              </div>
-              <ToggleSwitch
+            <div className="rounded-[2px] border border-line-soft bg-surface px-4 py-3">
+              <Switch
                 checked={policy.contestantAccess.allowClarifications}
-                label="Allow contestant clarifications"
+                label="Clarifications"
+                description="Allow contestants to send questions to judges and read judge broadcasts."
                 onChange={(next) =>
                   setPolicy((prev) => ({
                     ...prev,
@@ -1116,16 +1108,11 @@ export function RolesAndNotificationsPanel({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 border border-line/30 bg-surface/60 px-4 py-3">
-              <div>
-                <p className="font-term text-base font-bold text-title">Lab Code Printing</p>
-                <p className="font-term text-xs text-ink/70">
-                  Allow contestants to queue source files for physical printing in the lab.
-                </p>
-              </div>
-              <ToggleSwitch
+            <div className="rounded-[2px] border border-line-soft bg-surface px-4 py-3">
+              <Switch
                 checked={policy.contestantAccess.allowPrintQueue}
-                label="Allow contestant print queue"
+                label="Lab Code Printing"
+                description="Allow contestants to queue source files for physical printing in the lab."
                 onChange={(next) =>
                   setPolicy((prev) => ({
                     ...prev,
@@ -1135,16 +1122,11 @@ export function RolesAndNotificationsPanel({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 border border-line/30 bg-surface/60 px-4 py-3">
-              <div>
-                <p className="font-term text-base font-bold text-title">Live Scoreboard Tab</p>
-                <p className="font-term text-xs text-ink/70">
-                  Allow contestants to view the standings table inside the Contest Hub.
-                </p>
-              </div>
-              <ToggleSwitch
+            <div className="rounded-[2px] border border-line-soft bg-surface px-4 py-3">
+              <Switch
                 checked={policy.contestantAccess.allowScoreboard}
-                label="Allow contestant scoreboard"
+                label="Live Scoreboard Tab"
+                description="Allow contestants to view the standings table inside the Contest Hub."
                 onChange={(next) =>
                   setPolicy((prev) => ({
                     ...prev,
@@ -1154,10 +1136,10 @@ export function RolesAndNotificationsPanel({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 border border-line/30 bg-surface/60 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-[2px] border border-line-soft bg-surface px-4 py-3">
               <div>
-                <p className="font-term text-base font-bold text-title">Submission Details</p>
-                <p className="font-term text-xs text-ink/70">
+                <p className="text-sm font-semibold text-title">Submission Details</p>
+                <p className="text-xs text-ink/70">
                   Currently <strong>{showSubmissionDetails ? "Enabled" : "Disabled"}</strong> for this contest (also gated by Policy Engine feature <code className="font-mono text-[10px]">icpc_submission_details</code>).
                 </p>
               </div>
@@ -1170,26 +1152,29 @@ export function RolesAndNotificationsPanel({
           </div>
         </div>
       </section>
+      )}
 
       {/* 4. Notification Routing Matrix */}
-      <section className="border-2 border-line bg-panel p-5 space-y-5 shadow-[3px_3px_0_0_var(--color-shadow)]">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line/25 pb-3">
+      {subTab === "notifications" && (
+      <section
+        id="roles-panel-notifications"
+        role="tabpanel"
+        aria-labelledby="roles-tab-notifications"
+        className="rounded-[2px] border-[1.5px] border-line-soft bg-panel p-5 space-y-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line-soft pb-3">
           <div>
-            <h2 className="font-pixel text-sm text-title">NOTIFICATION ROUTING</h2>
-            <p className="font-term text-sm text-ink/75 mt-0.5">
+            <h2 className="font-mono text-sm font-bold text-title">Notification Routing</h2>
+            <p className="text-xs text-ink/75 mt-0.5">
               Choose exactly which roles receive live push &amp; in-app notifications for each contest event.
             </p>
           </div>
-          <div className="flex items-center gap-2.5 border border-line/30 bg-surface/70 px-3 py-2">
-            <div className="text-right">
-              <p className="font-mono text-[11px] font-bold text-title">Include Global Site Admins</p>
-              <p className="font-term text-xs text-ink/65">
-                Route Admin-checked alerts to all site admins too
-              </p>
-            </div>
-            <ToggleSwitch
+          <div className="rounded-[2px] border border-line-soft bg-surface px-3 py-2">
+            <Switch
+              size="sm"
               checked={policy.includeGlobalAdminsInNotifications}
-              label="Include global site admins in notifications"
+              label="Include Global Site Admins"
+              description="Route Admin alerts to all site admins too"
               onChange={(next) =>
                 setPolicy((prev) => ({ ...prev, includeGlobalAdminsInNotifications: next }))
               }
@@ -1197,10 +1182,10 @@ export function RolesAndNotificationsPanel({
           </div>
         </div>
 
-        <div className="overflow-x-auto border-2 border-line/35">
+        <div className="overflow-x-auto rounded-[2px] border border-line-soft bg-surface">
           <table className="w-full border-collapse text-left">
             <thead>
-              <tr className="border-b-2 border-line/35 bg-surface font-mono text-xs uppercase text-ink/80">
+              <tr className="border-b border-line-soft bg-subtle/70 font-mono text-xs uppercase text-ink/80">
                 <th className="px-4 py-3">Contest Event</th>
                 {ALL_ROLES.map((r) => (
                   <th key={r} className="px-3 py-3 text-center whitespace-nowrap">
@@ -1210,17 +1195,17 @@ export function RolesAndNotificationsPanel({
                 <th className="px-3 py-3 text-right whitespace-nowrap">Test</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-line/20">
+            <tbody className="divide-y divide-line-soft">
               {ICPC_NOTIFICATION_EVENTS.map((evt) => {
                 const enabledRoles = policy.notifications[evt.key] ?? [];
                 return (
-                  <tr key={evt.key} className="hover:bg-surface/40 transition-colors">
+                  <tr key={evt.key} className="hover:bg-subtle/40 transition-colors">
                     <td className="px-4 py-3">
-                      <p className="font-term text-base font-bold text-title">
+                      <p className="text-sm font-semibold text-title">
                         <span className="mr-1.5" aria-hidden="true">{evt.icon}</span>
                         {evt.label}
                       </p>
-                      <p className="font-term text-xs text-ink/70 mt-0.5">{evt.description}</p>
+                      <p className="text-xs text-ink/70 mt-0.5">{evt.description}</p>
                     </td>
                     {ALL_ROLES.map((r) => {
                       const applicable = evt.applicableRoles.includes(r);
@@ -1235,9 +1220,9 @@ export function RolesAndNotificationsPanel({
                       return (
                         <td key={r} className="px-3 py-3 text-center">
                           <div className="inline-flex justify-center">
-                            <ToggleSwitch
+                            <Switch
                               checked={checked}
-                              label={`Notify ${ICPC_ROLE_META[r].label}s for ${evt.label}`}
+                              ariaLabel={`Notify ${ICPC_ROLE_META[r].label}s for ${evt.label}`}
                               onChange={() => toggleNotificationRole(evt.key, r)}
                             />
                           </div>
@@ -1265,13 +1250,16 @@ export function RolesAndNotificationsPanel({
             </tbody>
           </table>
         </div>
+      </section>
+      )}
 
-        {/* Save Bar */}
+      {/* Save Bar (visible whenever editing Permissions/Notifications or when unsaved changes exist) */}
+      {(subTab !== "staff" || isDirty) && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-3 border-2 px-4 py-3 transition-colors ${
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-[1.5px] px-4 py-3 transition-colors ${
             isDirty
               ? "border-acm bg-acm/10"
-              : "border-line/30 bg-surface/60"
+              : "border-line-soft bg-surface"
           }`}
         >
           <p className="font-mono text-xs text-ink/80">
@@ -1300,7 +1288,7 @@ export function RolesAndNotificationsPanel({
             </button>
           </div>
         </div>
-      </section>
+      )}
     </div>
   );
 }

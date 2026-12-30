@@ -27,7 +27,9 @@ import {
 } from "@/lib/icpc-runner-invite";
 import {
   parseStudioAnchor,
+  parseProblemsSubTab,
   parseStudioTab,
+  parseTeamsSubTab,
   resolveLegacyStudioTarget,
   type InfraSubTab,
   type StudioTab,
@@ -100,8 +102,8 @@ export default async function IcpcAdminStudioPage({
   // Determine which optional heavy tab sections are actually needed for this initial render.
   // Non-active tabs load lazily via `/api/icpc/[slug]/admin/section?section=...`.
   const projectedInitialTab: StudioTab =
-    legacyAnchorTarget && legacyAnchorTarget.tab === "infra"
-      ? "infra"
+    legacyAnchorTarget && legacyAnchorTarget.tab !== "overview"
+      ? legacyAnchorTarget.tab
       : explicitTab ?? (effectiveStatus === "ended" ? "ceremony" : "overview");
   const projectedResolved = resolveLegacyStudioTarget(projectedInitialTab, rawAnchor, rawSub);
   const initialSections = getInitialSectionsForStudioTab(projectedResolved.tab, {
@@ -111,6 +113,9 @@ export default async function IcpcAdminStudioPage({
   });
   if (rawAnchor === "studio-teams-import" && canManageForms && !initialSections.includes("forms")) {
     initialSections.push("forms");
+  }
+  if (projectedResolved.tab === "settings" && projectedResolved.settingsSub === "audit" && !initialSections.includes("audit")) {
+    initialSections.push("audit");
   }
   const loadFormsNow = initialSections.includes("forms");
   const loadAuditNow = initialSections.includes("audit");
@@ -226,11 +231,14 @@ export default async function IcpcAdminStudioPage({
           ? "teams"
           : "overview");
   const resolvedTarget =
-    legacyAnchorTarget && legacyAnchorTarget.tab === "infra"
+    legacyAnchorTarget && legacyAnchorTarget.tab !== "overview"
       ? legacyAnchorTarget
       : resolveLegacyStudioTarget(defaultTab, rawAnchor, rawSub);
   const initialTab: StudioTab = resolvedTarget.tab;
   const initialInfraSub: InfraSubTab = resolvedTarget.infraSub ?? "engine";
+  const initialSettingsSub = resolvedTarget.settingsSub ?? undefined;
+  const initialProblemsSub = initialTab === "problems" ? (parseProblemsSubTab(rawSub) ?? undefined) : undefined;
+  const initialTeamsSub = initialTab === "teams" ? (parseTeamsSubTab(rawSub) ?? undefined) : undefined;
   const initialAnchor = resolvedTarget.anchorId;
 
   const origin = (await baseUrl()).replace(/\/+$/, "");
@@ -254,6 +262,9 @@ export default async function IcpcAdminStudioPage({
       <AdminContestStudio
         initialTab={initialTab}
         initialInfraSub={initialInfraSub}
+        initialSettingsSub={initialSettingsSub}
+        initialProblemsSub={initialProblemsSub}
+        initialTeamsSub={initialTeamsSub}
         initialAnchor={initialAnchor}
         initialLoadedSections={pollDomjudgeNow ? [...initialSections, "domjudge"] : initialSections}
         arrivedFromFlow={arrivedFromFlow}

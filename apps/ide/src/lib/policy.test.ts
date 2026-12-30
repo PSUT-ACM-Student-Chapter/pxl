@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mintPolicySnapshotToken } from "@pxl/policy/tokens";
 import {
+  baselineIdePolicyForAuth,
   DEFAULT_IDE_POLICY_STATE,
+  DEFAULT_SIGNED_IN_IDE_POLICY_STATE,
   evaluateIdePublicSnapshot,
   fetchIdePolicySnapshot,
   ideFeatureMessage,
@@ -26,6 +28,56 @@ test("DEFAULT_IDE_POLICY_STATE enables public IDE features offline and gates aut
   assert.equal(DEFAULT_IDE_POLICY_STATE.features["ide.contest_mode"].access, "full");
   // ide.workspaces defaults to requiresAuth: true so anonymous visitor sees hidden until signed in
   assert.equal(DEFAULT_IDE_POLICY_STATE.features["ide.workspaces"].access, "hidden");
+});
+
+test("baselineIdePolicyForAuth unlocks ide.workspaces when signed in while still honoring cached admin restrictions", () => {
+  assert.equal(DEFAULT_SIGNED_IN_IDE_POLICY_STATE.source, "defaults");
+  assert.equal(DEFAULT_SIGNED_IN_IDE_POLICY_STATE.features["ide.workspaces"].access, "full");
+  assert.equal(DEFAULT_SIGNED_IN_IDE_POLICY_STATE.features["ide.workspaces"].visible, true);
+  assert.equal(DEFAULT_SIGNED_IN_IDE_POLICY_STATE.features["ide.workspaces"].canWrite, true);
+
+  // Without cached snapshot: signed-out stays hidden, signed-in stays open (no false CLOUD PAUSED banner)
+  assert.equal(baselineIdePolicyForAuth(null, false).features["ide.workspaces"].access, "hidden");
+  assert.equal(baselineIdePolicyForAuth(null, true).features["ide.workspaces"].access, "full");
+
+  // Cached enabled snapshot: signed-in unlocks workspaces immediately
+  const cachedOpen = {
+    version: 3,
+    etag: '"v3"',
+    fetchedAt: 1000,
+    snapshot: { roles: [], features: {} },
+  };
+  const signedInOpen = baselineIdePolicyForAuth(cachedOpen, true, 2000);
+  assert.equal(signedInOpen.source, "cached");
+  assert.equal(signedInOpen.version, 3);
+  assert.equal(signedInOpen.features["ide.workspaces"].access, "full");
+  assert.equal(signedInOpen.features["ide.workspaces"].canWrite, true);
+  assert.equal(baselineIdePolicyForAuth(cachedOpen, false, 2000).features["ide.workspaces"].access, "hidden");
+
+  // Cached admin read-only/disabled snapshot: still enforced immediately for signed-in users
+  const cachedReadOnly = {
+    version: 4,
+    etag: '"v4"',
+    fetchedAt: 1000,
+    snapshot: {
+      roles: [],
+      features: {
+        "ide.workspaces": {
+          key: "ide.workspaces",
+          mode: "read_only" as const,
+          audience: { requiresAuth: true },
+          startsAt: null,
+          endsAt: null,
+          message: "Maintenance window",
+          navVisible: true,
+        },
+      },
+    },
+  };
+  const signedInRo = baselineIdePolicyForAuth(cachedReadOnly, true, 2000);
+  assert.equal(signedInRo.features["ide.workspaces"].access, "read_only");
+  assert.equal(signedInRo.features["ide.workspaces"].canWrite, false);
+  assert.equal(signedInRo.features["ide.workspaces"].message, "Maintenance window");
 });
 
 test("evaluateIdePublicSnapshot + mergeUserIdePolicy handles schedules, read-only, custom messages, and user overrides", () => {

@@ -1285,8 +1285,8 @@ export function IdeWaitingCats({
   };
 
   return (
-    <div className="my-2 flex flex-col items-center gap-2 rounded-[2px] border-[1.5px] border-dashed border-line-soft bg-surface px-3 py-4 text-center">
-      <div className="flex items-end justify-center gap-3 pt-1">
+    <div className="my-0.5 flex flex-col items-center gap-1 rounded-[2px] border-[1.5px] border-dashed border-line-soft bg-surface px-1.5 py-1.5 text-center sm:px-2.5 sm:py-2">
+      <div className="flex flex-wrap items-end justify-center gap-1 sm:gap-2.5">
         {CAT_IDS.map((id) => {
           const c = CATS[id];
           const pose: CatPose = petted === id ? "happy" : "sit";
@@ -1297,13 +1297,13 @@ export function IdeWaitingCats({
               type="button"
               onClick={() => pickAndPet(id)}
               aria-pressed={isSelected}
-              className={`group flex cursor-pointer flex-col items-center gap-0.5 rounded-[2px] px-1.5 py-1 transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-amber ${
+              className={`group flex cursor-pointer flex-col items-center gap-0.5 rounded-[2px] px-1 py-0.5 transition-transform hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-amber sm:px-1.5 ${
                 isSelected ? "bg-sky/40 ring-1 ring-acm" : ""
               }`}
               title={`Click to pick & pet ${c.name}`}
             >
               <span className={running ? "pet-walk-bob" : ""}>
-                <CatSprite cat={id} pose={pose} outfit={outfits[id]} size={56} decorative />
+                <CatSprite cat={id} pose={pose} outfit={outfits[id]} size={32} decorative />
               </span>
               <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-title">
                 <span
@@ -1317,15 +1317,19 @@ export function IdeWaitingCats({
           );
         })}
       </div>
-      <p className="font-mono text-xs text-ink/80">
-        {running
-          ? "Compiling & running…"
-          : "Press ▶ Run (Ctrl/⌘+Enter) — or click a pet to hang out."}
+      <p className="font-mono text-[11px] leading-snug text-ink/80">
+        {running ? "Compiling & running…" : "▶ Run (Ctrl/⌘+Enter) · pick a pet"}
       </p>
       {boast && <p className="font-mono text-[11px] font-semibold text-acm-dark">{boast}</p>}
       {!running && onOpenDuck && (
-        <Button size="sm" variant="secondary" onClick={onOpenDuck} title="Talk through a bug with a pet & rubber ducky">
-          🦆 Rubber Duck Debug
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={onOpenDuck}
+          className="max-w-full"
+          title="Talk through a bug with a pet & rubber ducky"
+        >
+          🦆 <span className="hidden sm:inline">Rubber </span>Duck Debug
         </Button>
       )}
     </div>

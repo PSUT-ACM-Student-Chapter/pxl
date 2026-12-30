@@ -4,6 +4,9 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { buttonClasses, type ButtonSize, type ButtonVariant } from "@pxl/ui/Button";
 import { mergeBlankRel, normalizeMenuDividers, resolveSafeHref } from "@pxl/ui/href";
+import { statusStripToneClasses, type StatusStripTone } from "@pxl/ui/StatusStrip";
+import { subTabItemClasses } from "@pxl/ui/SubTabs";
+import { switchTrackClasses } from "@pxl/ui/Switch";
 import { tabCountClasses, tabItemClasses } from "@pxl/ui/Tabs";
 
 const PXL_UI_ROOT = path.resolve(import.meta.dirname, "../../../../packages/pxl-ui");
@@ -133,6 +136,42 @@ describe("Calm Retro @pxl/ui primitives", () => {
     assert.ok(!barrel.includes('"use client"'), "server-safe barrel must not include a client directive");
     assert.ok(!problemRow.includes('"use client"'), "ProblemRow must remain a server-safe component");
     assert.ok(!arenaShim.includes('"use client"'), "arena ui barrel shim must remain server-safe");
+  });
+
+  it("exports Switch, CollapsibleCard, StatusStrip, and SubTabs with distinct accessible classes and server-safe StatusStrip barrel", () => {
+    const pkg = JSON.parse(readFileSync(path.join(PXL_UI_ROOT, "package.json"), "utf8")) as {
+      exports: Record<string, string>;
+    };
+    for (const key of ["./Switch", "./CollapsibleCard", "./StatusStrip", "./SubTabs"]) {
+      assert.ok(pkg.exports[key], `expected ${key} in packages/pxl-ui/package.json exports`);
+    }
+
+    const barrel = readFileSync(path.join(PXL_UI_ROOT, "src/index.ts"), "utf8");
+    const statusStripSrc = readFileSync(path.join(PXL_UI_ROOT, "src/StatusStrip.tsx"), "utf8");
+    assert.ok(barrel.includes('from "./StatusStrip"'), "StatusStrip should be re-exported from server-safe @pxl/ui barrel");
+    assert.ok(!statusStripSrc.includes('"use client"'), "StatusStrip must remain a server-safe component");
+
+    const swOn = switchTrackClasses({ checked: true });
+    const swOff = switchTrackClasses({ checked: false });
+    const swDisabled = switchTrackClasses({ checked: true, disabled: true });
+    assert.notEqual(swOn, swOff);
+    assert.ok(swOn.includes("bg-acm"));
+    assert.ok(swOff.includes("border-control/75"));
+    assert.ok(swOn.includes("pointer-coarse:after:-inset-2.5"));
+    assert.ok(swDisabled.includes("cursor-not-allowed"));
+    assert.ok(swOn.includes("focus-visible:outline-amber"));
+
+    const subOn = subTabItemClasses(true);
+    const subOff = subTabItemClasses(false);
+    const subDisabled = subTabItemClasses(false, true);
+    assert.notEqual(subOn, subOff);
+    assert.ok(subOn.includes("border-acm"));
+    assert.ok(subOff.includes("pointer-coarse:min-h-11"));
+    assert.ok(subDisabled.includes("cursor-not-allowed"));
+
+    const tones: StatusStripTone[] = ["ok", "warn", "danger", "neutral"];
+    const uniqueToneClasses = new Set(tones.map((t) => statusStripToneClasses(t)));
+    assert.equal(uniqueToneClasses.size, tones.length, "each StatusStrip tone should have distinct styling");
   });
 
   it("enforces guardFeatureWrite across every exported coaching server action", () => {

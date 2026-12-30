@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { Badge, Button, Card } from "@/components/ui";
+import { SubTabs } from "@/components/ui/SubTabs";
 import type { ContestPrewarmStatus } from "@/lib/cas-packfile";
 import type { ContestDayModeConfig } from "@/lib/contest-day-mode-core";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
@@ -167,59 +168,31 @@ export function InfraTab({
   return (
     <div className="space-y-5">
       {/* Sub-tab Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-2 border-line-soft bg-panel p-2">
-        <div
-          role="tablist"
-          aria-label="Infrastructure & Judging sections"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {SUB_TABS.map((item) => {
-            const active = subTab === item.id;
-            const badge =
-              item.id === "engine" && workerFleet
-                ? `${onlineWorkers}/${totalWorkers}`
-                : item.id === "safeguards" && (contestDayMode.enabled || lockdownOn)
-                  ? "ON"
-                  : undefined;
-            return (
-              <button
-                key={item.id}
-                id={`infra-tab-${item.id}`}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-controls={`infra-panel-${item.id}`}
-                onClick={() => onSelectSubTab(item.id)}
-                className={`inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-[2px] border-2 px-3 py-1.5 font-mono text-xs font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-[-2px] focus-visible:outline-amber pointer-coarse:min-h-11 ${
-                  active
-                    ? "border-control bg-acm text-white shadow-[var(--shadow-pixel-sm)]"
-                    : "border-line-soft bg-surface text-ink hover:border-control"
-                }`}
-              >
-                <span aria-hidden="true">{item.icon}</span>
-                <span>{item.label}</span>
-                {badge && (
-                  <span
-                    className={`rounded-[2px] border px-1 py-0 text-[10px] uppercase ${
-                      active
-                        ? "border-white/25 bg-black/20 text-white"
-                        : "border-line-soft bg-panel text-ink/80"
-                    }`}
-                  >
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center gap-2 px-1 font-mono text-[11px] text-ink/70">
+      <SubTabs
+        label="Infrastructure & Judging sections"
+        activeId={subTab}
+        onChange={onSelectSubTab}
+        tabIdPrefix="infra-tab"
+        panelIdPrefix="infra-panel"
+        tabs={SUB_TABS.map((item) => ({
+          id: item.id,
+          icon: item.icon,
+          label: item.label,
+          badge:
+            item.id === "engine" && workerFleet ? (
+              <Badge tone={onlineWorkers === 0 ? "danger" : "neutral"}>
+                {onlineWorkers}/{totalWorkers}
+              </Badge>
+            ) : item.id === "safeguards" && (contestDayMode.enabled || lockdownOn) ? (
+              <Badge tone="live">ON</Badge>
+            ) : undefined,
+        }))}
+        trailing={
           <Badge tone={isPureNative ? "success" : "info"}>
             {backend === "native" ? "Native PXL" : backend === "shadow" ? "Shadow Mode" : "DOMjudge"}
           </Badge>
-        </div>
-      </div>
+        }
+      />
 
       {(infraLoading || (!infraLoaded && !infraError)) && (
         <p

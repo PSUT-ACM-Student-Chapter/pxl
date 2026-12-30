@@ -120,6 +120,34 @@ export const DEFAULT_IDE_POLICY_STATE: IdePolicyState = evaluateIdePublicSnapsho
   { version: null, source: "defaults", nowMs: 0 },
 );
 
+export const DEFAULT_SIGNED_IN_IDE_POLICY_STATE: IdePolicyState = evaluateIdePublicSnapshot(
+  { roles: [], features: {} },
+  { version: null, source: "defaults", nowMs: 0, signedIn: true },
+);
+
+/**
+ * Evaluate the offline/cached public baseline policy for the visitor's current auth state.
+ * Keeps auth-gated features like `ide.workspaces` open while signed in (unless explicitly
+ * disabled or read-only in the cached snapshot) so silent auto sign-in never flashes a
+ * false "CLOUD PAUSED" banner or blocks initial cloud workspace sync before
+ * `/api/ide/contest/active` returns the per-user policy overlay.
+ */
+export function baselineIdePolicyForAuth(
+  cached: CachedIdePolicyEntry | null,
+  signedIn: boolean,
+  nowMs?: number,
+): IdePolicyState {
+  if (cached) {
+    return evaluateIdePublicSnapshot(cached.snapshot, {
+      version: cached.version,
+      source: "cached",
+      signedIn,
+      nowMs,
+    });
+  }
+  return signedIn ? DEFAULT_SIGNED_IN_IDE_POLICY_STATE : DEFAULT_IDE_POLICY_STATE;
+}
+
 /**
  * Overlay server-evaluated per-user IDE decisions (from Arena `/api/ide/contest/active`)
  * onto the public/cached baseline so targeted rules, schedules, and per-user overrides
