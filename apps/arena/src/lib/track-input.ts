@@ -72,12 +72,44 @@ export type ParsedProblemUrl = {
 
 const CF_HOSTS = new Set(["codeforces.com", "www.codeforces.com", "m1.codeforces.com", "m2.codeforces.com", "m3.codeforces.com", "mirror.codeforces.com"]);
 
+const CF_SHORTHAND_RE = /^(\d{1,7})\s*[-]?\s*([A-Za-z][A-Za-z0-9]{0,2})$/;
+
 /**
- * Parse a question link into Codeforces metadata (public CF, Gym, or Private
- * Group) or treat it as an external judge link. Returns null for invalid URLs.
+ * Parse a question link or Codeforces/Gym shorthand ID (`1950C`, `1950-C`, `104114K`)
+ * into Codeforces metadata (public CF, Gym, or Private Group) or treat it as an
+ * external judge link. Returns null for invalid inputs.
  */
 export function parseProblemUrl(raw: string): ParsedProblemUrl | null {
-  const url = safeUrl(raw);
+  const trimmed = raw.trim();
+  const short = CF_SHORTHAND_RE.exec(trimmed);
+  if (short) {
+    const contestId = Number(short[1]);
+    const index = short[2].toUpperCase();
+    if (Number.isSafeInteger(contestId) && contestId > 0 && contestId <= 10_000_000) {
+      if (contestId >= 100_000) {
+        return {
+          kind: "gym",
+          url: `https://codeforces.com/gym/${contestId}/problem/${index}`,
+          problemKey: `${contestId}-${index}`,
+          contestId,
+          index,
+          groupCode: null,
+          fallbackTitle: `Gym ${contestId}${index}`,
+        };
+      }
+      return {
+        kind: "cf",
+        url: `https://codeforces.com/problemset/problem/${contestId}/${index}`,
+        problemKey: `${contestId}-${index}`,
+        contestId,
+        index,
+        groupCode: null,
+        fallbackTitle: `${contestId}${index}`,
+      };
+    }
+  }
+
+  const url = safeUrl(trimmed);
   if (!url) return null;
   const u = new URL(url);
   const host = u.hostname.toLowerCase();
@@ -90,6 +122,7 @@ export function parseProblemUrl(raw: string): ParsedProblemUrl | null {
       const groupCode = grp[1];
       const contestId = Number(grp[2]);
       const index = grp[3].toUpperCase();
+      if (!Number.isSafeInteger(contestId) || contestId < 100_000 || contestId > 10_000_000) return null;
       return { kind: "group", url, problemKey: `${contestId}-${index}`, contestId, index, groupCode, fallbackTitle: `Group ${contestId}${index}` };
     }
     // /gym/<contestId>/problem/<index>
@@ -97,6 +130,7 @@ export function parseProblemUrl(raw: string): ParsedProblemUrl | null {
     if (gym) {
       const contestId = Number(gym[1]);
       const index = gym[2].toUpperCase();
+      if (!Number.isSafeInteger(contestId) || contestId < 100_000 || contestId > 10_000_000) return null;
       return { kind: "gym", url, problemKey: `${contestId}-${index}`, contestId, index, groupCode: null, fallbackTitle: `Gym ${contestId}${index}` };
     }
     // /contest/<contestId>/problem/<index> or /problemset/problem/<contestId>/<index>
@@ -104,6 +138,7 @@ export function parseProblemUrl(raw: string): ParsedProblemUrl | null {
     if (pub) {
       const contestId = Number(pub[1] ?? pub[2]);
       const index = pub[3].toUpperCase();
+      if (!Number.isSafeInteger(contestId) || contestId <= 0 || contestId > 10_000_000) return null;
       return { kind: "cf", url, problemKey: `${contestId}-${index}`, contestId, index, groupCode: null, fallbackTitle: `${contestId}${index}` };
     }
   }

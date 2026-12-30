@@ -1,8 +1,27 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { addDays, bestDayStreak, hiitDayDate, isHiitDayUnlocked, isHiitEditorialUnlocked, isHiitOnTime, isIsoDate } from "./hiit-rules";
+import test from "node:test";
+import {
+  addDays,
+  bestDayStreak,
+  buildHiitCalendarSlots,
+  editionTotalSlots,
+  hiitDayDate,
+  hiitDayDeadlineAt,
+  hiitDayReadiness,
+  hiitDayUnlockAt,
+  isHiitDayUnlocked,
+  isHiitDayUnlockedAt,
+  isHiitEditorialUnlocked,
+  isHiitEditorialUnlockedAt,
+  isHiitOnTime,
+  isHiitOnTimeAt,
+  isIsoDate,
+  isValidUnlockTime,
+  normalizeUnlockTime,
+  pickOpenDayNumbers,
+} from "./hiit-rules";
 
-test("hiit day dates and unlock windows follow Amman calendar", () => {
+test("hiit day dates and midnight unlock windows follow Amman calendar", () => {
   assert.equal(hiitDayDate("2026-11-01", 1), "2026-11-01");
   assert.equal(hiitDayDate("2026-11-01", 14), "2026-11-14");
   assert.equal(addDays("2026-11-30", 1), "2026-12-01");
@@ -17,18 +36,80 @@ test("hiit day dates and unlock windows follow Amman calendar", () => {
 test("hiit on-time solve checks against end of Amman day (UTC+3)", () => {
   // 2026-11-05 23:59 Amman = 2026-11-05T20:59:00Z
   assert.equal(isHiitOnTime(new Date("2026-11-05T20:59:00Z"), "2026-11-05"), true);
-  // 2026-11-06 00:00 Amman = 2026-11-05T21:00:00Z (upsolve)
+  // 2026-11-06 00:00 Amman = 2026-11-05T21:00:00Z
   assert.equal(isHiitOnTime(new Date("2026-11-05T21:00:00Z"), "2026-11-05"), false);
 });
 
-test("bestDayStreak counts longest consecutive run", () => {
-  assert.equal(bestDayStreak([]), 0);
-  assert.equal(bestDayStreak([1, 2, 3, 5, 6]), 3);
-  assert.equal(bestDayStreak([4, 2, 3, 3, 1]), 4);
+test("configurable Amman unlock time and 24-hour rolling window", () => {
+  assert.equal(isValidUnlockTime("09:00"), true);
+  assert.equal(isValidUnlockTime("23:59"), true);
+  assert.equal(isValidUnlockTime("24:00"), false);
+  assert.equal(isValidUnlockTime("9:00"), false);
+  assert.equal(normalizeUnlockTime("bad"), "00:00");
+
+  // 2026-11-05 09:00 Amman (UTC+3) = 2026-11-05T06:00:00Z
+  const unlock = hiitDayUnlockAt("2026-11-05", "09:00");
+  assert.equal(unlock.toISOString(), "2026-11-05T06:00:00.000Z");
+  const deadline = hiitDayDeadlineAt("2026-11-05", "09:00");
+  assert.equal(deadline.toISOString(), "2026-11-06T06:00:00.000Z");
+
+  assert.equal(isHiitDayUnlockedAt(new Date("2026-11-05T05:59:59Z"), "2026-11-05", "09:00"), false);
+  assert.equal(isHiitDayUnlockedAt(new Date("2026-11-05T06:00:00Z"), "2026-11-05", "09:00"), true);
+
+  // On-time stays open for full 24h until 2026-11-06 09:00 Amman
+  assert.equal(isHiitOnTimeAt(new Date("2026-11-06T05:59:59Z"), "2026-11-05", "09:00"), true);
+  assert.equal(isHiitOnTimeAt(new Date("2026-11-06T06:00:00Z"), "2026-11-05", "09:00"), false);
+
+  // Editorial unlocks at the 24h cutoff
+  assert.equal(isHiitEditorialUnlockedAt(new Date("2026-11-06T05:59:59Z"), "2026-11-05", "09:00"), false);
+  assert.equal(isHiitEditorialUnlockedAt(new Date("2026-11-06T06:00:00Z"), "2026-11-05", "09:00"), true);
+
+  // Per-day override supersedes edition unlockTime
+  const override = new Date("2026-11-05T15:00:00Z");
+  assert.equal(isHiitDayUnlockedAt(new Date("2026-11-05T14:59:00Z"), "2026-11-05", "09:00", override), false);
+  assert.equal(isHiitDayUnlockedAt(new Date("2026-11-05T15:00:00Z"), "2026-11-05", "09:00", override), true);
+  assert.equal(isHiitOnTimeAt(new Date("2026-11-06T14:59:59Z"), "2026-11-05", "09:00", override), true);
 });
 
-test("isIsoDate validates real calendar dates", () => {
-  assert.equal(isIsoDate("2026-11-22"), true);
-  assert.equal(isIsoDate("2026-02-30"), false);
+test("calendar slots include empty days and pickOpenDayNumbers fills gaps first", () => {
+  assert.equal(editionTotalSlots("2026-11-01", "2026-11-05"), 5);
+  const slots = buildHiitCalendarSlots("2026-11-01", "2026-11-05", [
+    { dayNumber: 1, day: "2026-11-01", id: "a" },
+    { dayNumber: 3, day: "2026-11-03", id: "c" },
+  ]);
+  assert.equal(slots.length, 5);
+  assert.equal(slots[0]?.item?.id, "a");
+  assert.equal(slots[1]?.item, null);
+  assert.equal(slots[1]?.day, "2026-11-02");
+  assert.equal(slots[2]?.item?.id, "c");
+  assert.equal(slots[4]?.day, "2026-11-05");
+
+  const picked = pickOpenDayNumbers(new Set([1, 3]), 4);
+  assert.deepEqual(picked, [2, 4, 5, 6]);
+  assert.deepEqual(pickOpenDayNumbers(new Set([1, 3]), 2, 3), [4, 5]);
+});
+
+test("readiness flags missing hints, editorial, and rating", () => {
+  assert.deepEqual(hiitDayReadiness({ hints: [], editorial: null, rating: null }), {
+    ready: false,
+    missing: ["hints", "editorial", "rating"],
+  });
+  assert.deepEqual(hiitDayReadiness({ hints: ["Sort it"], editorial: "## Idea", rating: 1400 }), {
+    ready: true,
+    missing: [],
+  });
+});
+
+test("bestDayStreak finds longest consecutive day run", () => {
+  assert.equal(bestDayStreak([]), 0);
+  assert.equal(bestDayStreak([4]), 1);
+  assert.equal(bestDayStreak([1, 2, 3, 5, 6, 7, 8, 10]), 4);
+  assert.equal(bestDayStreak([3, 1, 2, 2]), 3);
+});
+
+test("isIsoDate validates calendar strings strictly", () => {
+  assert.equal(isIsoDate("2026-11-01"), true);
+  assert.equal(isIsoDate("2026-02-29"), false);
+  assert.equal(isIsoDate("2024-02-29"), true);
   assert.equal(isIsoDate("not-a-date"), false);
 });

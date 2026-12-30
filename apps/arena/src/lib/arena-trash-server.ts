@@ -9,7 +9,9 @@ import {
   db,
   forms,
   hiitDays,
+  hiitEditionMembers,
   hiitEditions,
+  hiitSlotClaims,
   ideWorkspaces,
   reminderRules,
   todoBlocks,
@@ -27,7 +29,7 @@ import {
 } from "./arena-trash";
 import { canManageForms } from "./forms";
 import { FORM_TRASH_RETENTION_DAYS } from "./form-trash";
-import { canManageHiit } from "./hiit";
+import { hasGlobalHiitManage } from "./hiit";
 import type { IdeCloudTrashItem } from "./ide-workspace";
 import { currentSemester } from "./semesters";
 import { manageableTracks } from "./tracks";
@@ -63,9 +65,15 @@ export async function purgeExpiredArenaTrash(now = new Date()) {
 async function userTrashPermissions(user: User) {
   const testMode = isTestUser(user);
   const testGroupId = testMode ? (user.testGroupId ?? user.id) : null;
-  const [sem, hiitAllowed, formsAllowed, coachPairs] = await Promise.all([
+  const [sem, hiitGlobal, hiitMemberships, formsAllowed, coachPairs] = await Promise.all([
     currentSemester().catch(() => null),
-    testMode ? Promise.resolve(false) : canManageHiit(user),
+    testMode ? Promise.resolve(false) : hasGlobalHiitManage(user),
+    testMode
+      ? Promise.resolve([] as Array<{ editionId: string; role: string }>)
+      : db
+          .select({ editionId: hiitEditionMembers.editionId, role: hiitEditionMembers.role })
+          .from(hiitEditionMembers)
+          .where(eq(hiitEditionMembers.userId, user.id)),
     testMode ? Promise.resolve(false) : canManageForms(user),
     db
       .select({ id: coachings.id })
@@ -73,11 +81,15 @@ async function userTrashPermissions(user: User) {
       .where(and(eq(coachings.coachId, user.id), isNull(coachings.endedAt))),
   ]);
   const managedTrackSlugs: string[] = sem ? await manageableTracks(user, sem) : [];
+  const hiitCoLeadEditionIds = hiitMemberships.filter((m) => m.role === "co_lead").map((m) => m.editionId);
+  const hiitAnyEditionIds = hiitMemberships.map((m) => m.editionId);
   return {
     testMode,
     testGroupId,
     canManageForms: formsAllowed,
-    hiitAllowed,
+    hiitGlobal,
+    hiitCoLeadEditionIds,
+    hiitAnyEditionIds,
     managedTrackSlugs,
     coachPairIds: coachPairs.map((p: { id: string }) => p.id),
   };
@@ -157,19 +169,27 @@ export async function listUserArenaTrash(user: User): Promise<{
           )
           .orderBy(desc(trackTemplates.deletedAt))
           .limit(50),
-    perms.hiitAllowed
+    perms.hiitGlobal || perms.hiitCoLeadEditionIds.length > 0
       ? db
           .select({ id: hiitEditions.id, name: hiitEditions.name, slug: hiitEditions.slug, deletedAt: hiitEditions.deletedAt })
           .from(hiitEditions)
-          .where(isNotNull(hiitEditions.deletedAt))
+          .where(
+            perms.hiitGlobal
+              ? isNotNull(hiitEditions.deletedAt)
+              : and(inArray(hiitEditions.id, perms.hiitCoLeadEditionIds), isNotNull(hiitEditions.deletedAt)),
+          )
           .orderBy(desc(hiitEditions.deletedAt))
           .limit(30)
       : Promise.resolve([]),
-    perms.hiitAllowed
+    perms.hiitGlobal || perms.hiitAnyEditionIds.length > 0
       ? db
           .select({ id: hiitDays.id, title: hiitDays.title, dayNumber: hiitDays.dayNumber, deletedAt: hiitDays.deletedAt })
           .from(hiitDays)
-          .where(isNotNull(hiitDays.deletedAt))
+          .where(
+            perms.hiitGlobal
+              ? isNotNull(hiitDays.deletedAt)
+              : and(inArray(hiitDays.editionId, perms.hiitAnyEditionIds), isNotNull(hiitDays.deletedAt)),
+          )
           .orderBy(desc(hiitDays.deletedAt))
           .limit(50)
       : Promise.resolve([]),
@@ -321,17 +341,21 @@ export async function restoreArenaTrashItem(user: User, kind: ArenaTrashKind, id
     return r ? { ok: true, message: `Restored template "${r.name}".` } : { ok: false, message: "Template not found in Trash." };
   }
   if (kind === "hiit_edition") {
-    if (!perms.hiitAllowed) return { ok: false, message: "Unauthorized." };
+    const allowed = perms.hiitGlobal || perms.hiitCoLeadEditionIds.includes(id);
+    if (!allowed) return { ok: false, message: "Unauthorized." };
     const [r] = await db.update(hiitEditions).set({ deletedAt: null }).where(and(eq(hiitEditions.id, id), isNotNull(hiitEditions.deletedAt))).returning({ name: hiitEditions.name });
     return r ? { ok: true, message: `Restored HIIT edition "${r.name}".` } : { ok: false, message: "Edition not found in Trash." };
   }
   if (kind === "hiit_day") {
-    if (!perms.hiitAllowed) return { ok: false, message: "Unauthorized." };
+    if (!perms.hiitGlobal && perms.hiitAnyEditionIds.length === 0) return { ok: false, message: "Unauthorized." };
     const [day] = await db
       .select({ id: hiitDays.id, editionId: hiitDays.editionId, dayNumber: hiitDays.dayNumber })
       .from(hiitDays)
       .where(and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt)));
     if (!day) return { ok: false, message: "HIIT day not found in Trash." };
+    if (!perms.hiitGlobal && !perms.hiitAnyEditionIds.includes(day.editionId)) {
+      return { ok: false, message: "Unauthorized." };
+    }
     const [edition] = await db
       .select({ deletedAt: hiitEditions.deletedAt })
       .from(hiitEditions)
@@ -339,15 +363,37 @@ export async function restoreArenaTrashItem(user: User, kind: ArenaTrashKind, id
     if (!edition || edition.deletedAt !== null) {
       return { ok: false, message: "Restore the parent HIIT edition before restoring this day." };
     }
-    const [conflict] = await db
-      .select({ id: hiitDays.id })
-      .from(hiitDays)
-      .where(and(eq(hiitDays.editionId, day.editionId), eq(hiitDays.dayNumber, day.dayNumber), isNull(hiitDays.deletedAt)));
-    if (conflict) {
-      return { ok: false, message: `Cannot restore: Day ${day.dayNumber} already exists in this edition.` };
+    try {
+      const restored = await db.transaction(async (tx) => {
+        await tx.select({ id: hiitEditions.id }).from(hiitEditions).where(eq(hiitEditions.id, day.editionId)).for("update");
+        const [conflict] = await tx
+          .select({ id: hiitDays.id })
+          .from(hiitDays)
+          .where(and(eq(hiitDays.editionId, day.editionId), eq(hiitDays.dayNumber, day.dayNumber), isNull(hiitDays.deletedAt)));
+        if (conflict) return { conflict: true as const };
+        const [r] = await tx
+          .update(hiitDays)
+          .set({ deletedAt: null })
+          .where(and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt)))
+          .returning({ title: hiitDays.title });
+        if (r) {
+          await tx
+            .delete(hiitSlotClaims)
+            .where(and(eq(hiitSlotClaims.editionId, day.editionId), eq(hiitSlotClaims.dayNumber, day.dayNumber)));
+        }
+        return { conflict: false as const, title: r?.title ?? null };
+      });
+      if (restored.conflict) {
+        return { ok: false, message: `Cannot restore: Day ${day.dayNumber} already exists in this edition.` };
+      }
+      return restored.title ? { ok: true, message: `Restored HIIT day "${restored.title}".` } : { ok: false, message: "HIIT day not found in Trash." };
+    } catch (err) {
+      const code = (err as { code?: string; cause?: { code?: string } })?.code ?? (err as { cause?: { code?: string } })?.cause?.code;
+      if (code === "23505") {
+        return { ok: false, message: `Cannot restore: Day ${day.dayNumber} already exists in this edition.` };
+      }
+      throw err;
     }
-    const [r] = await db.update(hiitDays).set({ deletedAt: null }).where(and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt))).returning({ title: hiitDays.title });
-    return r ? { ok: true, message: `Restored HIIT day "${r.title}".` } : { ok: false, message: "HIIT day not found in Trash." };
   }
   if (kind === "trainee_note") {
     const [r] = await db.update(traineeNotes).set({ deletedAt: null }).where(and(eq(traineeNotes.id, id), eq(traineeNotes.userId, user.id), isNotNull(traineeNotes.deletedAt))).returning({ id: traineeNotes.id });
@@ -423,13 +469,21 @@ export async function purgeArenaTrashItem(user: User, kind: ArenaTrashKind, id: 
     return Boolean(r);
   }
   if (kind === "hiit_edition") {
-    if (!perms.hiitAllowed) return false;
+    const allowed = perms.hiitGlobal || perms.hiitCoLeadEditionIds.includes(id);
+    if (!allowed) return false;
     const [r] = await db.delete(hiitEditions).where(and(eq(hiitEditions.id, id), isNotNull(hiitEditions.deletedAt))).returning({ id: hiitEditions.id });
     return Boolean(r);
   }
   if (kind === "hiit_day") {
-    if (!perms.hiitAllowed) return false;
-    const [r] = await db.delete(hiitDays).where(and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt))).returning({ id: hiitDays.id });
+    if (!perms.hiitGlobal && perms.hiitAnyEditionIds.length === 0) return false;
+    const [r] = await db
+      .delete(hiitDays)
+      .where(
+        perms.hiitGlobal
+          ? and(eq(hiitDays.id, id), isNotNull(hiitDays.deletedAt))
+          : and(eq(hiitDays.id, id), inArray(hiitDays.editionId, perms.hiitAnyEditionIds), isNotNull(hiitDays.deletedAt)),
+      )
+      .returning({ id: hiitDays.id });
     return Boolean(r);
   }
   if (kind === "trainee_note") {

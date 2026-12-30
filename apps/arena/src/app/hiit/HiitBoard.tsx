@@ -29,6 +29,7 @@ function tileStyle(d: HiitDayView, selected: boolean) {
 
 /** Interactive HIIT day calendar + selected day card with Focus Mode, Blind Solve, progressive hints, and editorial. */
 export function HiitBoard({
+  editionId,
   editionName,
   windowTitle,
   days,
@@ -37,6 +38,7 @@ export function HiitBoard({
   hasCfHandle,
   defaultFocused = false,
 }: {
+  editionId: string;
   editionName: string;
   windowTitle: string;
   days: HiitDayView[];
@@ -165,6 +167,7 @@ export function HiitBoard({
                 )}
                 {signedIn && hasCfHandle && (
                   <form onSubmit={onSync}>
+                    <input type="hidden" name="editionId" value={editionId} />
                     <SubmitButton pending={pending} className="btn btn-ghost">
                       {pending ? (
                         <span className="inline-flex items-center gap-1.5">
@@ -176,7 +179,7 @@ export function HiitBoard({
                     </SubmitButton>
                   </form>
                 )}
-                {signedIn && (!selected.problemKey || Boolean(selected.groupCode)) && selected.mine.source !== "cf" && (
+                {signedIn && (!selected.problemKey || Boolean(selected.groupCode) || Boolean(selected.allowManualCheck)) && selected.mine.source !== "cf" && (
                   <form action={toggleHiitCheck}>
                     <input type="hidden" name="dayId" value={selected.id} />
                     <button type="submit" className="chip cursor-pointer">

@@ -126,3 +126,25 @@ test("gamified training XP, full-clear bonus, rank titles and training role alia
   assert.equal(trackRank(8, 10).label, "MASTER");
   assert.equal(trackRank(10, 10).label, "LEGEND ★");
 });
+
+test("parseProblemUrl accepts CF/Gym shorthand IDs and enforces safe contestId bounds", async () => {
+  const { parseProblemUrl, parseProblemsBulk } = await import("./track-input");
+  const cfShort = parseProblemUrl("1950C");
+  assert.equal(cfShort?.kind, "cf");
+  assert.equal(cfShort?.problemKey, "1950-C");
+  assert.equal(cfShort?.url, "https://codeforces.com/problemset/problem/1950/C");
+
+  const gymShort = parseProblemUrl("104114-K");
+  assert.equal(gymShort?.kind, "gym");
+  assert.equal(gymShort?.problemKey, "104114-K");
+  assert.equal(gymShort?.url, "https://codeforces.com/gym/104114/problem/K");
+
+  assert.equal(parseProblemUrl("https://codeforces.com/group/abc/contest/1950/problem/A"), null);
+  assert.equal(parseProblemUrl("https://codeforces.com/gym/1950/problem/A"), null);
+  assert.equal(parseProblemUrl("https://codeforces.com/contest/999999999999/problem/A"), null);
+
+  const bulk = parseProblemsBulk("1950C\nWarmup | 104114K");
+  assert.ok("problems" in bulk);
+  assert.equal(bulk.problems.length, 2);
+  assert.equal(bulk.problems[1].customTitle, "Warmup");
+});
