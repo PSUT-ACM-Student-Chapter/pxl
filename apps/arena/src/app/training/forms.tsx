@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 import { CatSprite } from "@pxl/ui/pets";
 import { ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
@@ -8,6 +8,7 @@ import { Markdown } from "@/components/Markdown";
 import { NotificationComposerPreview } from "@/components/NotificationComposerPreview";
 import { SubmitButton } from "@/components/SubmitButton";
 import { showUndoToast } from "@/components/UndoToast";
+import { useKeptForm } from "@/components/useKeptForm";
 import { ALL_CAT_IDS, CATS } from "@/lib/cats";
 import type { AudienceReach } from "@/lib/notify-rules";
 import {
@@ -165,18 +166,7 @@ const NOTE_TEMPLATES: { id: string; label: string; kinds: TrackKind[]; body: str
  * clears forms after an `action` submit) and clears it after a success,
  * unless `keep` (edit forms keep the saved values).
  */
-export function useKeptForm(action: (form: FormData) => void, state: { ok?: string } | undefined, keep = false) {
-  const ref = useRef<HTMLFormElement>(null);
-  useEffect(() => {
-    if (state?.ok && !keep) ref.current?.reset();
-  }, [state, keep]);
-  const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    startTransition(() => action(form));
-  };
-  return { ref, onSubmit };
-}
+export { useKeptForm };
 
 const KIND_LABEL: Record<TrackKind, string> = { lecture: "Lecture", resource: "Resource", announcement: "Announcement" };
 

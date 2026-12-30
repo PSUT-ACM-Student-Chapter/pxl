@@ -222,3 +222,75 @@ export function isIsoDate(s: string): boolean {
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
+
+const ammanShortDateTimeFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TIME_ZONE,
+  day: "2-digit",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** Format a Date in Amman time with short date + 24h clock (e.g. `14 Mar, 18:05`). */
+export function formatAmmanShortDateTime(d: Date): string {
+  return ammanShortDateTimeFmt.format(d);
+}
+
+/** Format remaining milliseconds until a HIIT day's 24h on-time cutoff (`14h 22m`, `38m`, `<1m`, or `Ended`). */
+export function formatHiitCountdown(msRemaining: number): string {
+  if (!Number.isFinite(msRemaining) || msRemaining <= 0) return "Ended";
+  const totalMin = Math.floor(msRemaining / 60_000);
+  if (totalMin < 1) return "<1m";
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hours === 0) return `${mins}m`;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+/** Wordle-style emoji for one HIIT calendar slot in a share summary. */
+export function hiitSlotShareEmoji(
+  state: "on_time" | "upsolved" | "tried" | "todo",
+  unlocked: boolean,
+  hasQuestion: boolean,
+): string {
+  if (!hasQuestion || !unlocked) return "⬜";
+  if (state === "on_time") return "🟩";
+  if (state === "upsolved") return "🟦";
+  if (state === "tried") return "🟨";
+  return "⬛";
+}
+
+/** Build a compact Wordle-style HIIT progress snippet for Discord/WhatsApp sharing. */
+export function buildHiitShareSummary(input: {
+  editionName: string;
+  dayNumber: number;
+  totalSlots: number;
+  streak: number;
+  solvedCount: number;
+  slots: ReadonlyArray<{
+    unlocked: boolean;
+    hasQuestion: boolean;
+    state: "on_time" | "upsolved" | "tried" | "todo";
+  }>;
+  shareUrl?: string;
+}): string {
+  const unlockedSlots = input.slots.filter((s) => s.hasQuestion && s.unlocked);
+  const grid = unlockedSlots.map((s) => hiitSlotShareEmoji(s.state, s.unlocked, s.hasQuestion)).join("");
+  const lines = [
+    `🌙 ${input.editionName} · Day ${input.dayNumber}/${input.totalSlots}`,
+    `✓ ${input.solvedCount} solved · 🔥 ${input.streak}d streak`,
+  ];
+  if (grid) lines.push(grid);
+  if (input.shareUrl) lines.push(input.shareUrl);
+  return lines.join("\n");
+}
+
+const REF_HANDLE_RE = /^[A-Za-z0-9_.\-]{3,24}$/;
+
+/** Sanitize an optional `?ref=` Codeforces handle from a share link. */
+export function sanitizeRefHandle(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const clean = raw.trim().replace(/^@/, "");
+  return REF_HANDLE_RE.test(clean) ? clean : null;
+}

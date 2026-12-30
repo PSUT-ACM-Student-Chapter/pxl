@@ -9,6 +9,7 @@ import {
   hiitEditions,
   hiitEditorInviteRedemptions,
   hiitEditorInvites,
+  hiitParticipants,
   hiitSlotClaims,
   problemTries,
   solves,
@@ -17,14 +18,17 @@ import {
 import type { User } from "./auth";
 import { cached } from "./cache";
 import * as cf from "./cf";
+import { resolveUserByHandle } from "./cf-handles";
 import { visibleMember } from "./filters";
 import {
   bestDayStreak,
+  editionTotalSlots,
   hiitDayDeadlineAt,
   hiitDayUnlockAt,
   isHiitDayUnlockedAt,
   isHiitEditorialUnlockedAt,
   isHiitOnTimeAt,
+  sanitizeRefHandle,
   type HiitRole,
 } from "./hiit-rules";
 import { evaluateInviteStatus, sanitizeInviteCode, type InviteStatus } from "./invite-rules";
@@ -55,10 +59,28 @@ export type HiitLeader = {
   userId: string;
   handle: string;
   rating: number | null;
+  batch: number | null;
   onTime: number;
   upsolved: number;
   total: number;
   streak: number;
+};
+
+export type HiitTodaySolver = {
+  userId: string;
+  handle: string;
+  rating: number | null;
+  batch: number | null;
+  onTime: boolean;
+  preSolved: boolean;
+  solvedAtIso: string;
+};
+
+export type HiitBatchStanding = {
+  batch: number;
+  members: number;
+  onTime: number;
+  total: number;
 };
 
 export type HiitEditorRow = {
@@ -256,11 +278,30 @@ export async function activeHiitDaySnapshot(now: Date = new Date()) {
   };
 }
 
-/** Compact active HIIT summary for the Home page spotlight and top navigation dot. */
-export const hiitSpotlight = cache(async (userId?: string | null) => {
+const countHiitDaySolvers = cached(
+  async (dayId: string, problemKey: string) => {
+    const res = await db.execute<{ n: number }>(sql`
+      select count(distinct uid)::int as n from (
+        ${problemKey ? sql`select ${solves.userId} as uid from ${solves} inner join ${users} on ${users.id} = ${solves.userId} where ${solves.problemKey} = ${problemKey} and ${visibleMember} union` : sql``}
+        select ${hiitChecks.userId} as uid from ${hiitChecks} inner join ${users} on ${users.id} = ${hiitChecks.userId} where ${hiitChecks.hiitDayId} = ${dayId} and ${visibleMember}
+      ) t
+    `);
+    return Number(res[0]?.n ?? 0);
+  },
+  ["arena:hiit-today-count"],
+  { revalidate: 60, tags: ["hiit"] },
+);
+
+/**
+ * Compact active HIIT summary for the Home page spotlight and top navigation dot.
+ * Pass `includeStats = false` (e.g. from `RootLayout`) to run only a single-day `EXISTS` check
+ * and skip `solversToday` + multi-day streak queries on non-Home pages.
+ */
+export const hiitSpotlight = cache(async (userId?: string | null, includeStats = true) => {
   const base = await loadActiveHiitSpotlightBase();
   if (!base) return null;
   const now = new Date();
+  const totalSlots = editionTotalSlots(base.startsOn, base.endsOn);
   const unlocked = base.days.filter((d) => isHiitDayUnlockedAt(now, d.day, base.unlockTime, d.unlockAtOverride));
   const current = unlocked.at(-1) ?? null;
   if (!current) {
@@ -270,34 +311,89 @@ export const hiitSpotlight = cache(async (userId?: string | null) => {
       subtitle: base.subtitle,
       startsOn: base.startsOn,
       dayNumber: 0,
-      totalDays: base.days.length,
+      totalDays: Math.max(totalSlots, base.days.length),
       title: null as string | null,
+      deadlineAtIso: null as string | null,
+      solversToday: 0,
+      myStreak: 0,
       solvedToday: false,
     };
   }
-  let solvedToday = false;
-  if (userId) {
-    const [row] = await db.execute<{ solved: boolean }>(sql`
-      select (
-        ${current.problemKey ? sql`exists (select 1 from ${solves} where ${solves.userId} = ${userId} and ${solves.problemKey} = ${current.problemKey}) or` : sql``}
-        exists (select 1 from ${hiitChecks} where ${hiitChecks.userId} = ${userId} and ${hiitChecks.hiitDayId} = ${current.id})
-      ) as solved
-    `);
-    solvedToday = Boolean(row?.solved);
+  const deadlineAtIso = hiitDayDeadlineAt(current.day, base.unlockTime, current.unlockAtOverride).toISOString();
+
+  if (!includeStats) {
+    let solvedToday = false;
+    if (userId) {
+      const [row] = await db.execute<{ ok: boolean }>(sql`
+        select (
+          ${current.problemKey ? sql`exists(select 1 from ${solves} where ${solves.userId} = ${userId} and ${solves.problemKey} = ${current.problemKey}) or` : sql``}
+          exists(select 1 from ${hiitChecks} where ${hiitChecks.userId} = ${userId} and ${hiitChecks.hiitDayId} = ${current.id})
+        ) as ok
+      `);
+      solvedToday = Boolean(row?.ok);
+    }
+    return {
+      slug: base.slug,
+      name: base.name,
+      subtitle: base.subtitle,
+      startsOn: base.startsOn,
+      dayNumber: current.dayNumber,
+      totalDays: Math.max(totalSlots, base.days.length),
+      title: current.title,
+      deadlineAtIso,
+      solversToday: 0,
+      myStreak: 0,
+      solvedToday,
+    };
   }
+
+  const unlockedKeys = [...new Set(unlocked.map((d) => d.problemKey).filter((k): k is string => Boolean(k)))];
+  const unlockedIds = unlocked.map((d) => d.id);
+
+  const [solversToday, mySolvesRes, myChecksRes] = await Promise.all([
+    countHiitDaySolvers(current.id, current.problemKey ?? ""),
+    userId && unlockedKeys.length
+      ? db.select({ k: solves.problemKey }).from(solves).where(and(eq(solves.userId, userId), inArray(solves.problemKey, unlockedKeys)))
+      : Promise.resolve([]),
+    userId && unlockedIds.length
+      ? db.select({ id: hiitChecks.hiitDayId }).from(hiitChecks).where(and(eq(hiitChecks.userId, userId), inArray(hiitChecks.hiitDayId, unlockedIds)))
+      : Promise.resolve([]),
+  ]);
+
+  const myKeySet = new Set(mySolvesRes.map((r) => r.k));
+  const myCheckSet = new Set(myChecksRes.map((r) => r.id));
+  const mySolvedNums = unlocked
+    .filter((d) => (d.problemKey ? myKeySet.has(d.problemKey) : false) || myCheckSet.has(d.id))
+    .map((d) => d.dayNumber);
+  const solvedToday = (current.problemKey ? myKeySet.has(current.problemKey) : false) || myCheckSet.has(current.id);
+
   return {
     slug: base.slug,
     name: base.name,
     subtitle: base.subtitle,
     startsOn: base.startsOn,
     dayNumber: current.dayNumber,
-    totalDays: base.days.length,
+    totalDays: Math.max(totalSlots, base.days.length),
     title: current.title,
+    deadlineAtIso,
+    solversToday,
+    myStreak: bestDayStreak(mySolvedNums),
     solvedToday,
   };
 });
 
-/** Full view of one HIIT edition: days (locked future days redacted unless manager), user progress, and leaderboard. */
+/** Resolve an optional `?ref=` Codeforces handle (including handle aliases) to a visible Arena member handle. */
+export async function resolvePublicRefHandle(rawRef: string | null | undefined): Promise<string | null> {
+  const clean = sanitizeRefHandle(rawRef);
+  if (!clean) return null;
+  const resolved = await resolveUserByHandle(clean);
+  if (!resolved) return null;
+  const u = resolved.user;
+  if (u.hidden || u.banned || u.testExpiresAt) return null;
+  return u.cfHandle;
+}
+
+/** Full view of one HIIT edition: days (locked future days redacted unless manager), user progress, social pulse, and leaderboards. */
 export async function hiitEditionView(
   edition: HiitEdition,
   userId?: string | null,
@@ -307,6 +403,7 @@ export async function hiitEditionView(
   const today = dayKey(now);
   const includeFuture = opts?.includeFuture ?? false;
   const allUnlocked = edition.status === "finished";
+  const totalSlots = editionTotalSlots(edition.startsOn, edition.endsOn);
   const rawDays = await db
     .select()
     .from(hiitDays)
@@ -318,14 +415,15 @@ export async function hiitEditionView(
   const dayIds = unlockedDays.map((d) => d.id);
   const authorIds = [...new Set(rawDays.map((d) => d.authorId).filter((id): id is string => Boolean(id)))];
 
-  // Fetch public leaderboard data, author labels, and the current user's own solves in one parallel batch.
-  const [cfSolves, manualChecks, myTries, myHiddenSolves, myHiddenChecks, authorRows] = await Promise.all([
+  // Fetch public leaderboard data, enrollment, author labels, and the current user's own solves in one parallel batch.
+  const [cfSolves, manualChecks, myTries, myHiddenSolves, myHiddenChecks, authorRows, enrolledRows, myParticipantRow] = await Promise.all([
     keys.length
       ? db
           .select({
             userId: solves.userId,
             handle: users.cfHandle,
             rating: users.cfRating,
+            batch: users.batch,
             key: solves.problemKey,
             solvedAt: solves.solvedAt,
           })
@@ -339,6 +437,7 @@ export async function hiitEditionView(
             userId: hiitChecks.userId,
             handle: users.cfHandle,
             rating: users.cfRating,
+            batch: users.batch,
             dayId: hiitChecks.hiitDayId,
             checkedAt: hiitChecks.checkedAt,
           })
@@ -370,7 +469,29 @@ export async function hiitEditionView(
           .from(users)
           .where(inArray(users.id, authorIds))
       : Promise.resolve([]),
+    db
+      .select({ userId: hiitParticipants.userId })
+      .from(hiitParticipants)
+      .innerJoin(users, eq(users.id, hiitParticipants.userId))
+      .where(and(eq(hiitParticipants.editionId, edition.id), visibleMember)),
+    userId
+      ? db
+          .select({
+            invitedByHandle: users.cfHandle,
+            inviterHidden: users.hidden,
+            inviterBanned: users.banned,
+            inviterTest: users.testExpiresAt,
+          })
+          .from(hiitParticipants)
+          .leftJoin(users, eq(users.id, hiitParticipants.invitedByUserId))
+          .where(and(eq(hiitParticipants.editionId, edition.id), eq(hiitParticipants.userId, userId)))
+          .limit(1)
+      : Promise.resolve([]),
   ]);
+
+  const inv = myParticipantRow[0];
+  const invitedByHandle =
+    inv?.invitedByHandle && !inv.inviterHidden && !inv.inviterBanned && !inv.inviterTest ? inv.invitedByHandle : null;
 
   const myCfByKey = new Map(myHiddenSolves.map((r) => [r.key, r.solvedAt]));
   const myCheckById = new Map(myHiddenChecks.map((r) => [r.dayId, r.checkedAt]));
@@ -386,11 +507,14 @@ export async function hiitEditionView(
   }
   const dayById = new Map(unlockedDays.map((d) => [d.id, d]));
 
-  const userSolves = new Map<string, { handle: string; rating: number | null; days: Map<string, { onTime: boolean; dayNumber: number; at: number }> }>();
-  const ensureUser = (uid: string, handle: string | null, rating: number | null) => {
+  const userSolves = new Map<
+    string,
+    { handle: string; rating: number | null; batch: number | null; days: Map<string, { onTime: boolean; dayNumber: number; at: number }> }
+  >();
+  const ensureUser = (uid: string, handle: string | null, rating: number | null, batch: number | null) => {
     let u = userSolves.get(uid);
     if (!u) {
-      u = { handle: handle ?? "member", rating, days: new Map() };
+      u = { handle: handle ?? "member", rating, batch, days: new Map() };
       userSolves.set(uid, u);
     }
     return u;
@@ -399,7 +523,7 @@ export async function hiitEditionView(
   for (const r of cfSolves) {
     if (!r.handle) continue;
     const matched = dayByKey.get(r.key) ?? [];
-    const u = ensureUser(r.userId, r.handle, r.rating);
+    const u = ensureUser(r.userId, r.handle, r.rating, r.batch);
     for (const d of matched) {
       const onTime = isHiitOnTimeAt(r.solvedAt, d.day, edition.unlockTime, d.unlockAtOverride);
       const prev = u.days.get(d.id);
@@ -412,7 +536,7 @@ export async function hiitEditionView(
     if (!r.handle) continue;
     const d = dayById.get(r.dayId);
     if (!d) continue;
-    const u = ensureUser(r.userId, r.handle, r.rating);
+    const u = ensureUser(r.userId, r.handle, r.rating, r.batch);
     if (!u.days.has(d.id)) {
       u.days.set(d.id, {
         onTime: isHiitOnTimeAt(r.checkedAt, d.day, edition.unlockTime, d.unlockAtOverride),
@@ -499,7 +623,7 @@ export async function hiitEditionView(
     };
   });
 
-  const leaderboard: HiitLeader[] = [...userSolves.entries()]
+  const allRanked = [...userSolves.entries()]
     .map(([uid, u]) => {
       const vals = [...u.days.values()];
       const onTime = vals.filter((v) => v.onTime).length;
@@ -507,20 +631,88 @@ export async function hiitEditionView(
       const upsolved = total - onTime;
       const streak = bestDayStreak(vals.map((v) => v.dayNumber));
       const lastAt = Math.max(...vals.map((v) => v.at));
-      return { userId: uid, handle: u.handle, rating: u.rating, onTime, upsolved, total, streak, lastAt };
+      return { userId: uid, handle: u.handle, rating: u.rating, batch: u.batch, onTime, upsolved, total, streak, lastAt };
     })
-    .sort((a, b) => b.onTime - a.onTime || b.total - a.total || b.streak - a.streak || a.lastAt - b.lastAt)
-    .slice(0, 50)
-    .map(({ lastAt: _unused, ...rest }) => rest);
+    .sort((a, b) => b.onTime - a.onTime || b.total - a.total || b.streak - a.streak || a.lastAt - b.lastAt);
+
+  const leaderboard: HiitLeader[] = allRanked.slice(0, 50).map((r) => ({
+    userId: r.userId,
+    handle: r.handle,
+    rating: r.rating,
+    batch: r.batch,
+    onTime: r.onTime,
+    upsolved: r.upsolved,
+    total: r.total,
+    streak: r.streak,
+  }));
+
+  // Batch standings across all visible solvers who set their PSUT batch.
+  const batchAgg = new Map<number, HiitBatchStanding>();
+  for (const r of allRanked) {
+    if (r.batch == null) continue;
+    const cur = batchAgg.get(r.batch) ?? { batch: r.batch, members: 0, onTime: 0, total: 0 };
+    cur.members++;
+    cur.onTime += r.onTime;
+    cur.total += r.total;
+    batchAgg.set(r.batch, cur);
+  }
+  const batchLeaderboard = [...batchAgg.values()].sort(
+    (a, b) => b.onTime - a.onTime || b.total - a.total || b.members - a.members || b.batch - a.batch,
+  );
+
+  // Earliest solvers on the latest unlocked day (for "Solved today" strip & "Today's First Solvers" tab).
+  // Post-unlock solves sort before pre-existing CF solves so historic solves never steal "First Blood".
+  const latestUnlockedDay = unlockedDays.at(-1) ?? null;
+  const latestUnlockMs = latestUnlockedDay
+    ? hiitDayUnlockAt(latestUnlockedDay.day, edition.unlockTime, latestUnlockedDay.unlockAtOverride).getTime()
+    : 0;
+  const todaySolvers: HiitTodaySolver[] = [];
+  if (latestUnlockedDay) {
+    for (const [uid, u] of userSolves.entries()) {
+      const info = u.days.get(latestUnlockedDay.id);
+      if (!info) continue;
+      todaySolvers.push({
+        userId: uid,
+        handle: u.handle,
+        rating: u.rating,
+        batch: u.batch,
+        onTime: info.onTime,
+        preSolved: info.at < latestUnlockMs,
+        solvedAtIso: new Date(info.at).toISOString(),
+      });
+    }
+    todaySolvers.sort((a, b) => Number(a.preSolved) - Number(b.preSolved) || a.solvedAtIso.localeCompare(b.solvedAtIso));
+  }
+
+  const totalSolvesAll = [...solversPerDay.values()].reduce((s, c) => s + c.total, 0);
+  const totalOnTimeAll = [...solversPerDay.values()].reduce((s, c) => s + c.onTime, 0);
+  const participantUnion = new Set<string>(userSolves.keys());
+  for (const r of enrolledRows) participantUnion.add(r.userId);
+  const enrolledCount = participantUnion.size;
 
   const mySolvedNums = days.filter((d) => d.unlocked && (d.mine.state === "on_time" || d.mine.state === "upsolved")).map((d) => d.dayNumber);
   const myOnTime = days.filter((d) => d.unlocked && d.mine.state === "on_time").length;
+  const joined = Boolean(myParticipantRow.length > 0 || mySolvedNums.length > 0);
 
   return {
     today,
+    totalSlots: Math.max(totalSlots, rawDays.length),
     days,
     unlockedCount: unlockedDays.length,
     leaderboard,
+    batchLeaderboard,
+    todaySolvers: todaySolvers.slice(0, 30),
+    todaySolversTotal: todaySolvers.length,
+    latestUnlockedDayNumber: latestUnlockedDay?.dayNumber ?? 0,
+    joined,
+    invitedByHandle,
+    communityInsights: {
+      participants: enrolledCount,
+      totalSolves: totalSolvesAll,
+      onTimePct: totalSolvesAll > 0 ? Math.round((totalOnTimeAll / totalSolvesAll) * 100) : 0,
+      todaySolvers: todaySolvers.length,
+      unlockedDays: unlockedDays.length,
+    },
     myStats: {
       solved: mySolvedNums.length,
       onTime: myOnTime,
@@ -646,15 +838,30 @@ export async function listSlotClaimsByEdition(editionIds: string[]): Promise<Map
   return map;
 }
 
-/** Non-PII public handle suggestions for Co-Leads adding HIIT editors (filters hidden accounts; omits real names for non-global Co-Leads). */
+const cachedPublicMemberHandles = cached(
+  async (): Promise<Array<{ handle: string; name: null }>> => {
+    const rows = await db
+      .select({ handle: users.cfHandle })
+      .from(users)
+      .where(visibleMember)
+      .orderBy(asc(users.cfHandleLower))
+      .limit(500);
+    return rows.flatMap((r) => (r.handle ? [{ handle: r.handle, name: null }] : []));
+  },
+  ["arena:hiit-member-handles"],
+  { revalidate: 120, tags: ["hiit"] },
+);
+
+/** Non-PII public handle suggestions for Co-Leads & Invite Friend modal (filters hidden accounts; omits real names unless global manager). */
 export async function hiitMemberHandleSuggestions(includeNames = false): Promise<Array<{ handle: string; name: string | null }>> {
+  if (!includeNames) return cachedPublicMemberHandles();
   const rows = await db
     .select({ handle: users.cfHandle, name: users.name })
     .from(users)
     .where(visibleMember)
     .orderBy(asc(users.cfHandleLower))
     .limit(500);
-  return rows.flatMap((r) => (r.handle ? [{ handle: r.handle, name: includeNames ? r.name : null }] : []));
+  return rows.flatMap((r) => (r.handle ? [{ handle: r.handle, name: r.name }] : []));
 }
 
 export type HiitEditorInviteDetails = {

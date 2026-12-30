@@ -8,6 +8,7 @@ import {
   type IdeProblemSource,
 } from "@pxl/ide-protocol/problem";
 import { captureArenaEvent } from "@/components/PostHogAnalytics";
+import { buttonClasses } from "@/components/ui";
 import { ratingBand } from "@/lib/analytics-context";
 
 type OpenInIdeLinkProps = {
@@ -15,8 +16,8 @@ type OpenInIdeLinkProps = {
   /** Route or section name where the click happened (e.g. "gitgud", "daily", "training"). */
   sourcePage: string;
   signedIn?: boolean;
-  /** Compact subtle chip style for dense rows vs. secondary ghost button for active quest cards. */
-  variant?: "chip" | "ghost";
+  /** Compact subtle chip style for dense rows, legacy ghost button, or unified @pxl/ui secondary sm button. */
+  variant?: "chip" | "ghost" | "secondary";
   label?: string;
   className?: string;
 };
@@ -38,9 +39,11 @@ export function OpenInIdeLink({
   const problemKey = analyticsProblemKey(problem);
 
   const baseClass =
-    variant === "ghost"
-      ? "btn btn-ghost"
-      : "inline-flex min-h-7 shrink-0 items-center gap-1 border border-line/60 bg-panel px-2 py-0.5 font-mono text-xs text-ink transition-colors hover:border-line hover:bg-subtle hover:text-title focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber";
+    variant === "secondary"
+      ? buttonClasses({ variant: "secondary", size: "sm" })
+      : variant === "ghost"
+        ? "btn btn-ghost"
+        : "inline-flex min-h-7 shrink-0 items-center gap-1 border border-line/60 bg-panel px-2 py-0.5 font-mono text-xs text-ink transition-colors hover:border-line hover:bg-subtle hover:text-title focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber";
 
   const accessibleLabel = `Open ${problem.isPrivate ? "problem" : problem.key} in PXL IDE`;
 
