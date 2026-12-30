@@ -2036,7 +2036,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           entry_source: entrySource,
           ide_mode: ideMode,
           signed_in: Boolean(token),
-          has_cloud_sync: Boolean(token && idePolicyRef.current.features["ide.cloud_workspace"].canWrite),
+          has_cloud_sync: Boolean(token && idePolicyRef.current.features["ide.workspaces"].canWrite),
           cached_offline_cpp: cachedCpp,
           file_count_bucket: fileCountBucket(liveFiles.length),
           default_language: activeFileObj?.language ?? "cpp",
@@ -4052,7 +4052,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const closeExplorer = useCallback(() => setShowExplorer(false), []);
   const toggleExplorer = useCallback(() => setShowExplorer((v) => !v), []);
 
-  const jumpToPosition = (line: number, col: number) => {
+  const jumpToPosition = (line: number, col: number | null) => {
     setJump((j) => ({ line, col, n: (j?.n ?? 0) + 1 }));
   };
   const goTo = (d: Pick<Diagnostic, "line" | "col">) => {
