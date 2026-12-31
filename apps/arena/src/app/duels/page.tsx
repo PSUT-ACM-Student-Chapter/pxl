@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { db, problems, users } from "@/db";
 import { ConfirmButton } from "@/components/ConfirmButton";
@@ -11,23 +12,29 @@ import { Pxl } from "@pxl/ui/pxl";
 import { Badge, Button, ButtonLink, PageHeader } from "@/components/ui";
 import { ClientTabs } from "@/components/ui/ClientTabs";
 import { Window } from "@pxl/ui/window";
-import { requireUser } from "@/lib/auth";
+import { currentUser, requireUser } from "@/lib/auth";
 import {
   canHostRatedBlindDuel,
   duelProblemHref,
   formatDuelProblemBadge,
   isHostBlindDuel,
+  parseDuelProblemInput,
 } from "@/lib/duel-problems";
 import { DURATIONS, duelsFor, expireStale, pollAbandoned, recentDuels } from "@/lib/duels";
 import { checkFeature, currentPolicy } from "@/lib/policy";
+import { loginHref } from "@/lib/safe-next";
 import { acceptDuel, cancelDuel, declineDuel } from "./actions";
 import { NewChallengeButton } from "./NewChallengeButton";
 
 export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
+  const { vs, problem } = await searchParams;
+  // Signing in must not lose the problem and opponent from the link.
+  if (typeof problem === "string" && !(await currentUser())) {
+    redirect(loginHref(`/duels?${new URLSearchParams({ problem, ...(typeof vs === "string" ? { vs } : {}) })}`));
+  }
   const me = await requireUser();
   const [gate, policy] = await Promise.all([checkFeature("duels"), currentPolicy()]);
   if (!gate.visible) return <FeatureUnavailable title="1v1 Duels" decision={gate} />;
-  const { vs, problem } = await searchParams;
   const hasCfHandle = Boolean(me.cfHandle);
 
   await expireStale();
@@ -48,7 +55,11 @@ export default async function DuelsPage({ searchParams }: PageProps<"/duels">) {
           .limit(1)
       : Promise.resolve([]),
   ]);
-  const fixedProblem = fixedProblemRows[0] ?? null;
+  // Codeforces lists a Div. 1 + Div. 2 shared problem under one contest only. Keep an unlisted one: sending the
+  // challenge looks it up live, while dropping it would quietly offer a random rated duel instead.
+  const unlisted = typeof problem === "string" ? parseDuelProblemInput(problem) : null;
+  const fixedProblem =
+    fixedProblemRows[0] ?? (unlisted && { key: unlisted.problemKey, name: unlisted.problemKey.replace("-", ""), rating: null });
   const byId = new Map(members.map((m) => [m.id, m]));
   byId.set(me.id, { id: me.id, handle: me.cfHandle, name: me.name, rating: me.cfRating });
 

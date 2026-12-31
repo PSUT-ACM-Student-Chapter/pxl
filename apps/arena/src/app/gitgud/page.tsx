@@ -5,15 +5,16 @@ import { Pxl } from "@pxl/ui/pxl";
 import { Window } from "@pxl/ui/window";
 import { Badge, type BadgeTone, ButtonLink, FocusModeShell, PageHeader, ProblemRow } from "@/components/ui";
 import { eq } from "drizzle-orm";
-import { db, users } from "@/db";
+import { db, problems, users } from "@/db";
 import { QuestThis } from "@/components/QuestThis";
 import { GIT_GUD_SECTIONS } from "@/components/sections";
 import { GIT_GUD_TAGS, matchingPositions, parsePositions, positionsLabel, ratingLabel } from "@/lib/gitgud";
 import { type MenuGroup, SideMenu, WithSideMenu } from "@/components/SideMenu";
-import { requireUser } from "@/lib/auth";
+import { currentUser, requireUser } from "@/lib/auth";
 import { wakeUpQuest } from "@/lib/boards";
 import { problemUrl } from "@/lib/cf";
 import { serverNow } from "@/lib/clock";
+import { loginHref } from "@/lib/safe-next";
 import { activeQuest, recentQuests, versionsOf, weekGp } from "@/lib/quests";
 import { comboMultiplier, isDoubleWeek, PROBLEM_RATINGS } from "@/lib/scoring";
 import { currentZenPractice } from "@/lib/theme";
@@ -40,7 +41,12 @@ const STATUS_TONE: Record<string, BadgeTone> = {
 };
 
 export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">) {
-  const [sp, me, zenPractice] = await Promise.all([searchParams, requireUser(), currentZenPractice()]);
+  const sp = await searchParams;
+  // ?problem=1950-C: a problem picked elsewhere (the Chrome extension links here). It only starts when the member presses the button.
+  const askedProblem = typeof sp.problem === "string" ? sp.problem : null;
+  // Signing in must not lose the problem from the link.
+  if (askedProblem && !(await currentUser())) redirect(loginHref(`/gitgud?${new URLSearchParams({ problem: askedProblem })}`));
+  const [me, zenPractice] = await Promise.all([requireUser(), currentZenPractice()]);
   if (typeof sp.tab === "string" && MOVED[sp.tab]) redirect(MOVED[sp.tab]);
   const tab = (GIT_GUD_SECTIONS.find((t) => t.id === sp.tab)?.id ?? "quest") as Tab;
   const myRating = Math.min(3500, Math.max(800, Math.round(((me.cfRating || 800) + 100) / 100) * 100));
@@ -97,7 +103,8 @@ export default async function GitGudPage({ searchParams }: PageProps<"/gitgud">)
                 combo={me.questCombo}
                 defaultRating={presetRating}
                 defaultTag={presetTag}
-                defaultFocused={zenPractice}
+                defaultFocused={zenPractice && !askedProblem}
+                askedProblem={askedProblem}
               />
             ) : tab === "sheet" ? (
               <FocusModeShell
@@ -182,6 +189,7 @@ async function QuestTab({
   defaultRating,
   defaultTag,
   defaultFocused,
+  askedProblem,
 }: {
   userId: string;
   active: Awaited<ReturnType<typeof activeQuest>> | null;
@@ -189,17 +197,35 @@ async function QuestTab({
   defaultRating: number;
   defaultTag: string;
   defaultFocused: boolean;
+  askedProblem: string | null;
 }) {
-  const [recent, now, me, versions] = await Promise.all([
+  const [recent, now, me, versions, [asked]] = await Promise.all([
     recentQuests(userId, 8),
     serverNow(),
     db.select({ rating: users.cfRating }).from(users).where(eq(users.id, userId)),
     // BY LETTER on a split problem: its versions, to switch between.
     active && parsePositions(active.chosenTag) ? versionsOf(active.problemKey) : [],
+    askedProblem ? db.select({ key: problems.key, name: problems.name }).from(problems).where(eq(problems.key, askedProblem)) : [],
   ]);
   const wake = active ? null : await wakeUpQuest(userId, me[0]?.rating ?? null);
   return (
     <div className="space-y-6">
+      {askedProblem && askedProblem !== active?.problemKey && (
+        <div data-focus-hide="true">
+          <Window title="Gitgud This Problem">
+            {asked ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <a href={problemUrl(asked.key)} target="_blank" rel="noreferrer noopener" className="min-w-0 flex-1 font-semibold text-acm-dark underline">
+                  {asked.key.replace("-", "")} · {asked.name}
+                </a>
+                <QuestThis problemKey={asked.key} />
+              </div>
+            ) : (
+              <Empty>the Arena doesn&apos;t have that problem yet. new ones arrive after their contest ends. if it was in both Div. 1 and Div. 2, open it from the other contest.</Empty>
+            )}
+          </Window>
+        </div>
+      )}
       {wake && (
         // A gentle nudge, not a whole window: one line and a warm-up problem.
         <div data-focus-hide="true" className="flex flex-wrap items-center gap-3 border-2 border-line bg-amber/25 px-3 py-2">

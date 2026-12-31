@@ -1,0 +1,6 @@
+/* On by default, so the rating and topics never flash before content.js reads the setting. */
+.tag-box:not(.pxl-shown) {
+  filter: blur(6px);
+  cursor: pointer;
+  user-select: none;
+}
