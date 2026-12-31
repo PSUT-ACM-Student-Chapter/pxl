@@ -20,6 +20,8 @@ import {
 import { evaluateDiskHealth, listRealJudgehosts } from "@/lib/icpc-health";
 import { countPendingSubmissions } from "@/lib/icpc-ops-alerts";
 import { isSameOriginPost } from "@/lib/icpc-persist";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
+import { listContestWorkers } from "@/lib/icpc-worker-scheduler";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 
 export const dynamic = "force-dynamic";
@@ -231,8 +233,9 @@ export async function POST(
   try {
     const steps: CanaryStep[] = [];
     const storageRoot = icpcStorageRoot();
-    const dj = getDomjudgeClient();
-    const djContestId = contest.domjudgeContestId?.trim() || null;
+    const isPureNative = contest.judgeBackend === "native";
+    const djContestId = effectiveDomjudgeContestId(contest);
+    const dj = isPureNative ? null : getDomjudgeClient();
     const pistonUrl = process.env.IDE_RUNNER_URL?.trim() || process.env.PISTON_URL?.trim();
 
     const [
@@ -240,6 +243,7 @@ export async function POST(
       diskCheck,
       djPingCheck,
       djHostsCheck,
+      nativeWorkersCheck,
       pistonRuntimesCheck,
       deployPauseState,
     ] = await Promise.all([
@@ -250,6 +254,8 @@ export async function POST(
               id: icpcProblems.id,
               letter: icpcProblems.letter,
               domjudgeProblemId: icpcProblems.domjudgeProblemId,
+              manifestSha256: icpcProblems.manifestSha256,
+              judgeSpecHash: icpcProblems.judgeSpecHash,
               statementPath: icpcProblems.statementPath,
               samples: icpcProblems.samples,
             })
@@ -266,6 +272,9 @@ export async function POST(
             .where(eq(icpcTeams.contestId, contest.id)),
         ]);
         const linkedProblems = problemRows.filter((p) => Boolean(p.domjudgeProblemId?.trim()));
+        const casReadyProblems = problemRows.filter(
+          (p) => Boolean(p.manifestSha256 && p.judgeSpecHash),
+        ).length;
         const problemsWithStatement = problemRows.filter(
           (p) => Boolean(p.statementPath) || (Array.isArray(p.samples) && p.samples.length > 0),
         ).length;
@@ -283,6 +292,7 @@ export async function POST(
         return {
           problemsTotal: problemRows.length,
           problemsLinked: linkedProblems.length,
+          casReadyProblems,
           problemsWithStatement,
           linkedProblems,
           teamsTotal: teamRows.length,
@@ -301,10 +311,13 @@ export async function POST(
       }),
       dj
         ? timed(() => dj.ping(3_000))
-        : Promise.resolve({ value: undefined, error: "Not configured", ms: 0 }),
+        : Promise.resolve({ value: undefined, error: isPureNative ? "Skipped (Native PXL)" : "Not configured", ms: 0 }),
       dj
         ? timed(() => dj.getJudgehosts(3_000))
-        : Promise.resolve({ value: undefined, error: "Not configured", ms: 0 }),
+        : Promise.resolve({ value: undefined, error: isPureNative ? "Skipped (Native PXL)" : "Not configured", ms: 0 }),
+      isPureNative
+        ? timed(() => listContestWorkers(contest.id))
+        : Promise.resolve(null),
       pistonUrl
         ? timed(async () => {
             const res = await fetch(`${pistonUrl.replace(/\/+$/, "")}/api/v2/runtimes`, {
@@ -331,7 +344,10 @@ export async function POST(
 
     // 1. Postgres DB & Contest Roster
     if (dbCheck.value) {
-      const rosterEval = evaluateRosterReadiness(dbCheck.value);
+      const rosterEval = evaluateRosterReadiness({
+        ...dbCheck.value,
+        requireDomjudgeSync: !isPureNative,
+      });
       steps.push({
         id: "db",
         label: "Postgres DB & Contest Roster",
@@ -374,9 +390,47 @@ export async function POST(
       });
     }
 
-    // 3. DOMjudge CLICS API
+    // 3. Judge Engine (Native PXL workers + CAS readiness, or DOMjudge CLICS API)
     const djReachable = Boolean(dj && djPingCheck.value?.ok);
-    if (!dj) {
+    if (isPureNative) {
+      const fleet = nativeWorkersCheck?.value;
+      const problemsTotal = dbCheck.value?.problemsTotal ?? 0;
+      const casReady = dbCheck.value?.casReadyProblems ?? 0;
+      const unindexed = Math.max(0, problemsTotal - casReady);
+      if (!fleet) {
+        steps.push({
+          id: "domjudge",
+          label: "Native PXL Judge Engine",
+          status: "fail",
+          latencyMs: nativeWorkersCheck?.ms ?? 0,
+          detail: `Could not query Native PXL worker fleet: ${nativeWorkersCheck?.error ?? "unknown error"}`,
+        });
+      } else if (fleet.onlineCount === 0) {
+        steps.push({
+          id: "domjudge",
+          label: "Native PXL Judge Engine",
+          status: "fail",
+          latencyMs: nativeWorkersCheck.ms,
+          detail: `0/${fleet.workers.length} Native PXL workers online — connect a pxl-worker before launch.`,
+        });
+      } else if (unindexed > 0) {
+        steps.push({
+          id: "domjudge",
+          label: "Native PXL Judge Engine",
+          status: "warn",
+          latencyMs: nativeWorkersCheck.ms,
+          detail: `${fleet.onlineCount}/${fleet.workers.length} worker(s) online · ${unindexed} of ${problemsTotal} problem(s) not indexed into CAS yet (sync package cache in Infra & Judging).`,
+        });
+      } else {
+        steps.push({
+          id: "domjudge",
+          label: "Native PXL Judge Engine",
+          status: "pass",
+          latencyMs: nativeWorkersCheck.ms,
+          detail: `${fleet.onlineCount}/${fleet.workers.length} worker(s) online · ${casReady}/${problemsTotal} problem package(s) CAS-ready (DOMjudge optional).`,
+        });
+      }
+    } else if (!dj) {
       steps.push({
         id: "domjudge",
         label: "DOMjudge CLICS API",
@@ -433,7 +487,7 @@ export async function POST(
     // Phase 2 (parallel): DOMjudge Contest Sync + Languages + Scoreboard, Live Piston Execute
     const linkedProblems = dbCheck.value?.linkedProblems ?? [];
     const contestantDjTeamIds = dbCheck.value?.contestantDjTeamIds ?? new Set<string>();
-    const canProbeContest = Boolean(dj && djContestId && djReachable);
+    const canProbeContest = Boolean(!isPureNative && dj && djContestId && djReachable);
     const missingPistonLangs = new Set<string>(pistonRuntimesCheck?.value?.missing ?? []);
 
     const [contestSyncCheck, languagesCheck, pistonExecCheck] = await Promise.all([
@@ -514,7 +568,7 @@ export async function POST(
           detail: `Contest sync / scoreboard probe failed: ${contestSyncCheck.error ?? "unknown error"}`,
         });
       }
-    } else {
+    } else if (!isPureNative) {
       steps.push({
         id: "contest_sync",
         label: "Contest Sync, Scoreboard & Queue",
@@ -609,8 +663,8 @@ export async function POST(
       });
     }
 
-    // 7. End-to-End DOMjudge Submission → Judgehost Verdict (Integration Mode)
-    if (mode === "integration") {
+    // 7. End-to-End DOMjudge Submission → Judgehost Verdict (Integration Mode; DOMjudge/Shadow only)
+    if (mode === "integration" && !isPureNative) {
       if (!canProbeContest || activeJudgehosts === 0 || linkedProblems.length === 0) {
         steps.push({
           id: "e2e_submission",

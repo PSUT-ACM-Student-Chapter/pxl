@@ -29,6 +29,19 @@ export function shouldPollDomjudgeForBackend(judgeBackend: string | null | undef
 }
 
 /**
+ * Returns the trimmed DOMjudge contest ID for automatic syncs, or `null` when
+ * running on pure Native PXL (`judgeBackend === "native"`) where DOMjudge is an
+ * optional backup and automatic syncs must be skipped.
+ */
+export function effectiveDomjudgeContestId(contest: {
+  judgeBackend?: string | null;
+  domjudgeContestId?: string | null;
+}): string | null {
+  if (contest.judgeBackend === "native") return null;
+  return contest.domjudgeContestId?.trim() || null;
+}
+
+/**
  * Decide which optional Studio sections should be eagerly loaded during SSR
  * for a given initial tab & anchor. Everything else is fetched on demand via
  * `/api/icpc/[slug]/admin/section?section=...` when the admin opens that tab.

@@ -15,29 +15,34 @@ export type RosterReadinessInput = {
   teamsTotal: number;
   teamsLinked: number;
   teamsSeated: number;
+  /** False on pure Native PXL contests where DOMjudge sync is optional. Defaults to true. */
+  requireDomjudgeSync?: boolean;
 };
 
 export function evaluateRosterReadiness(input: RosterReadinessInput): {
   status: CanaryStepStatus;
   detail: string;
 } {
+  const requireDj = input.requireDomjudgeSync !== false;
   const notes: string[] = [];
   if (input.problemsTotal === 0) notes.push("no problems added");
-  else if (input.problemsLinked < input.problemsTotal) {
+  else if (requireDj && input.problemsLinked < input.problemsTotal) {
     notes.push(`${input.problemsTotal - input.problemsLinked} problem(s) not synced to DOMjudge`);
   }
   if (input.problemsTotal > 0 && input.problemsWithStatement < input.problemsTotal) {
     notes.push(`${input.problemsTotal - input.problemsWithStatement} missing statement/PDF`);
   }
   if (input.teamsTotal === 0) notes.push("no teams registered");
-  else if (input.teamsLinked < input.teamsTotal) {
+  else if (requireDj && input.teamsLinked < input.teamsTotal) {
     notes.push(`${input.teamsTotal - input.teamsLinked} team(s) not synced to DOMjudge`);
   }
   if (input.teamsTotal > 0 && input.teamsSeated < input.teamsTotal) {
     notes.push(`${input.teamsTotal - input.teamsSeated} team(s) missing lab/seat`);
   }
 
-  const base = `${input.problemsTotal} problem(s) (${input.problemsLinked} synced), ${input.teamsTotal} team(s) (${input.teamsLinked} synced, ${input.teamsSeated} seated).`;
+  const base = requireDj
+    ? `${input.problemsTotal} problem(s) (${input.problemsLinked} synced), ${input.teamsTotal} team(s) (${input.teamsLinked} synced, ${input.teamsSeated} seated).`
+    : `${input.problemsTotal} problem(s), ${input.teamsTotal} team(s) (${input.teamsSeated} seated).`;
   if (notes.length === 0) {
     return { status: "pass", detail: base };
   }

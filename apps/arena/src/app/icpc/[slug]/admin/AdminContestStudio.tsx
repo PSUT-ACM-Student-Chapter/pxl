@@ -710,10 +710,13 @@ export function AdminContestStudio({
   const effectiveNowMs =
     clockTick.baseMs === clockBaseMs ? clockBaseMs + clockTick.elapsedMs : clockBaseMs;
 
+  const effectiveJudgeBackend = nativeEngine?.judgeBackend ?? contest.judgeBackend;
+  const isPureNative = effectiveJudgeBackend === "native";
+
   const flowReport = useMemo(
     () =>
       evaluateStudioFlow({
-        contest: { ...contest, projectorKey },
+        contest: { ...contest, judgeBackend: effectiveJudgeBackend, projectorKey },
         problems,
         teams,
         balloonSummary,
@@ -721,7 +724,7 @@ export function AdminContestStudio({
         serverNowMs: effectiveNowMs,
         manualChecks,
       }),
-    [contest, projectorKey, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
+    [contest, effectiveJudgeBackend, projectorKey, problems, teams, balloonSummary, domjudge, effectiveNowMs, manualChecks],
   );
 
   const [pendingJump, setPendingJump] = useState<{ anchorId: string | null; nonce: number }>({
@@ -1480,7 +1483,7 @@ export function AdminContestStudio({
                   : "Connecting to Polygon…";
             onStageDetail(detail);
           } else if (ev.stage === "converting") {
-            onStageDetail("Converting Polygon package to DOMjudge CDP…");
+            onStageDetail(isPureNative ? "Preparing problem package…" : "Converting Polygon package to DOMjudge CDP…");
           } else if (ev.stage === "syncing_domjudge") {
             onStageDetail("Uploading & syncing to DOMjudge…");
           } else if (ev.stage === "saving") {
@@ -1756,7 +1759,7 @@ export function AdminContestStudio({
       );
     }
 
-    if (!contest.domjudgeContestId || !domjudge.ok) {
+    if (isPureNative || !contest.domjudgeContestId || !domjudge.ok) {
       router.refresh();
       return prepSummary ? { ok: true, detail: prepSummary } : null;
     }
@@ -2005,7 +2008,9 @@ export function AdminContestStudio({
                     ...x,
                     status: "uploading",
                     detail: isFinalChunk
-                      ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
+                      ? !isPureNative && contest.domjudgeContestId
+                        ? `Uploading final chunk (${ci + 1}/${totalChunks}) & syncing to DOMjudge…`
+                        : `Uploading final chunk (${ci + 1}/${totalChunks}) & indexing package…`
                       : `Uploading chunk ${ci + 1}/${totalChunks} (${pct}%)…`,
                   }
                 : x,
@@ -2081,7 +2086,8 @@ export function AdminContestStudio({
 
       const verifyOutcome = okCount > 0 ? await autoVerifyModelsAfterImport() : null;
       if (errCount === 0 && (!verifyOutcome || verifyOutcome.ok)) {
-        const djSuffix = contest.domjudgeContestId && domjudge.ok ? " & synced to DOMjudge" : "";
+        const djSuffix =
+          !isPureNative && contest.domjudgeContestId && domjudge.ok ? " & synced to DOMjudge" : "";
         notify({
           ok: true,
           message: verifyOutcome?.detail
@@ -2106,15 +2112,29 @@ export function AdminContestStudio({
     }
   }
 
-  const topModelsSummary = useMemo(() => summarizeModelSolutions(problems), [problems]);
-  const syncedProblemsCount = problems.filter((p) => Boolean(p.domjudgeProblemId)).length;
-  const syncedTeamsCount = teams.filter((t) => Boolean(t.domjudgeTeamId)).length;
+  const topModelsSummary = useMemo(
+    () => summarizeModelSolutions(problems, { isPureNative }),
+    [problems, isPureNative],
+  );
+  const syncedProblemsCount = isPureNative
+    ? problems.length
+    : problems.filter((p) => Boolean(p.domjudgeProblemId)).length;
+  const syncedTeamsCount = isPureNative
+    ? teams.length
+    : teams.filter((t) => Boolean(t.domjudgeTeamId)).length;
+  const unindexedNativeProblemsCount = isPureNative
+    ? problems.filter((p) => p.casReady === false).length
+    : 0;
+  const unsyncedProblemsCount = isPureNative
+    ? unindexedNativeProblemsCount
+    : problems.length - syncedProblemsCount;
+  const unsyncedTeamsCount = isPureNative ? 0 : teams.length - syncedTeamsCount;
   const problemsStageReady =
     problems.length > 0 &&
-    syncedProblemsCount === problems.length &&
+    unsyncedProblemsCount === 0 &&
     topModelsSummary.mismatched === 0 &&
     topModelsSummary.unranRunnable === 0;
-  const teamsStageReady = teams.length > 0 && syncedTeamsCount === teams.length;
+  const teamsStageReady = teams.length > 0 && (isPureNative || syncedTeamsCount === teams.length);
   const effectiveFrozen = Boolean(
     liveTelemetry?.contest.isFrozen ?? contest.isEffectivelyFrozen ?? contest.isFrozen,
   );
@@ -2870,15 +2890,15 @@ export function AdminContestStudio({
           slug={contest.slug}
           shortCode={contest.shortCode}
           contestStatus={contest.status}
-          judgeBackend={nativeEngine?.judgeBackend}
+          judgeBackend={effectiveJudgeBackend}
           activeTab={tab}
           onSelectTab={(next) => selectTab(next)}
           flowReport={flowReport}
           problemsCount={problems.length}
-          unsyncedProblemsCount={problems.length - syncedProblemsCount}
+          unsyncedProblemsCount={unsyncedProblemsCount}
           problemsReady={problemsStageReady}
           teamsCount={teams.length}
-          unsyncedTeamsCount={teams.length - syncedTeamsCount}
+          unsyncedTeamsCount={unsyncedTeamsCount}
           teamsReady={teamsStageReady}
           staffCount={uniqueStaffCount}
           pendingJudgeRequestsCount={syncedPendingJudgeRequests.length}
@@ -3020,9 +3040,9 @@ export function AdminContestStudio({
               title: early ? "START CONTEST EARLY?" : afterEnd ? "RESTART CONTEST NOW?" : "SET CONTEST TO RUNNING?",
               body:
                 (early
-                  ? `Scheduled start is in ${formatHubCountdown(contestStartsAtMs - nowMs)}. Confirming will shift Start Time to NOW (preserving duration), unlock problem statements for all teams, activate Contest Priority Mode, and sync DOMjudge.`
+                  ? `Scheduled start is in ${formatHubCountdown(contestStartsAtMs - nowMs)}. Confirming will shift Start Time to NOW (preserving duration), unlock problem statements for all teams, and activate Contest Priority Mode${!isPureNative && contest.domjudgeContestId ? " (and sync DOMjudge)" : ""}.`
                   : afterEnd
-                    ? "The scheduled window has already passed. Confirming will shift Start Time to NOW (preserving duration), unlock submissions, and sync DOMjudge."
+                    ? `The scheduled window has already passed. Confirming will shift Start Time to NOW (preserving duration) and unlock submissions${!isPureNative && contest.domjudgeContestId ? " (and sync DOMjudge)" : ""}.`
                     : "This unlocks problem statements for all registered teams and activates Contest Priority Mode.") +
                 freezeSummary,
               tone: "border-phosphor bg-phosphor/15",
@@ -3912,7 +3932,8 @@ export function AdminContestStudio({
                     ↻ Re-sync Polygon #{linkedPolygonId}
                   </Button>
                 )}
-                {Boolean(contest.domjudgeContestId) &&
+                {!isPureNative &&
+                  Boolean(contest.domjudgeContestId) &&
                   domjudge.ok &&
                   topModelsSummary.runnable > 0 &&
                   (topModelsSummary.unranRunnable > 0 || topModelsSummary.mismatchedRunnable > 0) && (
@@ -3997,7 +4018,8 @@ export function AdminContestStudio({
             <div>
               <h2 className="font-pixel text-sm text-title">⚡ PULL / SYNC DIRECTLY FROM CODEFORCES POLYGON</h2>
               <p className="font-term text-base text-ink/70 mt-1">
-                Server streams built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update DOMjudge, tests, and PDFs in place.
+                Server streams built <strong>Linux (Full)</strong> packages directly from <code>polygon.codeforces.com</code> — zero browser upload limits. Re-pull any problem anytime after editing &amp; rebuilding its package in Polygon to update{" "}
+                {isPureNative ? "Native PXL cache, tests, and PDFs" : "DOMjudge, tests, and PDFs"} in place.
               </p>
             </div>
             <form
@@ -4303,12 +4325,14 @@ export function AdminContestStudio({
               {uploading
                 ? runningAllModels
                   ? "VERIFYING MODEL SOLUTIONS ON DOMJUDGE…"
-                  : "UPLOADING & SYNCING TO DOMJUDGE…"
+                  : !isPureNative && contest.domjudgeContestId && domjudge.ok
+                    ? "UPLOADING & SYNCING TO DOMJUDGE…"
+                    : "UPLOADING & INDEXING…"
                 : uploadFiles.length > 1
-                  ? contest.domjudgeContestId && domjudge.ok
+                  ? !isPureNative && contest.domjudgeContestId && domjudge.ok
                     ? `IMPORT ${uploadFiles.length} PACKAGES, SYNC & VERIFY`
                     : `IMPORT ${uploadFiles.length} PACKAGES`
-                  : contest.domjudgeContestId && domjudge.ok
+                  : !isPureNative && contest.domjudgeContestId && domjudge.ok
                     ? "IMPORT, SYNC TO DOMJUDGE & VERIFY"
                     : "IMPORT PACKAGE(S)"}
             </button>
@@ -4388,51 +4412,97 @@ export function AdminContestStudio({
             onNotify={notify}
           />
 
-          {/* Unsynced Problems 1-Click DOMjudge Sync Banner */}
-          {(() => {
+          {/* Unindexed Native PXL Problems Banner */}
+          {isPureNative && (() => {
+            const unindexed = problems.filter((p) => p.casReady === false);
+            if (unindexed.length === 0) return null;
+            const letters = unindexed.map((p) => p.letter).join(", ");
+            return (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber bg-amber/10 px-4 py-3"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-pixel text-xs text-title">
+                    ⚡ {unindexed.length} PROBLEM{unindexed.length === 1 ? "" : "S"} NEED NATIVE PXL INDEXING ({letters})
+                  </p>
+                  <p className="font-term text-sm text-ink/75">
+                    Index cached problem packages into Native PXL storage so workers can auto-judge submissions.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => jumpToStudioSection("infra", "studio-native-engine")}
+                >
+                  SYNC PACKAGE CACHE →
+                </Button>
+              </div>
+            );
+          })()}
+
+          {/* Unsynced Problems 1-Click DOMjudge Sync Banner (DOMjudge / Shadow backends only) */}
+          {!isPureNative && (() => {
             const unsynced = problems.filter((p) => !p.domjudgeProblemId);
             if (unsynced.length === 0) return null;
             const letters = unsynced.map((p) => p.letter).join(", ");
             return (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber bg-amber/10 px-4 py-3">
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber bg-amber/10 px-4 py-3"
+              >
                 <div className="space-y-0.5">
                   <p className="font-pixel text-xs text-title">
                     ⚡ {unsynced.length} PROBLEM{unsynced.length === 1 ? "" : "S"} NOT YET SYNCED TO DOMJUDGE ({letters})
                   </p>
                   <p className="font-term text-sm text-ink/75">
                     {contest.domjudgeContestId && domjudge.ok
-                      ? "Push all cached problem packages to DOMjudge in one click so submissions and model solutions can be judged."
+                      ? "This contest uses DOMjudge. Push cached problem packages in one click, or switch to Native PXL to run without DOMjudge."
                       : !contest.domjudgeContestId && domjudge.configured
-                        ? "Link or auto-create a DOMjudge contest first, then push all cached problems in one click."
-                        : "DOMjudge is currently unreachable — check DOMjudge connection in Settings before syncing."}
+                        ? "This contest uses DOMjudge. Link a DOMjudge contest first, or switch to Native PXL in Infra & Judging to run without DOMjudge."
+                        : "DOMjudge is currently unreachable — check Settings before syncing, or switch to Native PXL to run without DOMjudge."}
                   </p>
                 </div>
-                {contest.domjudgeContestId && domjudge.ok ? (
-                  <button
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
                     type="button"
-                    disabled={pending || runningAllModels}
-                    onClick={() => runAction(() => resyncAllUnsyncedProblemsAction(contest.slug))}
-                    className="btn btn-primary text-xs"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => jumpToStudioSection("infra", "studio-native-engine")}
                   >
-                    {pending ? "SYNCING TO DOMJUDGE…" : `⚡ SYNC ALL UNSYNCED (${unsynced.length})`}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
-                    className="btn btn-primary text-xs"
-                  >
-                    LINK DOMJUDGE CONTEST →
-                  </button>
-                )}
+                    USE NATIVE PXL →
+                  </Button>
+                  {contest.domjudgeContestId && domjudge.ok ? (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      disabled={pending || runningAllModels}
+                      onClick={() => runAction(() => resyncAllUnsyncedProblemsAction(contest.slug))}
+                    >
+                      {pending ? "SYNCING TO DOMJUDGE…" : `⚡ SYNC ALL UNSYNCED (${unsynced.length})`}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
+                    >
+                      LINK DOMJUDGE CONTEST →
+                    </Button>
+                  )}
+                </div>
               </div>
             );
           })()}
 
           {/* Model Solutions 1-Click Verification Bar */}
           {(() => {
-            const summary = summarizeModelSolutions(problems);
+            const summary = topModelsSummary;
             if (summary.total === 0) return null;
+            if (isPureNative && summary.ran === 0 && summary.mismatched === 0) return null;
             const allVerified = summary.ran === summary.total && summary.mismatched === 0;
             return (
               <div
@@ -4450,31 +4520,38 @@ export function AdminContestStudio({
                       ? `⚠ ${summary.mismatched} MODEL SOLUTION MISMATCH${summary.mismatched === 1 ? "" : "ES"}`
                       : allVerified
                         ? `✓ ALL ${summary.total} MODEL SOLUTIONS VERIFIED`
-                        : `MODEL SOLUTIONS: ${summary.ran}/${summary.total} TESTED ON DOMJUDGE`}
+                        : isPureNative
+                          ? `MODEL SOLUTIONS: ${summary.ran}/${summary.total} VERIFIED`
+                          : `MODEL SOLUTIONS: ${summary.ran}/${summary.total} TESTED ON DOMJUDGE`}
                   </p>
                   <p className="font-term text-sm text-ink/75">
                     {summary.mismatched > 0
                       ? "At least one model solution returned an unexpected verdict — expand the flagged problem(s) below or re-run after tweaking limits."
                       : allVerified
-                        ? "Every attached model solution returned its expected verdict on DOMjudge."
-                        : summary.runnable === 0
-                          ? "Sync problems to DOMjudge above first, then run all model solutions in one click."
-                          : "Run every attached model solution across all synced problems at once under the hidden jury team."}
+                        ? isPureNative
+                          ? "Every attached model solution returned its expected verdict."
+                          : "Every attached model solution returned its expected verdict on DOMjudge."
+                        : isPureNative
+                          ? `${summary.ran} of ${summary.total} attached model solution(s) have recorded verdicts.`
+                          : summary.runnable === 0
+                            ? "Sync problems to DOMjudge above first, then run all model solutions in one click."
+                            : "Run every attached model solution across all synced problems at once under the hidden jury team."}
                   </p>
                 </div>
-                {contest.domjudgeContestId && domjudge.ok && summary.runnable > 0 && (
-                  <button
+                {!isPureNative && contest.domjudgeContestId && domjudge.ok && summary.runnable > 0 && (
+                  <Button
                     type="button"
+                    variant="primary"
+                    size="sm"
                     disabled={runningAllModels || pending || runningModelProblemId !== null}
                     onClick={() => void handleRunAllModels()}
-                    className="btn btn-primary text-xs"
                   >
                     {runningAllModels
                       ? "RUNNING ALL ON DOMJUDGE…"
                       : allVerified
                         ? `↻ RE-RUN ALL (${summary.runnable})`
                         : `▶ RUN ALL MODEL SOLUTIONS (${summary.runnable})`}
-                  </button>
+                  </Button>
                 )}
               </div>
             );
@@ -4587,31 +4664,31 @@ export function AdminContestStudio({
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="font-pixel text-sm text-title">{p.title}</h3>
-                          <span
-                            className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                              p.domjudgeProblemId
-                                ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                : "border-amber bg-amber/15 text-ink"
-                            }`}
-                          >
-                            {p.domjudgeProblemId ? "DJ SYNCED" : "NOT SYNCED"}
-                          </span>
-                          {solTotal > 0 && (
-                            <span
-                              className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                          {isPureNative ? (
+                            <Badge tone={p.casReady !== false ? "success" : "warning"}>
+                              {p.casReady !== false ? "NATIVE READY" : "NEEDS INDEX"}
+                            </Badge>
+                          ) : (
+                            <Badge tone={p.domjudgeProblemId ? "success" : "warning"}>
+                              {p.domjudgeProblemId ? "DJ SYNCED" : "NOT SYNCED"}
+                            </Badge>
+                          )}
+                          {solTotal > 0 && (!isPureNative || solRan > 0 || solMismatch > 0) && (
+                            <Badge
+                              tone={
                                 solMismatch > 0
-                                  ? "border-signal bg-signal text-white"
+                                  ? "danger"
                                   : solRan === solTotal
-                                    ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                    : "border-line/40 bg-surface text-ink/70"
-                              }`}
+                                    ? "success"
+                                    : "neutral"
+                              }
                             >
                               {solMismatch > 0
                                 ? `⚠ ${solMismatch} MISMATCH`
                                 : solRan === solTotal
                                   ? `✓ ${solRan}/${solTotal} VERIFIED`
                                   : `${solRan}/${solTotal} TESTED`}
-                            </span>
+                            </Badge>
                           )}
                         </div>
                         <p className="font-term text-sm text-ink/70">
@@ -4718,7 +4795,7 @@ export function AdminContestStudio({
                           VIEW PDF ↗
                         </a>
                       )}
-                      {contest.domjudgeContestId && domjudge.ok && (
+                      {!isPureNative && contest.domjudgeContestId && domjudge.ok && (
                         <button
                           type="button"
                           disabled={pending || runningAllModels}
@@ -5034,7 +5111,11 @@ export function AdminContestStudio({
                                 <li>TLEs that may pass: {impactPreview.teamImpact.tleMayPass.length}</li>
                               </ul>
                             ) : (
-                              <p className="text-ink/70">No DOMjudge team submissions judged yet for this problem.</p>
+                              <p className="text-ink/70">
+                                {isPureNative
+                                  ? "No team submissions judged yet for this problem."
+                                  : "No DOMjudge team submissions judged yet for this problem."}
+                              </p>
                             )}
                             {impactPreview.modelCheck.results.length > 0 && (
                               <div className="pt-1">
@@ -5060,7 +5141,7 @@ export function AdminContestStudio({
                           <h4 className="font-term text-sm font-bold uppercase text-ink/80">
                             Model / Jury Solutions ({p.solutions.length})
                           </h4>
-                          {p.solutions.length > 0 && contest.domjudgeContestId && domjudge.ok && (
+                          {!isPureNative && p.solutions.length > 0 && contest.domjudgeContestId && domjudge.ok && (
                             <button
                               type="button"
                               disabled={pending || runningAllModels || runningModelProblemId !== null || !p.domjudgeProblemId}
@@ -5749,7 +5830,7 @@ export function AdminContestStudio({
           {effectiveTeamsView === "roster" && (
           <div id="teams-panel-roster" role="tabpanel" aria-labelledby="teams-tab-roster">
           <div id="studio-teams-roster" className="scroll-mt-24 border-2 border-line bg-panel p-5 space-y-4">
-            {(nativeEngine?.judgeBackend ?? contest.judgeBackend) !== "native" &&
+            {!isPureNative &&
               !domjudge.skipped &&
               (!domjudge.configured ||
                 !domjudge.ok ||
@@ -5761,24 +5842,35 @@ export function AdminContestStudio({
               >
                 <span>
                   {!domjudge.configured
-                    ? "DOMjudge is not configured on this server (missing DOMJUDGE_API_URL / USER / PASS in Coolify). Set them as runtime env vars and redeploy Arena."
+                    ? "This contest uses DOMjudge, which is not configured on this server — switch to Native PXL to run without DOMjudge."
                     : !domjudge.ok
-                      ? "DOMjudge backend is currently unreachable — check pxl-domjudge in Coolify before syncing teams."
+                      ? "DOMjudge backend is currently unreachable — check pxl-domjudge in Coolify before syncing teams, or switch to Native PXL."
                       : !contest.domjudgeContestId
-                        ? "No DOMjudge Contest ID is linked to this contest yet — teams cannot sync to DOMjudge until you link or create one."
-                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — clear & recreate or update the ID in Settings before syncing.`}
+                        ? "This contest uses DOMjudge, but no DOMjudge Contest ID is linked yet — link one in Settings or switch to Native PXL to run without DOMjudge."
+                        : `Linked DOMjudge contest "${contest.domjudgeContestId}" was not found in DOMjudge — fix the ID in Settings or switch to Native PXL.`}
                 </span>
-                {domjudge.configured &&
-                  domjudge.ok &&
-                  (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
-                    <button
-                      type="button"
-                      onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
-                      className="shrink-0 border-2 border-line bg-surface px-2.5 py-1 font-mono text-xs font-bold uppercase text-ink hover:bg-amber hover:text-console"
-                    >
-                      {!contest.domjudgeContestId ? "LINK IN SETTINGS →" : "FIX IN SETTINGS →"}
-                    </button>
-                  )}
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => jumpToStudioSection("infra", "studio-native-engine")}
+                  >
+                    USE NATIVE PXL →
+                  </Button>
+                  {domjudge.configured &&
+                    domjudge.ok &&
+                    (!contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found") && (
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        onClick={() => jumpToStudioSection("settings", "studio-domjudge-link")}
+                      >
+                        {!contest.domjudgeContestId ? "LINK IN SETTINGS →" : "FIX IN SETTINGS →"}
+                      </Button>
+                    )}
+                </div>
               </div>
             )}
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -5798,33 +5890,35 @@ export function AdminContestStudio({
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={pending}
-                  title={
-                    !domjudge.configured
-                      ? "DOMjudge env vars are not configured on this server"
-                      : domjudge.skipped
-                        ? "Sync roster to optional backup DOMjudge contest"
-                        : !domjudge.ok
-                          ? "DOMjudge backend is currently unreachable"
-                          : !contest.domjudgeContestId
-                            ? "Link or create a DOMjudge Contest ID in Settings first"
-                            : domjudge.contestLinkStatus === "not_found"
-                              ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
-                              : undefined
-                  }
-                  onClick={() =>
-                    runAction(
-                      () => syncTeamsToDomjudgeAction(contest.slug),
-                      undefined,
-                      !contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found",
-                    )
-                  }
-                  className="btn btn-ghost text-xs"
-                >
-                  {pending ? "SYNCING…" : "SYNC TO DOMJUDGE"}
-                </button>
+                {!isPureNative && (
+                  <button
+                    type="button"
+                    disabled={pending}
+                    title={
+                      !domjudge.configured
+                        ? "DOMjudge env vars are not configured on this server"
+                        : domjudge.skipped
+                          ? "Sync roster to DOMjudge contest"
+                          : !domjudge.ok
+                            ? "DOMjudge backend is currently unreachable"
+                            : !contest.domjudgeContestId
+                              ? "Link or create a DOMjudge Contest ID in Settings first"
+                              : domjudge.contestLinkStatus === "not_found"
+                                ? "Linked DOMjudge Contest ID was not found — fix in Settings first"
+                                : undefined
+                    }
+                    onClick={() =>
+                      runAction(
+                        () => syncTeamsToDomjudgeAction(contest.slug),
+                        undefined,
+                        !contest.domjudgeContestId || domjudge.contestLinkStatus === "not_found",
+                      )
+                    }
+                    className="btn btn-ghost text-xs"
+                  >
+                    {pending ? "SYNCING…" : "SYNC TO DOMJUDGE"}
+                  </button>
+                )}
                 <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
                   BULK PRINT / DOWNLOAD ALL
                 </Link>
@@ -7021,9 +7115,13 @@ export function AdminContestStudio({
           <section className="rounded-[2px] border-[1.5px] border-line-soft bg-panel p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="font-pixel text-sm text-title">Judge Link &amp; Contest Policy</h2>
+                <h2 className="font-pixel text-sm text-title">
+                  {isPureNative ? "Contest Policy & Optional Backup Judge" : "Judge Link & Contest Policy"}
+                </h2>
                 <p className="font-term text-base text-ink/70">
-                  Link this contest to DOMjudge, choose IDE proctoring mode, and tune submission cooldown.
+                  {isPureNative
+                    ? "Choose IDE proctoring mode, judging mode, and submission cooldown (DOMjudge backup link is optional)."
+                    : "Link this contest to DOMjudge, choose IDE proctoring mode, and tune submission cooldown."}
                 </p>
               </div>
               {canOpenDomjudge && (
@@ -7034,7 +7132,9 @@ export function AdminContestStudio({
             </div>
 
             <div id="studio-domjudge-link" className="scroll-mt-24 space-y-2">
-              <label className="block font-term text-sm uppercase text-ink/70">DOMjudge Contest ID</label>
+              <label className="block font-term text-sm uppercase text-ink/70">
+                {isPureNative ? "Optional Backup DOMjudge Contest ID" : "DOMjudge Contest ID"}
+              </label>
               {lazySections.errors.domjudge ? (
                 <div
                   role="alert"
@@ -7153,7 +7253,13 @@ export function AdminContestStudio({
               )}
               {!contest.domjudgeContestId && (
                 <p className="font-term text-xs text-ink/70">
-                  Not linked to DOMjudge yet. Click <strong>+ CREATE IN DOMJUDGE</strong> to create one automatically, or paste an existing DOMjudge Contest ID.
+                  {isPureNative
+                    ? "Not required for Native PXL contests. Only link a DOMjudge contest if you want an optional backup."
+                    : (
+                      <>
+                        Not linked to DOMjudge yet. Click <strong>+ CREATE IN DOMJUDGE</strong> to create one automatically, or paste an existing DOMjudge Contest ID.
+                      </>
+                    )}
                 </p>
               )}
               {!contest.domjudgeContestId && confirmCreateDj && (
@@ -7218,6 +7324,7 @@ export function AdminContestStudio({
               const jSummary = summarizeContestJudgingModes(contest.judgingMode, problems);
               const bulkBusy = pendingJudgingKey === "all";
               const judgingDisabled = pendingJudgingKey !== null;
+              const engineName = isPureNative ? "Native PXL" : "DOMjudge";
               return (
                 <div className="space-y-3 border-t border-line/30 pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -7246,10 +7353,10 @@ export function AdminContestStudio({
                       </div>
                       <p className="font-term text-sm text-ink/70">
                         {jSummary.isMixed
-                          ? "Mixed per problem: Auto problems grade instantly on DOMjudge, while Manual problems wait for judge review."
+                          ? `Mixed per problem: Auto problems grade instantly on ${engineName}, while Manual problems wait for judge review.`
                           : jSummary.allManual
-                            ? "Autojudge + Manual Verdict: DOMjudge runs autotests, then judges inspect code & testcase I/O to issue the final verdict."
-                            : "Autojudge: DOMjudge verdicts go straight to contestants and scoreboard."}
+                            ? `Autojudge + Manual Verdict: ${engineName} runs autotests, then judges inspect code & testcase I/O to issue the final verdict.`
+                            : `Autojudge: ${engineName} verdicts go straight to contestants and scoreboard.`}
                       </p>
                     </div>
                     <div

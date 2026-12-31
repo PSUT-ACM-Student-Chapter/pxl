@@ -17,6 +17,7 @@ import {
 } from "@/lib/icpc-persist";
 import { parseAndNormalizeProblemZipFile } from "@/lib/icpc-package";
 import { polygonSourceKvKey } from "@/lib/icpc-day-mode-schedule";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
 import { setKv } from "@/lib/kv";
 import { guardFeatureWrite } from "@/lib/policy";
 import {
@@ -337,7 +338,12 @@ async function executePolygonPull(opts: {
       return {
         ok: false,
         status,
-        error: describeUpstreamFailure(err, "Downloaded from Polygon, but failed to save or sync to DOMjudge"),
+        error: describeUpstreamFailure(
+          err,
+          domjudgeContestId
+            ? "Downloaded from Polygon, but failed to save or sync to DOMjudge"
+            : "Downloaded from Polygon, but failed to save problem package",
+        ),
       };
     }
   } finally {
@@ -523,11 +529,12 @@ export async function POST(
           };
 
           pingTimer = setInterval(() => send({ type: "ping" }), 8_000);
+          const effectiveDjContestId = effectiveDomjudgeContestId(contest);
           try {
             const outcome = await executePolygonPull({
               slug,
               contestId: contest.id,
-              domjudgeContestId: contest.domjudgeContestId,
+              domjudgeContestId: effectiveDjContestId,
               userId: user.id,
               polygonProblemId,
               packageId,
@@ -583,7 +590,7 @@ export async function POST(
     const outcome = await executePolygonPull({
       slug,
       contestId: contest.id,
-      domjudgeContestId: contest.domjudgeContestId,
+      domjudgeContestId: effectiveDomjudgeContestId(contest),
       userId: user.id,
       polygonProblemId,
       packageId,

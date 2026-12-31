@@ -428,7 +428,9 @@ export async function importProblemArchive(opts: {
     return {
       ok: false,
       status: 502,
-      error: `Failed to save or sync problem to DOMjudge${partial}.`,
+      error: domjudgeContestId
+        ? `Failed to save or sync problem to DOMjudge${partial}.`
+        : `Failed to save problem package${partial}.`,
     };
   } finally {
     if (imported.length > 0) {

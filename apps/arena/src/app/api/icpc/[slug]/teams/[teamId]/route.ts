@@ -1,9 +1,11 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import {
   db,
   icpcBalloons,
   icpcClarificationClaims,
+  icpcClarifications,
   icpcProblems,
+  icpcSubmissions,
   icpcTeamMembers,
   icpcTeams,
   users,
@@ -18,6 +20,9 @@ import {
 } from "@/lib/icpc-clarifications";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "@/lib/icpc-client";
 import { getActiveIcpcJudgeSeat } from "@/lib/icpc-judge-invite";
+import { isNativeBackedContest } from "@/lib/icpc-native-judge";
+import { formatContestClock } from "@/lib/icpc-rules";
+import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
 
 export type TeamDetailsPayload = {
   ok: true;
@@ -29,6 +34,7 @@ export type TeamDetailsPayload = {
     slug: string;
     title: string;
     status: string;
+    judgeBackend: "native" | "domjudge" | "shadow";
   };
   team: {
     id: string;
@@ -208,10 +214,123 @@ export async function GET(
   let clarifications: JudgeClarThread[] = [];
   let domjudgeError: string | null = null;
 
-  const dj = getDomjudgeClient();
-  const djContestId = contest.domjudgeContestId?.trim() || null;
+  const nativeBacked = isNativeBackedContest(contest.judgeBackend);
 
-  if (dj && djContestId && team.domjudgeTeamId) {
+  if (nativeBacked) {
+    const [nativeSubRows, directClarRows] = await Promise.all([
+      db
+        .select({
+          id: icpcSubmissions.id,
+          problemId: icpcSubmissions.problemId,
+          language: icpcSubmissions.language,
+          effectiveVerdict: icpcSubmissions.effectiveVerdict,
+          maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+          contestTimeMs: icpcSubmissions.contestTimeMs,
+          submittedAt: icpcSubmissions.submittedAt,
+        })
+        .from(icpcSubmissions)
+        .where(and(eq(icpcSubmissions.contestId, contest.id), eq(icpcSubmissions.teamId, team.id)))
+        .orderBy(desc(icpcSubmissions.submittedAt))
+        .limit(200),
+      db
+        .select({
+          id: icpcClarifications.id,
+          problemId: icpcClarifications.problemId,
+          fromTeamId: icpcClarifications.fromTeamId,
+          toTeamId: icpcClarifications.toTeamId,
+          parentId: icpcClarifications.parentId,
+          body: icpcClarifications.body,
+          answered: icpcClarifications.answered,
+          contestTime: icpcClarifications.contestTime,
+          createdAt: icpcClarifications.createdAt,
+        })
+        .from(icpcClarifications)
+        .where(
+          and(
+            eq(icpcClarifications.contestId, contest.id),
+            isNull(icpcClarifications.archivedAt),
+            or(eq(icpcClarifications.fromTeamId, team.id), eq(icpcClarifications.toTeamId, team.id)),
+          ),
+        )
+        .orderBy(asc(icpcClarifications.createdAt))
+        .limit(200),
+    ]);
+
+    submissions = nativeSubRows.map((s) => {
+      const prob = probById.get(s.problemId);
+      return {
+        id: s.id,
+        problemLetter: prob?.letter ?? "?",
+        problemTitle: prob?.title ?? null,
+        language: s.language,
+        verdict: s.effectiveVerdict,
+        maxRunTimeMs: s.maxRunTimeMs ?? null,
+        contestTime: formatContestClock(s.contestTimeMs),
+        time: s.submittedAt.toISOString(),
+      };
+    });
+
+    const teamQuestionIds = directClarRows
+      .filter((c) => c.fromTeamId === team.id)
+      .map((c) => c.id);
+    const replyRows =
+      teamQuestionIds.length > 0
+        ? await db
+            .select({
+              id: icpcClarifications.id,
+              problemId: icpcClarifications.problemId,
+              fromTeamId: icpcClarifications.fromTeamId,
+              toTeamId: icpcClarifications.toTeamId,
+              parentId: icpcClarifications.parentId,
+              body: icpcClarifications.body,
+              answered: icpcClarifications.answered,
+              contestTime: icpcClarifications.contestTime,
+              createdAt: icpcClarifications.createdAt,
+            })
+            .from(icpcClarifications)
+            .where(
+              and(
+                eq(icpcClarifications.contestId, contest.id),
+                isNull(icpcClarifications.archivedAt),
+                inArray(icpcClarifications.parentId, teamQuestionIds),
+              ),
+            )
+            .orderBy(asc(icpcClarifications.createdAt))
+            .limit(200)
+        : [];
+
+    const clarMap = new Map(directClarRows.map((c) => [c.id, c]));
+    for (const r of replyRows) {
+      if (!clarMap.has(r.id)) clarMap.set(r.id, r);
+    }
+    const rawNative: RawJudgeClarification[] = Array.from(clarMap.values()).map((c) => {
+      const prob = c.problemId ? probById.get(c.problemId) : null;
+      return {
+        id: c.id,
+        fromTeamId: c.fromTeamId === team.id ? team.id : null,
+        fromTeamDjId: c.fromTeamId,
+        fromTeamName: c.fromTeamId === team.id ? team.name : null,
+        fromTeamLab: c.fromTeamId === team.id ? team.lab : null,
+        fromTeamSeat: c.fromTeamId === team.id ? team.seat : null,
+        toTeamId: c.toTeamId === team.id ? team.id : null,
+        toTeamDjId: c.toTeamId,
+        toTeamName: c.toTeamId === team.id ? team.name : null,
+        toTeamLab: c.toTeamId === team.id ? team.lab : null,
+        toTeamSeat: c.toTeamId === team.id ? team.seat : null,
+        replyToId: c.parentId,
+        problemId: prob?.id ?? null,
+        problemLetter: prob?.letter ?? null,
+        text: c.body,
+        time: c.createdAt.toISOString(),
+        contestTime: c.contestTime,
+        answered: Boolean(c.answered),
+      };
+    });
+    clarifications = groupJudgeClarifications(rawNative, claimsByClarId);
+  } else {
+    const djContestId = effectiveDomjudgeContestId(contest);
+    const dj = djContestId ? getDomjudgeClient() : null;
+    if (dj && djContestId && team.domjudgeTeamId) {
     let timerId: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timerId = setTimeout(() => reject(new Error("timeout")), 4_000);
@@ -293,10 +412,11 @@ export async function GET(
     } else if (!domjudgeError) {
       domjudgeError = "Could not load clarifications from DOMjudge.";
     }
-  } else if (!team.domjudgeTeamId) {
-    domjudgeError = "Team is not synced to DOMjudge yet — no live submissions or clarifications.";
-  } else if (!dj || !djContestId) {
-    domjudgeError = "DOMjudge is not connected for this contest.";
+    } else if (!team.domjudgeTeamId) {
+      domjudgeError = "Team is not synced to DOMjudge yet — no live submissions or clarifications.";
+    } else if (!dj || !djContestId) {
+      domjudgeError = "DOMjudge is not connected for this contest.";
+    }
   }
 
   const solvedLetters = new Set(submissions.filter((s) => s.verdict === "AC").map((s) => s.problemLetter));
@@ -314,6 +434,7 @@ export async function GET(
       slug: contest.slug,
       title: contest.title,
       status: contest.status,
+      judgeBackend: contest.judgeBackend,
     },
     team: {
       id: team.id,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   computeLoadedSectionsAfterRefresh,
+  effectiveDomjudgeContestId,
   getInitialSectionsForStudioTab,
   parseStudioSectionKey,
   shouldPollDomjudgeForBackend,
@@ -37,6 +38,19 @@ describe("shouldPollDomjudgeForBackend", () => {
     assert.equal(shouldPollDomjudgeForBackend("shadow"), true);
     assert.equal(shouldPollDomjudgeForBackend(null), true);
     assert.equal(shouldPollDomjudgeForBackend(undefined), true);
+  });
+});
+
+describe("effectiveDomjudgeContestId", () => {
+  it("returns null for pure native contests even if a legacy backup ID exists", () => {
+    assert.equal(effectiveDomjudgeContestId({ judgeBackend: "native", domjudgeContestId: "dj-1" }), null);
+    assert.equal(effectiveDomjudgeContestId({ judgeBackend: "native", domjudgeContestId: null }), null);
+  });
+
+  it("returns trimmed DOMjudge contest ID for domjudge and shadow contests", () => {
+    assert.equal(effectiveDomjudgeContestId({ judgeBackend: "domjudge", domjudgeContestId: "  dj-1  " }), "dj-1");
+    assert.equal(effectiveDomjudgeContestId({ judgeBackend: "shadow", domjudgeContestId: "dj-2" }), "dj-2");
+    assert.equal(effectiveDomjudgeContestId({ judgeBackend: "domjudge", domjudgeContestId: "   " }), null);
   });
 });
 

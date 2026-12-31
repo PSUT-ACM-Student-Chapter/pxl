@@ -360,6 +360,7 @@ export default async function IcpcAdminStudioPage({
           letter: p.letter,
           title: p.title,
           domjudgeProblemId: p.domjudgeProblemId ?? null,
+          casReady: Boolean(p.manifestSha256 && p.judgeSpecHash),
           balloonColor: p.balloonColor,
           balloonLabel: p.balloonLabel,
           timeLimitMs: p.timeLimitMs,
