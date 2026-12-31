@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Open Codeforces problems in PXL IDE with all their samples, hide spoilers, and time yourself.",
   "icons": {
-    "128": "icon.png"
+    "128": "icon-128.png"
   },
   "content_scripts": [
     {
