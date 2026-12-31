@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "PXL IDE for Codeforces",
+  "version": "1.0.0",
+  "description": "Open Codeforces problems in PXL IDE with all their samples, hide spoilers, and time yourself.",
+  "icons": {
+    "128": "icon.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.codeforces.com/*/problem/*",
+        "https://*.codeforces.com/*/problems*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "blur.css"
+      ]
+    },
+    {
+      "matches": [
+        "https://*.codeforces.com/problemset*",
+        "https://*.codeforces.com/contest/*",
+        "https://*.codeforces.com/gym/*",
+        "https://*.codeforces.com/group/*"
+      ],
+      "js": [
+        "lists.js"
+      ],
+      "css": [
+        "lists.css"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icon.png"
+      ],
+      "matches": [
+        "https://*.codeforces.com/*"
+      ]
+    }
+  ],
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": "icon.png",
+    "default_title": "PXL IDE for Codeforces"
+  }
+}

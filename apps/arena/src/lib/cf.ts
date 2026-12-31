@@ -199,6 +199,8 @@ export async function contestStandings(
   opts: { from?: number; count?: number; showUnofficial?: boolean } = {},
   auth?: ApiKey,
 ) {
+  // Codeforces refuses a non-gym contest's standings with any other parameter (since late 2026), so this gets every row.
+  if (!auth && contestId < 100000) return call<{ contest: CfContest; problems: CfProblem[] }>("contest.standings", { contestId });
   const params: Record<string, string | number | boolean> = {
     contestId,
     from: opts.from ?? 1,

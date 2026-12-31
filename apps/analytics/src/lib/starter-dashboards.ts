@@ -239,6 +239,22 @@ export const STARTER_DASHBOARDS: readonly StarterDashboardDefinition[] = [
         },
       },
       {
+        id: "ide-extension-imports",
+        title: "Codeforces Problems Opened from the Extension",
+        span: 1,
+        vizType: "line",
+        subtitle: "Problems opened with their sample tests, and unique users, per day",
+        querySpec: { kind: "dataset", datasetId: "ph_events_daily", event: "ide_samples_imported" },
+      },
+      {
+        id: "ide-extension-funnel",
+        title: "Extension → Code Run Funnel",
+        span: 1,
+        vizType: "funnel",
+        subtitle: "Users who opened a problem from the extension and then ran code",
+        querySpec: { kind: "dataset", datasetId: "ph_funnel", funnelSteps: ["ide_samples_imported", "ide_run"] },
+      },
+      {
         id: "ide-ttfr",
         title: "Time-to-First-Run (p50 / p90 Wall & Active Sec)",
         span: 2,
