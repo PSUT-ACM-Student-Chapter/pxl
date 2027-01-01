@@ -21,17 +21,29 @@ import { logAdmin } from "@/lib/admin";
 import { isTestUser, requireUser } from "@/lib/auth";
 import { evaluateBadges } from "@/lib/badges";
 import { bustTag } from "@/lib/cache";
-import { resolveUserByHandle } from "@/lib/cf-handles";
+import { resolveUserByHandle, resolveUsersByHandles } from "@/lib/cf-handles";
 import { serverNow } from "@/lib/clock";
 import { postHiitLaunch } from "@/lib/discord";
 import { createBoundedRateLimiter } from "@/lib/duel-problems";
 import {
+  canUseHiitEdition,
+  filterIdsByHiitAudience,
+  hiitMemberKindOptions,
+  userMatchesHiitEdition,
   hasGlobalHiitManage,
   hiitRoleForEdition,
   redeemHiitEditorInvite,
   syncHiitGymSolvesForUser,
   type HiitRole,
 } from "@/lib/hiit";
+import {
+  HIIT_AUDIENCE_MAX_PEOPLE,
+  HIIT_RATING_MAX,
+  isOpenHiitAudience,
+  normalizeHiitAudience,
+  normalizeHiitPlacement,
+  type HiitAudience,
+} from "@/lib/hiit-audience";
 import {
   formatAmmanTimeInput,
   HIIT_ROLES,
@@ -115,6 +127,58 @@ function sanitizeDiscordChannel(raw: string): string | null {
   return DISCORD_SNOWFLAKE_RE.test(clean) ? clean : null;
 }
 
+function parseRatingField(raw: FormDataEntryValue | null): number | null | "bad" {
+  const clean = String(raw ?? "").trim();
+  if (!clean) return null;
+  const n = Number(clean);
+  return Number.isInteger(n) && n > 0 && n <= HIIT_RATING_MAX ? n : "bad";
+}
+
+/**
+ * Read the "Who can join" + "Where it shows" settings (#823). Everyone → `{}`.
+ * Handles are resolved to user ids (incl. renamed-handle aliases) so a later CF rename keeps access.
+ */
+async function parseAudienceForm(form: FormData): Promise<{ audience: HiitAudience; placement: ReturnType<typeof normalizeHiitPlacement> } | { error: string }> {
+  const placement = normalizeHiitPlacement(form.get("placement"));
+  if (form.get("audienceMode") !== "some") return { audience: {}, placement };
+
+  const minRating = parseRatingField(form.get("minRating"));
+  const maxRating = parseRatingField(form.get("maxRating"));
+  if (minRating === "bad" || maxRating === "bad") return { error: `Ratings must be whole numbers between 1 and ${HIIT_RATING_MAX}.` };
+  if (minRating !== null && maxRating !== null && minRating > maxRating) return { error: "The lowest rating must be below the highest rating." };
+
+  const batchTokens = String(form.get("batches") ?? "").split(/[\s,]+/).filter(Boolean);
+  const batches = batchTokens.map(Number);
+  if (batches.some((b) => !Number.isInteger(b) || b < 2000 || b > 2100)) return { error: "Batches must be years like 2023, 2024." };
+
+  const handleTokens = [...new Set(String(form.get("people") ?? "").split(/[\s,;]+/).map((h) => h.replace(/^@/, "").trim()).filter(Boolean))];
+  if (handleTokens.length > HIIT_AUDIENCE_MAX_PEOPLE) return { error: `You can hand-pick up to ${HIIT_AUDIENCE_MAX_PEOPLE} people.` };
+  const resolved = handleTokens.length ? await resolveUsersByHandles(handleTokens) : new Map();
+  const unknown = handleTokens.filter((h) => !resolved.has(h.toLowerCase()));
+  if (unknown.length) {
+    const list = unknown.slice(0, 5).map((h) => `@${h}`).join(", ");
+    return { error: `No Arena member found for ${list}${unknown.length > 5 ? ` and ${unknown.length - 5} more` : ""}.` };
+  }
+
+  // Only real member kinds (from the member_kinds table) can be saved.
+  const submittedKinds = [...new Set(form.getAll("memberKinds").map(String))];
+  const kindSlugs = submittedKinds.length ? new Set((await hiitMemberKindOptions()).map((k) => k.slug)) : new Set<string>();
+  const validKinds = submittedKinds.filter((k) => kindSlugs.has(k));
+
+  const audience = normalizeHiitAudience({
+    minRating,
+    maxRating,
+    ratingSource: form.get("ratingSource"),
+    batches,
+    memberKinds: validKinds,
+    // keepUserIds: picked members with no linked handle, carried over from the form (UUIDs re-checked by normalize).
+    userIds: [...[...resolved.values()].map((r) => r.user.id), ...form.getAll("keepUserIds").map(String)],
+    showLocked: form.get("showLocked") === "on",
+  });
+  if (isOpenHiitAudience(audience)) return { error: "Add at least one rule or person, or choose \"Everyone\"." };
+  return { audience, placement };
+}
+
 /** Create a new HIIT edition (draft by default). Global HIIT managers / track trainers only. */
 export async function createEdition(_prev: HiitState, form: FormData): Promise<HiitState> {
   const fg = await guardFeatureWrite("hiit");
@@ -145,6 +209,9 @@ export async function createEdition(_prev: HiitState, form: FormData): Promise<H
   const description = String(form.get("description") ?? "").trim().slice(0, 1500) || null;
   const rawStatus = String(form.get("status") ?? "draft");
   const status = (HIIT_STATUSES as readonly string[]).includes(rawStatus) ? (rawStatus as (typeof HIIT_STATUSES)[number]) : "draft";
+  const visibility = await parseAudienceForm(form);
+  if ("error" in visibility) return { error: visibility.error };
+  const { audience, placement } = visibility;
 
   let createdId: string;
   try {
@@ -161,6 +228,8 @@ export async function createEdition(_prev: HiitState, form: FormData): Promise<H
         dailyRecapEnabled,
         discordChannelId,
         status,
+        audience,
+        placement,
         createdBy: user.id,
       })
       .returning({ id: hiitEditions.id });
@@ -191,7 +260,7 @@ export async function createEdition(_prev: HiitState, form: FormData): Promise<H
       }).catch((e) => console.error("[hiit] discord launch failed:", e));
 
       if (shouldNotifyMembers) {
-        const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actorId);
+        const ids = await filterIdsByHiitAudience((await resolveAudienceIds("all")).filter((uid) => uid !== actorId), audience);
         if (!ids.length) return;
         await notifyMany(ids, {
           category: "events",
@@ -241,11 +310,14 @@ export async function updateEdition(_prev: HiitState, form: FormData): Promise<H
   const description = String(form.get("description") ?? "").trim().slice(0, 1500) || null;
   const discordChannelId = sanitizeDiscordChannel(String(form.get("discordChannelId") ?? ""));
   const dailyRecapEnabled = form.get("dailyRecapEnabled") === "on";
+  const visibility = await parseAudienceForm(form);
+  if ("error" in visibility) return { error: visibility.error };
+  const { audience, placement } = visibility;
 
   await db.transaction(async (tx) => {
     await tx
       .update(hiitEditions)
-      .set({ name, subtitle, description, startsOn, endsOn, unlockTime: rawUnlockTime, discordChannelId, dailyRecapEnabled })
+      .set({ name, subtitle, description, startsOn, endsOn, unlockTime: rawUnlockTime, discordChannelId, dailyRecapEnabled, audience, placement })
       .where(eq(hiitEditions.id, editionId.data));
 
     if (startsOn !== existing.startsOn) {
@@ -310,7 +382,7 @@ export async function setEditionStatus(form: FormData) {
       }).catch((e) => console.error("[hiit] discord launch failed:", e));
 
       if (shouldNotifyMembers) {
-        const ids = (await resolveAudienceIds("all")).filter((uid) => uid !== actorId);
+        const ids = await filterIdsByHiitAudience((await resolveAudienceIds("all")).filter((uid) => uid !== actorId), prev.audience);
         if (!ids.length) return;
         await notifyMany(ids, {
           category: "events",
@@ -963,6 +1035,8 @@ export async function toggleHiitCheck(form: FormData) {
       groupCode: hiitDays.groupCode,
       allowManualCheck: hiitDays.allowManualCheck,
       unlockAtOverride: hiitDays.unlockAtOverride,
+      editionId: hiitEditions.id,
+      editionAudience: hiitEditions.audience,
       editionStatus: hiitEditions.status,
       editionUnlockTime: hiitEditions.unlockTime,
     })
@@ -970,6 +1044,7 @@ export async function toggleHiitCheck(form: FormData) {
     .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
     .where(and(eq(hiitDays.id, dayId.data), isNull(hiitDays.deletedAt), isNull(hiitEditions.deletedAt)));
   if (!row) return;
+  if (!(await canUseHiitEdition(user, { id: row.editionId, audience: row.editionAudience }))) return;
 
   // Enforce unlock gate + manual-check eligibility on the server.
   if (row.editionStatus === "draft") return;
@@ -1015,13 +1090,14 @@ export async function joinHiitEdition(_prev: HiitState, form: FormData): Promise
   if (!editionId.success) return { error: "Invalid edition." };
 
   const [edition] = await db
-    .select({ id: hiitEditions.id, name: hiitEditions.name, status: hiitEditions.status })
+    .select({ id: hiitEditions.id, name: hiitEditions.name, status: hiitEditions.status, audience: hiitEditions.audience })
     .from(hiitEditions)
     .where(and(eq(hiitEditions.id, editionId.data), isNull(hiitEditions.deletedAt)))
     .limit(1);
   if (!edition || edition.status !== "active") {
     return { error: "Only active HIIT campaigns are open to join." };
   }
+  if (!(await canUseHiitEdition(user, edition))) return { error: "This HIIT campaign is for a specific group of members." };
 
   let invitedByUserId: string | null = null;
   const ref = sanitizeRefHandle(String(form.get("ref") ?? ""));
@@ -1068,7 +1144,13 @@ export async function inviteFriendToHiit(_prev: HiitState, form: FormData): Prom
 
   const [edition, resolvedTarget] = await Promise.all([
     db
-      .select({ id: hiitEditions.id, slug: hiitEditions.slug, name: hiitEditions.name, status: hiitEditions.status })
+      .select({
+        id: hiitEditions.id,
+        slug: hiitEditions.slug,
+        name: hiitEditions.name,
+        status: hiitEditions.status,
+        audience: hiitEditions.audience,
+      })
       .from(hiitEditions)
       .where(and(eq(hiitEditions.id, editionId.data), isNull(hiitEditions.deletedAt)))
       .limit(1)
@@ -1083,6 +1165,10 @@ export async function inviteFriendToHiit(_prev: HiitState, form: FormData): Prom
       : null;
   if (!target) return { error: `No Arena member found with handle "${handle}".` };
   if (target.id === user.id) return { error: "You can't invite yourself." };
+  if (!(await canUseHiitEdition(user, edition))) return { error: "This HIIT campaign is for a specific group of members." };
+  if (!(await userMatchesHiitEdition(target.id, edition))) {
+    return { error: `@${target.cfHandle} isn't in this campaign's group, so they can't join it.` };
+  }
 
   const dedupeKey = `hiit:friend:${edition.id}:${user.id}:${target.id}`;
   const [alreadyInApp, alreadyKv] = await Promise.all([
@@ -1132,7 +1218,16 @@ export async function syncHiitSolves(_prev: HiitState, form: FormData): Promise<
   const ran = await refreshMember(user.id, 15_000);
   if (!ran) return { ok: "Already checked moments ago." };
   const parsedEd = uuid.safeParse(form.get("editionId"));
-  const gymAdded = await syncHiitGymSolvesForUser(user.id, parsedEd.success ? parsedEd.data : null).catch(() => 0);
+  let editionId: string | null = null;
+  if (parsedEd.success) {
+    const [ed] = await db
+      .select({ id: hiitEditions.id, audience: hiitEditions.audience })
+      .from(hiitEditions)
+      .where(and(eq(hiitEditions.id, parsedEd.data), isNull(hiitEditions.deletedAt)))
+      .limit(1);
+    if (ed && (await canUseHiitEdition(user, ed))) editionId = ed.id;
+  }
+  const gymAdded = await syncHiitGymSolvesForUser(user.id, editionId).catch(() => 0);
   if (gymAdded > 0 && !isTestUser(user)) {
     const uid = user.id;
     after(async () => {
@@ -1182,6 +1277,7 @@ export async function recordHiitEngagement(input: {
       unlockAtOverride: hiitDays.unlockAtOverride,
       editionStatus: hiitEditions.status,
       unlockTime: hiitEditions.unlockTime,
+      audience: hiitEditions.audience,
     })
     .from(hiitDays)
     .innerJoin(hiitEditions, eq(hiitEditions.id, hiitDays.editionId))
@@ -1189,6 +1285,7 @@ export async function recordHiitEngagement(input: {
     .limit(1);
 
   if (!row || row.editionStatus === "draft") return;
+  if (!(await canUseHiitEdition(user, { id: row.editionId, audience: row.audience }))) return;
   const now = new Date(await serverNow());
   const isFinished = row.editionStatus === "finished";
   if (!isFinished && !isHiitDayUnlockedAt(now, row.day, row.unlockTime, row.unlockAtOverride)) return;

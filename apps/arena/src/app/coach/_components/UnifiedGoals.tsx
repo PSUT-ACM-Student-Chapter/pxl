@@ -321,7 +321,7 @@ function GoalFormBody({
                   <option value="">Active HIIT (auto)</option>
                   {options.hiitEditions.map((ed) => (
                     <option key={ed.id} value={ed.id}>
-                      {ed.name} {ed.totalDays > 0 ? `(${ed.totalDays}d)` : ""}
+                      {`${ed.restricted ? "🔒 " : ""}${ed.name} ${ed.totalDays > 0 ? `(${ed.totalDays}d)` : ""}`}
                     </option>
                   ))}
                 </select>

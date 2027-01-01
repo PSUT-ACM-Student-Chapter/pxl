@@ -22,6 +22,7 @@ import type { CoachingMode, GoalConfig, GoalKind, SoloItemSource, TeamGoalRule, 
 import type { LetterTargets } from "@/lib/coach-stats";
 import type { NotifyPrefs } from "@/lib/notify-rules";
 import type { AudienceRule, FeatureMode, OverrideEffect } from "@pxl/policy";
+import type { HiitAudience, HiitPlacement } from "../lib/hiit-audience";
 import type { FormNudgeRecommendedSnapshot, FormTeamMemberSnapshot } from "../lib/form-nudge-engine";
 import type { FormAnswers, FormBlockTemplateQuestion, FormSchema } from "../lib/form-schema";
 import {
@@ -1900,6 +1901,10 @@ export const hiitEditions = pgTable(
     dailyRecapEnabled: boolean("daily_recap_enabled").notNull().default(false),
     status: text("status").$type<HiitEditionStatus>().notNull().default("draft"),
     discordChannelId: text("discord_channel_id"),
+    // Who may see/join (#823). `{}` = everyone. See `src/lib/hiit-audience.ts`.
+    audience: jsonb("audience").$type<HiitAudience>().notNull().default({}),
+    // Where it is promoted: "featured" (Home + /hiit), "listed" (/hiit only), "unlisted" (link only).
+    placement: text("placement").$type<HiitPlacement>().notNull().default("featured"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

@@ -467,7 +467,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
       : null,
     user && !isContestLockedForUser ? trainingMenu(user.id) : null,
     user && !isContestLockedForUser ? coachingMenu(user.id) : null,
-    !isContestLockedForUser && policy.feature("hiit").visible ? hiitSpotlight(user?.id, false) : null,
+    !isContestLockedForUser && policy.feature("hiit").visible ? hiitSpotlight(user, false) : null,
     user && !policy.can("hiit.manage") && !isContestLockedForUser ? hasHiitEditionRole(user.id).catch(() => false) : false,
     member && !user?.discordId && !discordOAuthReady && !isContestLockedForUser ? getNotifyConfig().catch(() => null) : null,
     user && !policy.can("tournaments.manage") && !isContestLockedForUser ? getTournamentCreatorRoles().catch(() => [] as string[]) : ([] as string[]),

@@ -11,8 +11,10 @@ import { getDiscordConfig, guildTextChannels } from "@/lib/discord";
 import {
   canManageHiit,
   hasGlobalHiitManage,
+  hiitAudienceHandles,
   hiitEditionView,
   hiitMemberHandleSuggestions,
+  hiitMemberKindOptions,
   listEditorInvitesByEdition,
   listEditorsByEdition,
   listSlotClaimsByEdition,
@@ -73,13 +75,15 @@ export default async function HiitManagePage({ searchParams }: PageProps<"/hiit/
     globalLead || selectedIsCoLead ? getDiscordConfig().catch(() => null) : Promise.resolve(null),
   ]);
 
-  const [selectedAnalytics, discordChannels] = await Promise.all([
+  const [selectedAnalytics, discordChannels, memberKinds, audiencePeople] = await Promise.all([
     selectedEntry ? loadHiitEditionAnalytics(selectedEntry.edition.id) : Promise.resolve(null),
     (globalLead || selectedIsCoLead) && discordCfg?.guildId
       ? guildTextChannels(discordCfg.guildId)
           .then((list) => list?.map((c) => ({ id: c.id, name: c.name })) ?? [])
           .catch(() => [])
       : Promise.resolve([]),
+    globalLead || selectedIsCoLead ? hiitMemberKindOptions() : Promise.resolve([]),
+    selectedEntry && selectedIsCoLead ? hiitAudienceHandles(selectedEntry.edition) : Promise.resolve({ handles: [], keepIds: [] }),
   ]);
 
   const countByEdition = new Map(dayCountRows.map((r) => [r.editionId, r.n]));
@@ -156,6 +160,8 @@ export default async function HiitManagePage({ searchParams }: PageProps<"/hiit/
           discordInviteUrl={notifyGlobal.discordInviteUrl ?? null}
           discordChannels={discordChannels}
           memberSuggestions={memberSuggestions}
+          memberKinds={memberKinds}
+          audiencePeople={audiencePeople}
         />
       )}
     </div>

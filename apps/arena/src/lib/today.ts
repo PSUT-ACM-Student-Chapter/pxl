@@ -13,7 +13,7 @@ import { serverNow } from "./clock";
 import { gpPerGitgud, ownedItems, shopCatalog, wallet } from "./shop";
 import { PACKAGE_PRICE, resolvePinnedShopTarget } from "./shop-catalog";
 import { allTracks, nextLectures, trackRecommendations, trainingRoles } from "./tracks";
-import { hiitSpotlight } from "./hiit";
+import { hiitSpotlight, type HiitViewer } from "./hiit";
 import { formatParticipantModeLabel } from "./icpc-registration";
 import { listUpcomingIcpcContestsForUser } from "./icpc-upcoming";
 import { currentStreak } from "./scoring";
@@ -95,6 +95,8 @@ export async function todayFor(
     studentId?: string | null;
     shopVisible?: boolean;
     hiitVisible?: boolean;
+    /** Viewer for HIIT audience rules (the session user). */
+    hiitViewer?: HiitViewer | null;
     pinnedItemId?: string | null;
   } = {},
 ) {
@@ -130,7 +132,7 @@ export async function todayFor(
         ).catch(() => []),
     board("gg-week"),
     semesterPromise.then((semester) => firstSteps(userId, semester.id)),
-    opts.hiitVisible === false ? Promise.resolve(null) : hiitSpotlight(userId),
+    opts.hiitVisible === false ? Promise.resolve(null) : hiitSpotlight(opts.hiitViewer ?? null),
     opts.skipTraining ? Promise.resolve([]) : allTracks(),
     trainingPromise,
     coachingMenu(userId),

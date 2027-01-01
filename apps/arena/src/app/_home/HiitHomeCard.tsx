@@ -21,6 +21,8 @@ export type HiitSpotlightData = {
  * Once solved: collapses to a calm, low-noise green done bar.
  */
 export function HiitHomeCard({ hiit, nowMs }: { hiit: HiitSpotlightData; nowMs: number }) {
+  // Link to this exact edition: several can be live at once (#823).
+  const href = `/hiit?edition=${encodeURIComponent(hiit.slug)}`;
   if (hiit.dayNumber <= 0) {
     return (
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -30,7 +32,7 @@ export function HiitHomeCard({ hiit, nowMs }: { hiit: HiitSpotlightData; nowMs: 
           </p>
           <p className="text-xs text-ink/75">Daily curated problems, progressive hints, and next-day editorials.</p>
         </div>
-        <ButtonLink href="/hiit" variant="primary" size="sm">
+        <ButtonLink href={href} variant="primary" size="sm">
           Preview HIIT <span aria-hidden>→</span>
         </ButtonLink>
       </div>
@@ -48,7 +50,7 @@ export function HiitHomeCard({ hiit, nowMs }: { hiit: HiitSpotlightData; nowMs: 
             · {hiit.solversToday} solver{hiit.solversToday === 1 ? "" : "s"} today
           </span>
         </div>
-        <ButtonLink href="/hiit" variant="ghost" size="sm">
+        <ButtonLink href={href} variant="ghost" size="sm">
           View HIIT <span aria-hidden>→</span>
         </ButtonLink>
       </div>
@@ -79,7 +81,7 @@ export function HiitHomeCard({ hiit, nowMs }: { hiit: HiitSpotlightData; nowMs: 
             : "Be the first to crack today's question!"}
         </p>
       </div>
-      <ButtonLink href="/hiit" variant="primary" size="sm">
+      <ButtonLink href={href} variant="primary" size="sm">
         Solve today&apos;s HIIT <span aria-hidden>▶</span>
       </ButtonLink>
     </div>
