@@ -31,6 +31,7 @@ import {
   formatEventSchedule,
   isUserRegisteredInForm,
 } from "./form-schema";
+import { filterIdsByHiitAudience } from "./hiit";
 import {
   hiitDayDeadlineAt,
   hiitDayUnlockAt,
@@ -524,7 +525,8 @@ async function evalHiitStreakRisk(rule: ReminderRuleRow, now: Date): Promise<num
   // Enrolled audience: explicit `hiit_participants` ∪ members who solved/checked a day during this campaign.
   const enrolledIds = new Set<string>(enrolledRows.map((r) => r.userId));
   for (const set of checksByDay.values()) for (const uid of set) enrolledIds.add(uid);
-  for (const uid of campaignActiveSolvers) enrolledIds.add(uid);
+  // CF solvers outside a restricted edition's audience never joined it, so they get no nudge.
+  for (const uid of await filterIdsByHiitAudience([...campaignActiveSolvers], edition.audience)) enrolledIds.add(uid);
 
   const dayByNumber = new Map(unlockedDays.map((d) => [d.dayNumber, d]));
   const minThreshold = Math.max(0, rule.threshold);

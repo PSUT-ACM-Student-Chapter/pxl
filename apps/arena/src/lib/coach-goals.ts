@@ -28,6 +28,7 @@ import {
   type MemberGoalSnapshot,
 } from "./coach-goals-rules";
 import type { EvaluatedGoalProgress, GoalConfig, GoalKind, TeamGoalRule } from "./coach-goals-types";
+import { isOpenHiitAudience } from "./hiit-audience";
 import { TLE_SHEET } from "./tle-sheet";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,7 +69,7 @@ export async function resolveGoalInputMetadata(input: GoalInputRaw): Promise<Goa
 }
 
 export type GoalFormOptions = {
-  hiitEditions: { id: string; slug: string; name: string; status: string; totalDays: number }[];
+  hiitEditions: { id: string; slug: string; name: string; status: string; totalDays: number; restricted: boolean }[];
   tracks: { id: string; name: string }[];
 };
 
@@ -90,6 +91,7 @@ export async function getGoalFormOptions(): Promise<GoalFormOptions> {
         slug: hiitEditions.slug,
         name: hiitEditions.name,
         status: hiitEditions.status,
+        audience: hiitEditions.audience,
       })
       .from(hiitEditions)
       .where(and(isNull(hiitEditions.deletedAt), ne(hiitEditions.status, "draft")))
@@ -114,8 +116,10 @@ export async function getGoalFormOptions(): Promise<GoalFormOptions> {
   const countByEd = new Map<string, number>(dayCounts.map((d) => [d.editionId, Number(d.n)]));
 
   return {
-    hiitEditions: editions.map((e) => ({
+    hiitEditions: editions.map(({ audience, ...e }) => ({
       ...e,
+      // Rendered as 🔒 in the picker so coaches know only some members can join.
+      restricted: !isOpenHiitAudience(audience),
       totalDays: countByEd.get(e.id) ?? 0,
     })),
     tracks: trackRows,
@@ -188,7 +192,7 @@ async function loadMemberSnapshots(
   const [hiitEdRows, trackProbRows] = await Promise.all([
     needHiit
       ? db
-          .select({ id: hiitEditions.id, slug: hiitEditions.slug, name: hiitEditions.name, status: hiitEditions.status })
+          .select({ id: hiitEditions.id, slug: hiitEditions.slug, name: hiitEditions.name, status: hiitEditions.status, audience: hiitEditions.audience })
           .from(hiitEditions)
           .where(and(isNull(hiitEditions.deletedAt), ne(hiitEditions.status, "draft")))
           .orderBy(desc(hiitEditions.startsOn))
@@ -202,7 +206,12 @@ async function loadMemberSnapshots(
       : Promise.resolve([]),
   ]);
 
-  const activeEdRow = hiitEdRows.find((e) => e.status === "active") ?? hiitEdRows[0] ?? null;
+  // Several editions can be live at once (#823): default to the newest one open to everyone.
+  const activeEdRow =
+    hiitEdRows.find((e) => e.status === "active" && isOpenHiitAudience(e.audience)) ??
+    hiitEdRows.find((e) => e.status === "active") ??
+    hiitEdRows[0] ??
+    null;
   const neededHiitEdIds = needHiit
     ? [
         ...new Set([

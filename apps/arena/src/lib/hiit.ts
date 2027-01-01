@@ -11,6 +11,7 @@ import {
   hiitEditorInvites,
   hiitParticipants,
   hiitSlotClaims,
+  memberKinds,
   problemTries,
   solves,
   users,
@@ -20,6 +21,14 @@ import { cached } from "./cache";
 import * as cf from "./cf";
 import { resolveUserByHandle } from "./cf-handles";
 import { visibleMember } from "./filters";
+import {
+  hiitEditionAccess,
+  isHiitFeatured,
+  isOpenHiitAudience,
+  matchesHiitAudience,
+  type HiitAudienceViewer,
+  type HiitEditionAccess,
+} from "./hiit-audience";
 import {
   bestDayStreak,
   editionTotalSlots,
@@ -123,6 +132,9 @@ type PolicyUserLike = Pick<User, "id" | "email" | "cfHandle" | "kind" | "batch" 
   testExpiresAt?: Date | null;
 };
 
+/** Signed-in viewer for HIIT audience checks (the session `User` row satisfies this). */
+export type HiitViewer = PolicyUserLike & Pick<User, "cfRating" | "arenaRating">;
+
 /** Global HIIT managers: `hiit.manage` capability (admins, heads of training) plus current semester track trainers. */
 export const hasGlobalHiitManage = cache(async (user: PolicyUserLike | null): Promise<boolean> => {
   if (!user || user.testExpiresAt) return false;
@@ -170,29 +182,151 @@ export async function hiitRoleForEdition(user: PolicyUserLike | null, editionId:
   return row?.role ?? null;
 }
 
-/** Public `/hiit` edition list: all active/finished editions plus ONLY draft editions the viewer is authorized to manage. */
-export async function visibleHiitEditionsForUser(user: PolicyUserLike | null) {
-  if (!user) return allHiitEditions(false);
-  if (await hasGlobalHiitManage(user)) return allHiitEditions(true);
-  const [publicEditions, myDrafts] = await Promise.all([
-    allHiitEditions(false),
-    db
-      .select({ edition: hiitEditions })
-      .from(hiitEditionMembers)
-      .innerJoin(hiitEditions, eq(hiitEditions.id, hiitEditionMembers.editionId))
-      .where(and(eq(hiitEditionMembers.userId, user.id), eq(hiitEditions.status, "draft"), isNull(hiitEditions.deletedAt)))
-      .orderBy(desc(hiitEditions.startsOn), desc(hiitEditions.createdAt)),
+/**
+ * Editions that must stay open for this user regardless of audience rules: editions they help run
+ * (Co-Lead/Author) or already joined (so changing the rules never kicks out existing participants).
+ * One indexed UNION query, request-cached.
+ */
+const hiitBypassEditionIds = cache(async (userId: string): Promise<Set<string>> => {
+  const rows = await db.execute<{ id: string }>(sql`
+    select ${hiitEditionMembers.editionId} as id from ${hiitEditionMembers} where ${hiitEditionMembers.userId} = ${userId}
+    union
+    select ${hiitParticipants.editionId} as id from ${hiitParticipants} where ${hiitParticipants.userId} = ${userId}
+  `);
+  return new Set(rows.map((r) => String(r.id)));
+});
+
+function audienceViewer(user: HiitViewer | null): HiitAudienceViewer | null {
+  if (!user || user.testExpiresAt) return null;
+  return { id: user.id, kind: user.kind ?? null, batch: user.batch ?? null, cfRating: user.cfRating ?? null, arenaRating: user.arenaRating ?? null };
+}
+
+type AudienceFields = Pick<HiitEdition, "id" | "audience">;
+
+/**
+ * Per-edition access for `user`. Skips every query when all editions are open to everyone.
+ * `manager` (global HIIT managers) sees everything; pass it when already known to avoid re-checking.
+ */
+export async function hiitAccessFor<E extends AudienceFields>(
+  user: HiitViewer | null,
+  editions: E[],
+  opts: { manager?: boolean } = {},
+): Promise<Map<string, HiitEditionAccess>> {
+  const out = new Map<string, HiitEditionAccess>();
+  const restricted = editions.filter((e) => !isOpenHiitAudience(e.audience));
+  for (const e of editions) out.set(e.id, "open");
+  if (!restricted.length) return out;
+  const viewer = audienceViewer(user);
+  const manager = opts.manager ?? false;
+  // The bypass query only matters for editions whose rules the viewer doesn't meet; most eligible members skip it.
+  const needsBypass = viewer && !manager && restricted.some((e) => !matchesHiitAudience(e.audience, viewer));
+  const bypass = needsBypass ? await hiitBypassEditionIds(viewer.id) : new Set<string>();
+  for (const e of restricted) out.set(e.id, hiitEditionAccess(e, viewer, manager || bypass.has(e.id)));
+  return out;
+}
+
+/** Server-side gate for student actions (join, check, invite, sync): true only when the edition is fully open to `user`. */
+export async function canUseHiitEdition(user: HiitViewer, edition: AudienceFields): Promise<boolean> {
+  if (isOpenHiitAudience(edition.audience)) return true;
+  const manager = await hasGlobalHiitManage(user);
+  return (await hiitAccessFor(user, [edition], { manager })).get(edition.id) === "open";
+}
+
+/** Narrow broadcast recipients (launch notifications, streak nudges) to an edition's audience in one batched query. */
+export async function filterIdsByHiitAudience(ids: string[], audience: HiitEdition["audience"]): Promise<string[]> {
+  if (!ids.length || isOpenHiitAudience(audience)) return ids;
+  const out: string[] = [];
+  // Chunked so a whole-club broadcast never binds thousands of parameters in one query.
+  for (let i = 0; i < ids.length; i += 1000) {
+    const rows = await db
+      .select({ id: users.id, kind: users.kind, batch: users.batch, cfRating: users.cfRating, arenaRating: users.arenaRating })
+      .from(users)
+      .where(inArray(users.id, ids.slice(i, i + 1000)));
+    for (const r of rows) if (matchesHiitAudience(audience, r)) out.push(r.id);
+  }
+  return out;
+}
+
+/** Could `userId` use this edition? Same bypass-then-rules logic as `hiitAccessFor` (e.g. checking an invite target). */
+export async function userMatchesHiitEdition(userId: string, edition: AudienceFields): Promise<boolean> {
+  if (isOpenHiitAudience(edition.audience)) return true;
+  if ((await hiitBypassEditionIds(userId)).has(edition.id)) return true;
+  return (await filterIdsByHiitAudience([userId], edition.audience)).length > 0;
+}
+
+/** Member kinds for the audience picker in /hiit/manage. */
+export async function hiitMemberKindOptions(): Promise<Array<{ slug: string; label: string }>> {
+  return db.select({ slug: memberKinds.slug, label: memberKinds.label }).from(memberKinds).orderBy(asc(memberKinds.label));
+}
+
+/**
+ * Hand-picked people of an edition, for pre-filling the settings form: their Codeforces handles, plus the ids of
+ * picked members with no linked handle (kept via a hidden field so saving never drops them silently).
+ */
+export async function hiitAudienceHandles(edition: Pick<HiitEdition, "audience">): Promise<{ handles: string[]; keepIds: string[] }> {
+  const ids = edition.audience?.userIds ?? [];
+  if (!ids.length) return { handles: [], keepIds: [] };
+  const rows = await db.select({ id: users.id, handle: users.cfHandle }).from(users).where(inArray(users.id, ids));
+  const handleById = new Map(rows.map((r) => [r.id, r.handle]));
+  const handles: string[] = [];
+  const keepIds: string[] = [];
+  for (const id of ids) {
+    const h = handleById.get(id);
+    if (h) handles.push(h);
+    else if (handleById.has(id)) keepIds.push(id); // deleted accounts are dropped
+  }
+  return { handles, keepIds };
+}
+
+export type VisibleHiitEdition = HiitEdition & {
+  /** `open` = full board, `locked` = "🔒 For 1400+" teaser only. Hidden editions are never returned. */
+  access: Exclude<HiitEditionAccess, "hidden">;
+  /** Show in the /hiit editions list? Link-only editions are listed only for their editors, joined members, and managers. */
+  listed: boolean;
+};
+
+/** Public `/hiit` edition list: active/finished editions this viewer may see, plus ONLY draft editions the viewer is authorized to manage. */
+export async function visibleHiitEditionsForUser(user: HiitViewer | null): Promise<VisibleHiitEdition[]> {
+  const manager = user ? await hasGlobalHiitManage(user) : false;
+  let editions: HiitEdition[];
+  if (!user) editions = await allHiitEditions(false);
+  else if (manager) editions = await allHiitEditions(true);
+  else {
+    const [publicEditions, myDrafts] = await Promise.all([
+      allHiitEditions(false),
+      db
+        .select({ edition: hiitEditions })
+        .from(hiitEditionMembers)
+        .innerJoin(hiitEditions, eq(hiitEditions.id, hiitEditionMembers.editionId))
+        .where(and(eq(hiitEditionMembers.userId, user.id), eq(hiitEditions.status, "draft"), isNull(hiitEditions.deletedAt)))
+        .orderBy(desc(hiitEditions.startsOn), desc(hiitEditions.createdAt)),
+    ]);
+    if (!myDrafts.length) editions = publicEditions;
+    else {
+      const combined = [...myDrafts.map((r) => r.edition), ...publicEditions];
+      const seen = new Set<string>();
+      editions = combined
+        .filter((e) => {
+          if (seen.has(e.id)) return false;
+          seen.add(e.id);
+          return true;
+        })
+        .sort((a, b) => b.startsOn.localeCompare(a.startsOn) || b.createdAt.getTime() - a.createdAt.getTime());
+    }
+  }
+
+  const needsBypass = Boolean(user) && !manager && editions.some((e) => e.placement === "unlisted");
+  const [access, bypass] = await Promise.all([
+    hiitAccessFor(user, editions, { manager }),
+    needsBypass && user ? hiitBypassEditionIds(user.id) : Promise.resolve(new Set<string>()),
   ]);
-  if (!myDrafts.length) return publicEditions;
-  const combined = [...myDrafts.map((r) => r.edition), ...publicEditions];
-  const seen = new Set<string>();
-  return combined
-    .filter((e) => {
-      if (seen.has(e.id)) return false;
-      seen.add(e.id);
-      return true;
-    })
-    .sort((a, b) => b.startsOn.localeCompare(a.startsOn) || b.createdAt.getTime() - a.createdAt.getTime());
+  const out: VisibleHiitEdition[] = [];
+  for (const e of editions) {
+    const a = access.get(e.id) ?? "hidden";
+    if (a === "hidden") continue;
+    out.push({ ...e, access: a, listed: e.placement !== "unlisted" || manager || bypass.has(e.id) || e.status === "draft" });
+  }
+  return out;
 }
 
 /** All HIIT editions this user may manage in `/hiit/manage`, paired with their effective role. */
@@ -221,14 +355,13 @@ export async function allHiitEditions(includeDrafts = false) {
     .orderBy(desc(hiitEditions.startsOn), desc(hiitEditions.createdAt));
 }
 
-export async function activeHiitEdition() {
-  const [row] = await db
+/** All live editions, newest first (several can run at once, e.g. a beginner and an advanced track). */
+export async function activeHiitEditions() {
+  return db
     .select()
     .from(hiitEditions)
     .where(and(eq(hiitEditions.status, "active"), isNull(hiitEditions.deletedAt)))
-    .orderBy(desc(hiitEditions.startsOn))
-    .limit(1);
-  return row ?? null;
+    .orderBy(desc(hiitEditions.startsOn), desc(hiitEditions.createdAt));
 }
 
 export async function hiitEditionBySlug(slug: string) {
@@ -236,13 +369,15 @@ export async function hiitEditionBySlug(slug: string) {
   return row ?? null;
 }
 
-const loadActiveHiitSpotlightBase = cached(
+// Shared (viewer-independent) cache of every live FEATURED edition + its days; audience filtering happens per request.
+const loadActiveHiitSpotlightBases = cached(
   async () => {
-    const edition = await activeHiitEdition();
-    if (!edition) return null;
+    const editions = (await activeHiitEditions()).filter((e) => isHiitFeatured(e.placement));
+    if (!editions.length) return [];
     const days = await db
       .select({
         id: hiitDays.id,
+        editionId: hiitDays.editionId,
         dayNumber: hiitDays.dayNumber,
         day: hiitDays.day,
         title: hiitDays.title,
@@ -251,25 +386,39 @@ const loadActiveHiitSpotlightBase = cached(
         unlockAtOverride: hiitDays.unlockAtOverride,
       })
       .from(hiitDays)
-      .where(and(eq(hiitDays.editionId, edition.id), isNull(hiitDays.deletedAt)))
+      .where(and(inArray(hiitDays.editionId, editions.map((e) => e.id)), isNull(hiitDays.deletedAt)))
       .orderBy(asc(hiitDays.dayNumber));
-    return {
+    return editions.map((edition) => ({
+      id: edition.id,
+      audience: edition.audience,
       slug: edition.slug,
       name: edition.name,
       subtitle: edition.subtitle,
       startsOn: edition.startsOn,
       endsOn: edition.endsOn,
       unlockTime: edition.unlockTime,
-      days,
-    };
+      days: days.filter((d) => d.editionId === edition.id),
+    }));
   },
-  ["arena:hiit-spotlight"],
+  ["arena:hiit-spotlight-v2"],
   { revalidate: 120, tags: ["hiit"] },
 );
 
-/** Active HIIT edition's latest unlocked day (reuses 120s cached edition/day query). */
+/** Newest featured live edition this viewer may fully see (anonymous viewers only get editions open to everyone). */
+async function spotlightBaseFor(viewer: HiitViewer | null) {
+  const bases = await loadActiveHiitSpotlightBases();
+  if (!bases.length) return null;
+  const access = await hiitAccessFor(viewer, bases);
+  // No global-manager check here: this runs in RootLayout on every page. Managers reach restricted editions via /hiit.
+  return bases.find((b) => access.get(b.id) === "open") ?? null;
+}
+
+/**
+ * Latest unlocked day of the newest featured edition open to EVERYONE. Feeds the shared Home "popular" strip,
+ * which is cached across viewers, so restricted editions never appear there.
+ */
 export async function activeHiitDaySnapshot(now: Date = new Date()) {
-  const base = await loadActiveHiitSpotlightBase();
+  const base = (await loadActiveHiitSpotlightBases()).find((b) => isOpenHiitAudience(b.audience));
   if (!base) return null;
   const current = base.days.filter((d) => isHiitDayUnlockedAt(now, d.day, base.unlockTime, d.unlockAtOverride)).at(-1) ?? null;
   if (!current) return null;
@@ -298,12 +447,14 @@ const countHiitDaySolvers = cached(
 
 /**
  * Compact active HIIT summary for the Home page spotlight and top navigation dot.
+ * Only FEATURED editions the viewer may see are shown (listed / link-only editions live on /hiit).
  * Pass `includeStats = false` (e.g. from `RootLayout`) to run only a single-day `EXISTS` check
  * and skip `solversToday` + multi-day streak queries on non-Home pages.
  */
-export const hiitSpotlight = cache(async (userId?: string | null, includeStats = true) => {
-  const base = await loadActiveHiitSpotlightBase();
+export const hiitSpotlight = cache(async (viewer: HiitViewer | null, includeStats = true) => {
+  const base = await spotlightBaseFor(viewer);
   if (!base) return null;
+  const userId = viewer?.id ?? null;
   const now = new Date();
   const totalSlots = editionTotalSlots(base.startsOn, base.endsOn);
   const unlocked = base.days.filter((d) => isHiitDayUnlockedAt(now, d.day, base.unlockTime, d.unlockAtOverride));
@@ -1048,7 +1199,10 @@ export async function syncHiitGymSolvesForUser(userId: string, editionId?: strin
         .limit(1);
       edition = row ?? null;
     } else {
-      edition = await activeHiitEdition();
+      // Prefer a live edition they already joined or help run (bypasses audience rules), else the newest one they qualify for.
+      // One edition per run keeps the strict 4-call Codeforces cap.
+      const [live, bypass] = await Promise.all([activeHiitEditions(), hiitBypassEditionIds(u.id)]);
+      edition = live.find((e) => bypass.has(e.id)) ?? live.find((e) => matchesHiitAudience(e.audience, u)) ?? null;
     }
     if (!edition) return 0;
     const now = new Date();
