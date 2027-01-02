@@ -464,8 +464,7 @@ func (r *Relay) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (r *Relay) handleStream(w http.ResponseWriter, req *http.Request) {
 	r.applyCORS(w)
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
@@ -497,12 +496,20 @@ func (r *Relay) handleStream(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
+	rc := http.NewResponseController(w)
+	setWriteDeadline := func() {
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	}
+
 	readyFrame := fmt.Sprintf("retry: 3000\nevent: ready\ndata: {\"ok\":true,\"relay\":true,\"contestSlug\":%q,\"serverNowMs\":%d}\n\n",
 		r.cfg.ContestSlug, time.Now().UnixMilli())
+	setWriteDeadline()
 	if _, err := io.WriteString(w, readyFrame); err != nil {
 		return
 	}
-	flusher.Flush()
+	if err := rc.Flush(); err != nil {
+		return
+	}
 
 	keepalive := time.NewTicker(keepaliveInterval)
 	defer keepalive.Stop()
@@ -512,15 +519,21 @@ func (r *Relay) handleStream(w http.ResponseWriter, req *http.Request) {
 		case <-req.Context().Done():
 			return
 		case frame := <-ch:
+			setWriteDeadline()
 			if _, err := w.Write(frame); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		case <-keepalive.C:
+			setWriteDeadline()
 			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := rc.Flush(); err != nil {
+				return
+			}
 		}
 	}
 }

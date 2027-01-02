@@ -144,8 +144,21 @@ func NewEngine(store *cas.Store, requestedMode string, slots int) (*Engine, erro
 		freeBox:       make(chan int, boxCount),
 		compileLocks:  make(map[string]*compileLockEntry),
 	}
+	boxOffset := 0
+	maxOffset := 999 - boxCount
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if raw := strings.TrimSpace(os.Getenv("PXL_BOX_ID_OFFSET")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			if v > maxOffset {
+				v = maxOffset
+			}
+			boxOffset = v
+		}
+	}
 	for i := 0; i < boxCount; i++ {
-		boxID := i + 1
+		boxID := boxOffset + i + 1
 		if mode == "linux_isolate" {
 			// Best-effort cleanup of any stale boxes left behind by an earlier crash.
 			_ = exec.Command(isolatePath, "--cg", fmt.Sprintf("--box-id=%d", boxID), "--cleanup").Run()
@@ -469,7 +482,7 @@ func (e *Engine) compileInIsolate(ctx context.Context, lang, sourceCode, stageDi
 		"--wall-time=20",
 		"--cg-mem=1048576", // 1 GiB compile memory ceiling
 		"--processes=64",
-		"--fsize=131072", // 128 MiB max output binary size
+		"--fsize=49152", // 48 MiB max output binary size (prevents Live USB tmpfs ENOSPC)
 		"--dir=/etc/alternatives:maybe",
 		"--env=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 	}
@@ -640,6 +653,11 @@ func (e *Engine) Run(ctx context.Context, spec RunSpec) (*RunResult, error) {
 		localLimitMs = 200
 	}
 
+	if e.casStore != nil && spec.Artifact.Dir != "" {
+		e.casStore.AcquireCompileDir(spec.Artifact.Dir)
+		defer e.casStore.ReleaseCompileDir(spec.Artifact.Dir)
+	}
+
 	if e.mode == "linux_isolate" {
 		return e.runIsolate(ctx, spec, localLimitMs)
 	}
@@ -752,7 +770,7 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 	var stdoutBuf *limitedBuffer
 	var stdoutFile *limitedFileWriter
 	if spec.StdoutPath != "" {
-		fw, fErr := newLimitedFileWriter(spec.StdoutPath, outCap)
+		fw, fErr := newLimitedFileWriter(spec.StdoutPath, outCap, cancel)
 		if fErr != nil {
 			return nil, fErr
 		}
@@ -760,7 +778,7 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 		defer stdoutFile.Close()
 		cmd.Stdout = stdoutFile
 	} else {
-		stdoutBuf = &limitedBuffer{max: int(outCap)}
+		stdoutBuf = &limitedBuffer{max: int(outCap), onTruncate: cancel}
 		cmd.Stdout = stdoutBuf
 	}
 	stderrBuf := &limitedBuffer{max: 16 * 1024}
@@ -776,11 +794,6 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 		return nil, ctx.Err()
 	}
 
-	meta, metaOk := parseIsolateMeta(metaPath)
-	if !metaOk {
-		return nil, fmt.Errorf("isolate produced no metadata (err=%v)", runErr)
-	}
-
 	var stdoutStr string
 	var truncated bool
 	if stdoutFile != nil {
@@ -788,6 +801,19 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 	} else {
 		stdoutStr = stdoutBuf.String()
 		truncated = stdoutBuf.truncated
+	}
+
+	meta, metaOk := parseIsolateMeta(metaPath)
+	if !metaOk {
+		if truncated {
+			return &RunResult{
+				Verdict:   "OLE",
+				Stdout:    stdoutStr,
+				Stderr:    stderrBuf.String(),
+				Truncated: true,
+			}, nil
+		}
+		return nil, fmt.Errorf("isolate produced no metadata (err=%v)", runErr)
 	}
 
 	res := &RunResult{
@@ -799,6 +825,11 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 		Stdout:    stdoutStr,
 		Stderr:    stderrBuf.String(),
 		Truncated: truncated,
+	}
+
+	if truncated {
+		res.Verdict = "OLE"
+		return res, nil
 	}
 
 	switch meta.status {
@@ -818,9 +849,7 @@ func (e *Engine) runIsolate(ctx context.Context, spec RunSpec, localLimitMs int)
 	case "XX":
 		return nil, fmt.Errorf("isolate internal error: %s", meta.message)
 	default:
-		if truncated {
-			res.Verdict = "OLE"
-		} else if res.ExitCode != 0 {
+		if res.ExitCode != 0 {
 			res.Verdict = "RTE"
 		}
 	}
@@ -859,7 +888,7 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 	var stdoutBuf *limitedBuffer
 	var stdoutFile *limitedFileWriter
 	if spec.StdoutPath != "" {
-		fw, fErr := newLimitedFileWriter(spec.StdoutPath, minInt64(spec.OutputCapBytes, DefaultOutputCapBytes))
+		fw, fErr := newLimitedFileWriter(spec.StdoutPath, minInt64(spec.OutputCapBytes, DefaultOutputCapBytes), cancel)
 		if fErr != nil {
 			return nil, fErr
 		}
@@ -867,7 +896,7 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 		defer stdoutFile.Close()
 		cmd.Stdout = stdoutFile
 	} else {
-		stdoutBuf = &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, 8*1024*1024))}
+		stdoutBuf = &limitedBuffer{max: int(minInt64(spec.OutputCapBytes, 8*1024*1024)), onTruncate: cancel}
 		cmd.Stdout = stdoutBuf
 	}
 	stderrBuf := &limitedBuffer{max: 16 * 1024}
@@ -904,6 +933,10 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 		Truncated: truncated,
 	}
 
+	if truncated {
+		res.Verdict = "OLE"
+		return res, nil
+	}
 	if runCtx.Err() == context.DeadlineExceeded {
 		res.Verdict = "TLE"
 		res.ExitCode = 124
@@ -919,9 +952,6 @@ func (e *Engine) runProcessDev(ctx context.Context, spec RunSpec, localLimitMs i
 		}
 		res.Verdict = "RTE"
 		return res, nil
-	}
-	if truncated {
-		res.Verdict = "OLE"
 	}
 	return res, nil
 }
@@ -1042,13 +1072,15 @@ func parseIsolateMeta(path string) (isolateMeta, bool) {
 }
 
 type limitedBuffer struct {
-	buf       bytes.Buffer
-	max       int
-	truncated bool
+	buf        bytes.Buffer
+	max        int
+	truncated  bool
+	onTruncate func()
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
+	wasTruncated := l.truncated
 	if l.buf.Len() < l.max {
 		rem := l.max - l.buf.Len()
 		if len(p) > rem {
@@ -1060,6 +1092,9 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	} else if len(p) > 0 {
 		l.truncated = true
 	}
+	if l.truncated && !wasTruncated && l.onTruncate != nil {
+		l.onTruncate()
+	}
 	return n, nil
 }
 
@@ -1068,31 +1103,37 @@ func (l *limitedBuffer) String() string { return l.buf.String() }
 // limitedFileWriter streams child stdout into a host-side file through a 64 KiB buffer
 // while strictly capping bytes written to `max` and flagging OLE truncation cleanly.
 type limitedFileWriter struct {
-	file      *os.File
-	bw        *bufio.Writer
-	max       int64
-	written   int64
-	truncated bool
-	closed    bool
+	file       *os.File
+	bw         *bufio.Writer
+	max        int64
+	written    int64
+	truncated  bool
+	closed     bool
+	onTruncate func()
 }
 
-func newLimitedFileWriter(path string, max int64) (*limitedFileWriter, error) {
+func newLimitedFileWriter(path string, max int64, onTruncate func()) (*limitedFileWriter, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	return &limitedFileWriter{
-		file: f,
-		bw:   bufio.NewWriterSize(f, 64*1024),
-		max:  max,
+		file:       f,
+		bw:         bufio.NewWriterSize(f, 64*1024),
+		max:        max,
+		onTruncate: onTruncate,
 	}, nil
 }
 
 func (l *limitedFileWriter) Write(p []byte) (int, error) {
 	origLen := len(p)
+	wasTruncated := l.truncated
 	if l.written >= l.max {
 		if origLen > 0 {
 			l.truncated = true
+			if !wasTruncated && l.onTruncate != nil {
+				l.onTruncate()
+			}
 		}
 		return origLen, nil
 	}
@@ -1108,6 +1149,9 @@ func (l *limitedFileWriter) Write(p []byte) (int, error) {
 		if err != nil {
 			return n, err
 		}
+	}
+	if l.truncated && !wasTruncated && l.onTruncate != nil {
+		l.onTruncate()
 	}
 	return origLen, nil
 }

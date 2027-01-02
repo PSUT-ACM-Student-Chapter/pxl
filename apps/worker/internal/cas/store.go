@@ -95,6 +95,9 @@ type Store struct {
 
 	mu           sync.RWMutex
 	warmManifest []string
+
+	activeCompileMu   sync.Mutex
+	activeCompileRefs map[string]int
 }
 
 // Open initializes a local CAS directory with 0700 permissions to isolate secret testcases
@@ -111,13 +114,14 @@ func Open(rootDir string, maxBytes int64) (*Store, error) {
 		maxBytes = DefaultMaxBytes
 	}
 	s := &Store{
-		rootDir:         abs,
-		objectsRoot:     filepath.Join(abs, "objects", "sha256"),
-		tmpDir:          filepath.Join(abs, "tmp"),
-		compileCacheDir: filepath.Join(abs, "compile-cache"),
-		maxBytes:        maxBytes,
-		index:           make(map[Digest]*casEntry, 256),
-		pinned:          make(map[Digest]struct{}),
+		rootDir:           abs,
+		objectsRoot:       filepath.Join(abs, "objects", "sha256"),
+		tmpDir:            filepath.Join(abs, "tmp"),
+		compileCacheDir:   filepath.Join(abs, "compile-cache"),
+		maxBytes:          maxBytes,
+		index:             make(map[Digest]*casEntry, 256),
+		pinned:            make(map[Digest]struct{}),
+		activeCompileRefs: make(map[string]int),
 	}
 	for _, d := range []string{s.rootDir, s.objectsRoot, s.tmpDir, s.compileCacheDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -128,6 +132,33 @@ func Open(rootDir string, maxBytes int64) (*Store, error) {
 		return nil, fmt.Errorf("hydrate cas index: %w", err)
 	}
 	return s, nil
+}
+
+// AcquireCompileDir pins a compile-cache directory in memory while a sandbox run is executing
+// so background LRU pruning can never evict an artifact mid-job.
+func (s *Store) AcquireCompileDir(dir string) {
+	if s == nil || dir == "" {
+		return
+	}
+	clean := filepath.Clean(dir)
+	s.activeCompileMu.Lock()
+	s.activeCompileRefs[clean]++
+	s.activeCompileMu.Unlock()
+}
+
+// ReleaseCompileDir decrements the active refcount for a compile-cache directory.
+func (s *Store) ReleaseCompileDir(dir string) {
+	if s == nil || dir == "" {
+		return
+	}
+	clean := filepath.Clean(dir)
+	s.activeCompileMu.Lock()
+	if n := s.activeCompileRefs[clean]; n <= 1 {
+		delete(s.activeCompileRefs, clean)
+	} else {
+		s.activeCompileRefs[clean] = n - 1
+	}
+	s.activeCompileMu.Unlock()
 }
 
 func (s *Store) hydrateIndex() error {
@@ -889,11 +920,20 @@ func (s *Store) pruneLRUWithPolicy(minEvictAge, studentCompileTTL, overBudgetCom
 		if freshDir, sErr := os.Stat(d.path); sErr != nil || freshDir.ModTime().After(cutoff) {
 			return false
 		}
-		// Atomic rename into tmp/ before RemoveAll so concurrent readers never see half-deleted artifacts.
+		// Hold activeCompileMu across the active-ref check and fast atomic rename so a concurrent
+		// AcquireCompileDir in Engine.Run / RunCustomChecker can never race with eviction.
+		clean := filepath.Clean(d.path)
 		var rnd [6]byte
 		_, _ = rand.Read(rnd[:])
 		evictPath := filepath.Join(s.tmpDir, fmt.Sprintf("evict-%s", hex.EncodeToString(rnd[:])))
-		if err := os.Rename(d.path, evictPath); err == nil {
+		s.activeCompileMu.Lock()
+		if s.activeCompileRefs[clean] > 0 {
+			s.activeCompileMu.Unlock()
+			return false
+		}
+		renameErr := os.Rename(d.path, evictPath)
+		s.activeCompileMu.Unlock()
+		if renameErr == nil {
 			_ = removeTreeWritable(evictPath)
 			compileTotal -= d.size
 			removed++
