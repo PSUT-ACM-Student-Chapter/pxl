@@ -120,4 +120,33 @@ describe("lan-profile", () => {
     assert.equal(isPathAllowedInLanProfile("/icpc/seat-maps/abc", "psut-2026"), false);
     assert.equal(isPathAllowedInLanProfile("/api/icpc/pc2/export", "psut-2026"), false);
   });
+
+  it("shouldUseSecureCookies protects cloud prod while allowing Portable LAN HTTP mode", async () => {
+    const { shouldUseSecureCookies } = await import("./lan-profile");
+    assert.equal(shouldUseSecureCookies({ NODE_ENV: "development" }), false);
+    assert.equal(shouldUseSecureCookies({ NODE_ENV: "production" }), true);
+    // Cloud prod cannot be weakened even if ALLOW_INSECURE_LAN_COOKIES=1 is set
+    assert.equal(
+      shouldUseSecureCookies({ NODE_ENV: "production", ALLOW_INSECURE_LAN_COOKIES: "1" }),
+      true,
+    );
+    assert.equal(
+      shouldUseSecureCookies({ NODE_ENV: "production", ARENA_PROFILE: "judge-portal", ALLOW_INSECURE_LAN_COOKIES: "1" }),
+      true,
+    );
+    // LAN profile over HTTPS stays Secure=true
+    assert.equal(
+      shouldUseSecureCookies({ NODE_ENV: "production", ARENA_PROFILE: "lan-contest", NEXT_PUBLIC_SITE_URL: "https://lan.psutacm.com" }),
+      true,
+    );
+    // Portable LAN over plain HTTP sets Secure=false so remote lab browsers accept login cookies
+    assert.equal(
+      shouldUseSecureCookies({ NODE_ENV: "production", ARENA_PROFILE: "lan-contest", ALLOW_INSECURE_LAN_COOKIES: "1" }),
+      false,
+    );
+    assert.equal(
+      shouldUseSecureCookies({ NODE_ENV: "production", ARENA_PROFILE: "lan-contest", NEXT_PUBLIC_SITE_URL: "http://10.0.0.5:3000" }),
+      false,
+    );
+  });
 });

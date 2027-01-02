@@ -13,6 +13,7 @@ import { batchFromStudentEmail, STUDENT_DOMAIN } from "./batch";
 import { hmac } from "./crypto";
 import { extractStudentIdFromEmail } from "./form-schema";
 import { isAllowedDuringIcpcContest } from "./icpc-rules";
+import { shouldUseSecureCookies } from "./lan-profile";
 
 export { STUDENT_DOMAIN };
 
@@ -108,7 +109,7 @@ export async function requireDeveloper() {
 
 const cookieOpts = (maxAge: number) => ({
   httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
+  secure: shouldUseSecureCookies(),
   sameSite: "lax" as const,
   maxAge,
   path: "/",

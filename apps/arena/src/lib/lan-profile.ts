@@ -30,6 +30,25 @@ export function isJudgePortalProfile(
   return getArenaRuntimeProfile(env) === "judge-portal";
 }
 
+/**
+ * Whether auth/session cookies should include the `Secure` attribute.
+ * Always `true` in production EXCEPT when explicitly running Slim/Portable LAN
+ * (`ARENA_PROFILE=lan-contest`) over plain HTTP (`ALLOW_INSECURE_LAN_COOKIES=1`
+ * or `NEXT_PUBLIC_SITE_URL` starting with `http://`).
+ */
+export function shouldUseSecureCookies(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (env.NODE_ENV !== "production") return false;
+  if (isLanContestProfile(env)) {
+    const allowInsecure = env.ALLOW_INSECURE_LAN_COOKIES?.trim().toLowerCase();
+    if (allowInsecure === "1" || allowInsecure === "true") return false;
+    const siteUrl = env.NEXT_PUBLIC_SITE_URL?.trim().toLowerCase() ?? "";
+    if (siteUrl.startsWith("http://")) return false;
+  }
+  return true;
+}
+
 export function normalizeHostname(rawHost: string | null | undefined): string | null {
   if (!rawHost) return null;
   // Use the rightmost entry if a reverse proxy appended to a header chain (never trust client-prepended values).

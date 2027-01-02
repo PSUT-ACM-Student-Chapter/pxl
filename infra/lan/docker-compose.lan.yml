@@ -97,6 +97,7 @@ services:
       - lan_caddy_config:/config
 
   cluster-sync:
+    image: pxl-cluster-sync:local
     build:
       context: ../../apps/worker
       dockerfile: Dockerfile

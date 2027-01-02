@@ -627,6 +627,55 @@ type PairResponse struct {
 
 // ValidateArenaURL validates a worker's Arena base URL (strictly http/https, non-empty host,
 // no embedded credentials, query string, or fragment, and blocks cloud metadata / link-local IPs).
+var awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
+
+func isBlockedArenaIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	return awsIPv6IMDS != nil && ip.Equal(awsIPv6IMDS)
+}
+
+func safePairDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isBlockedArenaIP(ip) {
+			return nil, fmt.Errorf("pairing target IP %s is blocked", ip.String())
+		}
+		var d net.Dialer
+		d.Timeout = 10 * time.Second
+		return d.DialContext(ctx, network, addr)
+	}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var allowed net.IP
+	for _, entry := range ips {
+		if isBlockedArenaIP(entry.IP) {
+			return nil, fmt.Errorf("pairing target %q resolved to blocked IP %s", host, entry.IP.String())
+		}
+		if allowed == nil {
+			allowed = entry.IP
+		}
+	}
+	if allowed == nil {
+		return nil, fmt.Errorf("no IP addresses resolved for %q", host)
+	}
+	var d net.Dialer
+	d.Timeout = 10 * time.Second
+	return d.DialContext(ctx, network, net.JoinHostPort(allowed.String(), port))
+}
+
 func ValidateArenaURL(raw string) (string, error) {
 	base := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if base == "" {
@@ -641,7 +690,7 @@ func ValidateArenaURL(raw string) (string, error) {
 	}
 	hostname := strings.Trim(strings.ToLower(parsed.Hostname()), "[]")
 	if ip := net.ParseIP(hostname); ip != nil {
-		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || hostname == "fd00:ec2::254" {
+		if isBlockedArenaIP(ip) {
 			return "", fmt.Errorf("arena URL host %q is not allowed", hostname)
 		}
 	}
@@ -673,8 +722,11 @@ func PairWithCode(ctx context.Context, arenaBaseURL, code, workerName string) (*
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = safePairDialContext
 	httpCli := &http.Client{
-		Timeout: 15 * time.Second,
+		Timeout:   15 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
