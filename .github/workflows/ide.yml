@@ -24,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "apps/ide/**"
+      - "apps/extension/**"
       - "packages/pxl-ui/**"
       - "packages/pxl-auth/**"
       - "packages/pxl-policy/**"

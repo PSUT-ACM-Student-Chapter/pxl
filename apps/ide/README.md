@@ -14,6 +14,7 @@ A free online compiler and collaborative coding workspace for **C++ 20, Java 21,
 ## Features & How It Works
 
 - **Editor & layout (`src/app/Compiler.tsx`, `src/components/Editor.tsx`):** Next.js 16 standalone app served by a custom Node HTTP + WebSocket server (`server.mjs`), with a CodeMirror 6 editor (plus optional Vim mode), virtual folders, collapsible/resizable File Explorer, file tabs, language picker (C++ 20, Java 21, Python 3), stdin/expected I/O with line-by-line diff (`OutputDiff.tsx`), and clickable compiler/runtime diagnostics (`src/lib/ide-diagnostics.ts`).
+- **Codeforces sample tests (`src/components/SampleTests.tsx`):** the [Chrome extension](../extension/README.md) opens a problem with all its samples; run them together or click one to load it. They stay in this browser.
 - **Browser-local files, optional Arena Cloud Sync & 30-day Trash:** Anonymous visitors keep everything in `localStorage` (up to `50` files / `30` trash items, limits shared via `IDE_WORKSPACE_LIMITS` in `@pxl/ide-protocol/workspace`). Signed-in PXL Arena members automatically sync files, folders, templates, history, and trash across devices via Arena's `GET/PUT/PATCH /api/ide/workspace` with gzip compression and optimistic-concurrency `409` conflict merging.
 - **Snapshot links & Live Collaborative Rooms (`/r/[id]`):**
   - **Snapshot Share (`Alt+S`):** Packs a file into the URL `#hash` (deflate + base64url, `src/lib/share.ts`) so nothing leaves the browser.

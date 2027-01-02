@@ -110,11 +110,12 @@ export default async function Home() {
           studentId: user!.studentId,
           shopVisible: Boolean(shopGate?.visible),
           hiitVisible,
+          hiitViewer: user,
           pinnedItemId: user!.shopPrefs?.pinnedItemId ?? null,
         })
       : null,
     isVerifiedMember ? 0 : memberCount(),
-    isVerifiedMember || !hiitVisible ? null : hiitSpotlight(user?.id),
+    isVerifiedMember || !hiitVisible ? null : hiitSpotlight(user),
     isVerifiedMember ? [] : allTracks(),
     needsOnboarding
       ? Promise.all([

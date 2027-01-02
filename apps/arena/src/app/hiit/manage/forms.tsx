@@ -12,12 +12,13 @@ import { formatAmmanTimeInput, HIIT_STATUSES } from "@/lib/hiit-rules";
 import type { AudienceReach } from "@/lib/notify-rules";
 import { hintsText } from "@/lib/track-input";
 import { createEdition, updateEdition, updateHiitDay, type HiitState } from "../actions";
+import { AudienceFields, type AudiencePeople, type MemberKindOption } from "./AudienceFields";
 
 export type DiscordChannelOption = { id: string; name: string };
 
 const STATUS_OPTION_LABEL = {
   draft: "Draft (hidden from students)",
-  active: "Active (live on /hiit & Home)",
+  active: "Active (live for its audience)",
   finished: "Finished (archived)",
 } as const;
 
@@ -27,12 +28,14 @@ export function CreateEditionForm({
   memberReach,
   discordInviteUrl,
   discordChannels = [],
+  memberKinds = [],
 }: {
   defaultStart: string;
   defaultEnd: string;
   memberReach?: AudienceReach | null;
   discordInviteUrl?: string | null;
   discordChannels?: DiscordChannelOption[];
+  memberKinds?: MemberKindOption[];
 }) {
   const [state, action, pending] = useActionState<HiitState, FormData>(createEdition, undefined);
   const { ref, onSubmit } = useKeptForm(action, state);
@@ -77,7 +80,7 @@ export function CreateEditionForm({
         </div>
         <div>
           <label className="label block" htmlFor="hiit-discord">
-            Discord drop channel <span className="font-normal normal-case text-ink/70">(optional)</span>
+            Discord drop channel <span className="font-normal normal-case text-ink/70">(optional; everyone in that channel sees the drops)</span>
           </label>
           {discordChannels.length > 0 ? (
             <select id="hiit-discord" name="discordChannelId" defaultValue="" className="field mt-1">
@@ -97,12 +100,17 @@ export function CreateEditionForm({
         <textarea id="hiit-desc" name="description" rows={2} maxLength={1500} placeholder="14 days of curated problems to build your daily habit…" className="field mt-1" />
       </div>
 
+      <div className="border-t-2 border-line/15 pt-4">
+        <AudienceFields idPrefix="hiit-new" memberKinds={memberKinds} />
+      </div>
+
       <div className="space-y-2">
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" name="dailyRecapEnabled" /> Include yesterday&apos;s solver recap &amp; editorial link in daily Discord drops
         </label>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" name="notifyMembers" checked={notifyOn} onChange={(e) => setNotifyOn(e.target.checked)} /> Notify members when created as Active
+          <span className="text-ink/70">(only its audience)</span>
         </label>
       </div>
 
@@ -127,9 +135,13 @@ export function CreateEditionForm({
 export function EditionSettingsForm({
   edition,
   discordChannels = [],
+  memberKinds = [],
+  audiencePeople,
 }: {
   edition: HiitEdition;
   discordChannels?: DiscordChannelOption[];
+  memberKinds?: MemberKindOption[];
+  audiencePeople?: AudiencePeople;
 }) {
   const [state, action, pending] = useActionState<HiitState, FormData>(updateEdition, undefined);
   const { ref, onSubmit } = useKeptForm(action, state, true);
@@ -169,7 +181,7 @@ export function EditionSettingsForm({
 
       <div>
         <label className="label block" htmlFor={`es-discord-${edition.id}`}>
-          Discord auto-post channel <span className="font-normal normal-case text-ink/70">(launch &amp; daily drops)</span>
+          Discord auto-post channel <span className="font-normal normal-case text-ink/70">(launch &amp; daily drops; everyone in that channel sees them)</span>
         </label>
         {discordChannels.length > 0 ? (
           <select id={`es-discord-${edition.id}`} name="discordChannelId" defaultValue={edition.discordChannelId ?? ""} className="field mt-1 w-full">
@@ -197,6 +209,17 @@ export function EditionSettingsForm({
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" name="dailyRecapEnabled" defaultChecked={edition.dailyRecapEnabled} /> Include yesterday&apos;s solver recap &amp; editorial link in daily Discord drops
       </label>
+
+      <div className="border-t-2 border-line/15 pt-4">
+        <AudienceFields
+          idPrefix={`es-${edition.id}`}
+          audience={edition.audience}
+          placement={edition.placement}
+          handles={audiencePeople?.handles}
+          keepIds={audiencePeople?.keepIds}
+          memberKinds={memberKinds}
+        />
+      </div>
 
       <SubmitButton pending={pending}>✓ SAVE EDITION SETTINGS</SubmitButton>
       <FormResult state={state} />

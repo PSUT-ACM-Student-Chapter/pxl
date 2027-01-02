@@ -1,0 +1,4 @@
+/* "x12345 solved it" on the problemset and contest pages. Hidden, not removed, so the table keeps its shape. */
+.pxl-hide-solved table.problems a[href*="/status/"] {
+  visibility: hidden;
+}

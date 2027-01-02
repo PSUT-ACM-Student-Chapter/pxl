@@ -3,6 +3,8 @@
 // URLs, serializing/parsing launch hash fragments, deriving safe workspace file
 // names, and redacting private problem identifiers before analytics capture.
 
+import { LIMITS } from "./ide";
+
 export const IDE_PROBLEM_SOURCES = [
   "gitgud",
   "daily",
@@ -14,6 +16,7 @@ export const IDE_PROBLEM_SOURCES = [
   "coach",
   "vault",
   "icpc",
+  "codeforces",
 ] as const;
 
 export type IdeProblemSource = (typeof IDE_PROBLEM_SOURCES)[number];
@@ -29,6 +32,7 @@ export const IDE_PROBLEM_SOURCE_LABELS: Record<IdeProblemSource, string> = {
   coach: "Coach",
   vault: "Vault",
   icpc: "ICPC",
+  codeforces: "Codeforces",
 };
 
 export type IdeProblemContext = {
@@ -292,4 +296,27 @@ export function parseIdeProblemHashParams(rawHash: string): IdeProblemContext | 
     track: params.get("p-track"),
     isPrivate: params.get("p-priv"),
   });
+}
+
+export type IdeProblemSample = { input: string; expected: string };
+
+/** Parse the sample tests the PXL browser extension adds as `p-tests=[[input, expected], ...]`. */
+export function parseIdeProblemSamples(rawHash: string): IdeProblemSample[] {
+  const raw = new URLSearchParams(rawHash.replace(/^#/, "")).get("p-tests");
+  if (!raw) return [];
+  try {
+    const list: unknown = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter(
+        (t): t is [string, string] =>
+          Array.isArray(t) &&
+          t.length === 2 &&
+          t.every((part) => typeof part === "string" && part.length <= LIMITS.inputChars),
+      )
+      .slice(0, LIMITS.tests)
+      .map(([input, expected]) => ({ input, expected }));
+  } catch {
+    return [];
+  }
 }
