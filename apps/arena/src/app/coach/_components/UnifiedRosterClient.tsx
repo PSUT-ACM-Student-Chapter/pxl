@@ -25,6 +25,7 @@ export type UnifiedRosterSoloItem = {
     done: number;
     total: number;
     activeBlock: { name: string; startsOn: string; endsOn: string; done: number; total: number } | null;
+    activeBlockCount?: number;
     nextDueLabel: string | null;
   } | null;
 };
@@ -291,14 +292,22 @@ export function UnifiedRosterClient({
 
                   {/* Single concise progress bar or status line */}
                   {item.kind === "solo" && item.summary?.activeBlock ? (
-                    <Meter
-                      label={item.summary.activeBlock.name}
-                      value={item.summary.activeBlock.done}
-                      max={Math.max(1, item.summary.activeBlock.total)}
-                      color="bg-acm"
-                    >
-                      {item.summary.activeBlock.done}/{item.summary.activeBlock.total} solved
-                    </Meter>
+                    <div className="space-y-1">
+                      <Meter
+                        label={item.summary.activeBlock.name}
+                        value={item.summary.activeBlock.done}
+                        max={Math.max(1, item.summary.activeBlock.total)}
+                        color="bg-acm"
+                      >
+                        {item.summary.activeBlock.done}/{item.summary.activeBlock.total} solved
+                      </Meter>
+                      {(item.summary.activeBlockCount ?? 1) > 1 && (
+                        <p className="font-mono text-[11px] text-ink/65">
+                          +{(item.summary.activeBlockCount ?? 1) - 1} more active block
+                          {(item.summary.activeBlockCount ?? 1) - 1 === 1 ? "" : "s"}
+                        </p>
+                      )}
+                    </div>
                   ) : (
                     <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink/75">
                       {item.kind === "team" ? (

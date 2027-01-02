@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, computeCoachLoads, DEFAULT_COACH_CAPACITY_CONFIG, formatLoadBreakdown, goalProgress, HARD_MAX_CAPACITY, normalizeCoachCapacityConfig, parseProblem, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest, isLink, parseAssignment } from "./coach-stats";
+import { activity, assignmentState, blockProblem, byBlock, blockReport, blockState, assignmentSummary, computeCoachLoads, contestRulesProblem, DEFAULT_COACH_CAPACITY_CONFIG, formatLoadBreakdown, goalProgress, HARD_MAX_CAPACITY, normalizeCoachCapacityConfig, parseProblem, RULE_NAMES, treeRoots, weakTopics, wouldCycle, parseProblemList, submissionRow, failingTest, contestsTaken, peakBefore, ruleResult, decidingProblems, ruleDeadline, type ContestTaken, traineeFlags, sortTrainees, type TraineeRow, roadmap, hintState, submissionUrl, assignmentUrl, frameWindow, frameNumbers, chartRows, type ChartItem, sessionCheck, sessionTotal, solveTimeByRating, traineeNeighbors, traineeHref, classifyContestType, matchesLetterTarget, ruleConformance, conformanceByDivision, upsolveByLetter, type EvaluatedRuleContest, isLink, parseAssignment } from "./coach-stats";
 
 test("wouldCycle: no coaching yourself or anyone above you", () => {
   // a coaches b, b coaches c.
@@ -212,16 +212,18 @@ test("blockState: upcoming before its first day, active through its last day, pa
   assert.equal(blockState(b, "2026-11-15"), "past");
 });
 
-test("blockProblem: 14 to 28 days, real dates, no overlap with the pair's other blocks", () => {
-  const others = [{ id: "a", name: "Graphs", startsOn: "2026-11-01", endsOn: "2026-11-14" }];
+test("blockProblem: flexible lengths (1 to 365 days), real dates, overlapping blocks allowed", () => {
+  const others = [{ id: "a", name: "Constructive & Heavy Implementation", startsOn: "2026-11-01", endsOn: "2026-11-14" }];
   assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-28" }, others), null, "14 days, right after");
-  assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-12-12" }, others), null, "28 days");
-  assert.match(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-27" }, others)!, /14 to 28 days/);
-  assert.match(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-12-13" }, others)!, /14 to 28 days/);
-  assert.match(blockProblem({ startsOn: "2026-11-14", endsOn: "2026-11-27" }, others)!, /overlaps "Graphs"/);
+  assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-21" }, others), null, "7-day sprint allowed");
+  assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-15" }, others), null, "1-day block allowed");
+  assert.equal(blockProblem({ startsOn: "2026-11-15", endsOn: "2027-01-15" }, others), null, "2-month block allowed");
+  assert.equal(blockProblem({ startsOn: "2026-11-05", endsOn: "2026-11-20" }, others), null, "overlapping another block is allowed");
+  assert.equal(blockProblem({ id: "a", startsOn: "2026-11-02", endsOn: "2026-11-16" }, others), null, "re-dating a block works");
+  assert.match(blockProblem({ startsOn: "2026-11-15", endsOn: "2026-11-14" }, others)!, /on or after/);
+  assert.match(blockProblem({ startsOn: "2026-01-01", endsOn: "2027-01-02" }, others)!, /up to 365 days/);
   assert.match(blockProblem({ startsOn: "2026-02-30", endsOn: "2026-03-20" }, others)!, /start and an end/);
   assert.match(blockProblem({ startsOn: "", endsOn: "2026-03-20" }, others)!, /start and an end/);
-  assert.equal(blockProblem({ id: "a", startsOn: "2026-11-02", endsOn: "2026-11-16" }, others), null, "re-dating a block doesn't overlap itself");
 });
 
 test("blockReport: the block's set, its solves and rating move, against the same length just before", () => {
@@ -631,8 +633,39 @@ test("roadmap: no due dates means the oldest problem next; empty when there's no
   const now = new Date("2026-11-10T09:00:00Z");
   const a = (id: string, assignedAt: string) => ({ id, blockId: null, dueAt: null, solvedAt: null, assignedAt: new Date(assignedAt) });
   assert.equal(roadmap({ blocks: [], set: [a("new", "2026-11-05"), a("old", "2026-11-02")], rules: [] }, now).next?.id, "old");
-  assert.deepEqual(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-10-01", endsOn: "2026-10-14" }], set: [], rules: [] }, now), { active: null, overdue: [], next: null, windows: [], upcoming: null });
+  assert.deepEqual(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-10-01", endsOn: "2026-10-14" }], set: [], rules: [] }, now), {
+    active: null,
+    activeBlocks: [],
+    overdue: [],
+    next: null,
+    upNext: [],
+    windows: [],
+    upcoming: null,
+    upcomingBlocks: [],
+  });
   assert.equal(roadmap({ blocks: [{ id: "x", name: "X", startsOn: "2026-11-01", endsOn: "2026-11-10" }], set: [], rules: [] }, now).active?.daysLeft, 1, "its last day");
+});
+
+test("roadmap: supports multiple overlapping active blocks sorted by soonest end date", () => {
+  const now = new Date("2026-11-10T09:00:00Z");
+  const blocks = [
+    { id: "long", name: "Constructive & Heavy Implementation", startsOn: "2026-11-01", endsOn: "2026-11-30" },
+    { id: "sprint", name: "Graphs Sprint", startsOn: "2026-11-08", endsOn: "2026-11-14" },
+  ];
+  const set = [
+    { id: "p1", blockId: "long", dueAt: null, solvedAt: new Date("2026-11-09T10:00:00Z"), assignedAt: new Date("2026-11-01T10:00:00Z") },
+    { id: "p2", blockId: "sprint", dueAt: null, solvedAt: null, assignedAt: new Date("2026-11-08T10:00:00Z") },
+  ];
+  const r = roadmap({ blocks, set, rules: [] }, now);
+  assert.deepEqual(
+    r.activeBlocks.map((x) => ({ id: x.block.id, done: x.done, total: x.total })),
+    [
+      { id: "sprint", done: 0, total: 1 },
+      { id: "long", done: 1, total: 1 },
+    ],
+  );
+  assert.equal(r.active?.block.id, "sprint");
+  assert.deepEqual([...RULE_NAMES], ["minimum", "stretch"], "Bare Minimum comes before Stretch");
 });
 
 test("hintState: each hint unlocks its minutes after the one before, the first after START; nothing before START", () => {
@@ -657,6 +690,9 @@ test("frameWindow: each frame and the period of the same length just before it",
   assert.equal(frameWindow("pair", now, { pairStart: null }), null, "no coach");
   const block = { startsOn: "2026-11-15", endsOn: "2026-11-28" };
   assert.deepEqual(iso(frameWindow("block", now, { block })), ["2026-11-14T21:00:00.000Z", now.toISOString(), "2026-11-09T09:00:00.000Z"], "up to now while it runs");
+  const pastBlock = { startsOn: "2026-11-01", endsOn: "2026-11-08" };
+  assert.deepEqual(iso(frameWindow("block", now, { block: pastBlock })), ["2026-10-31T21:00:00.000Z", "2026-11-08T21:00:00.000Z", "2026-10-23T21:00:00.000Z"], "past block capped at endsOn");
+  assert.equal(frameWindow("block", now, { block: { startsOn: "2026-11-21", endsOn: "2026-11-28" } }), null, "upcoming block returns null");
   assert.equal(frameWindow("block", now, { block: null }), null, "no active block");
   assert.equal(frameWindow("nope", now, {}), null);
 });
@@ -865,4 +901,60 @@ test("formatLoadBreakdown: summarizes team + solo slots only when coaching teams
   assert.equal(formatLoadBreakdown({ total: 1, solos: 0, teams: 1, trainees: 3 }), "1 team (3 trainees)");
   assert.equal(formatLoadBreakdown({ total: 3, solos: 2, teams: 1, trainees: 5 }), "1 team + 2 solo (5 trainees)");
   assert.equal(formatLoadBreakdown({ total: 1, solos: 0, teams: 1, trainees: 0 }), "1 team");
+});
+
+test("contestRulesProblem: enforces non-empty targets and Stretch strictly above Bare Minimum", () => {
+  // Both OFF is always valid.
+  assert.equal(
+    contestRulesProblem({ mode: "letter", minOn: false, minOffset: 0, minTargets: {}, stretchOn: false, stretchOffset: 0, stretchTargets: {} }),
+    null,
+  );
+  // Letter mode requires targets when enabled.
+  assert.match(
+    contestRulesProblem({ mode: "letter", minOn: true, minOffset: 0, minTargets: {}, stretchOn: false, stretchOffset: 100, stretchTargets: {} }) ?? "",
+    /Bare Minimum/,
+  );
+  assert.match(
+    contestRulesProblem({ mode: "letter", minOn: false, minOffset: 0, minTargets: {}, stretchOn: true, stretchOffset: 100, stretchTargets: {} }) ?? "",
+    /Stretch/,
+  );
+  // Letter mode requires Stretch > Bare Minimum per division when both are ON.
+  assert.match(
+    contestRulesProblem({
+      mode: "letter",
+      minOn: true,
+      minOffset: 0,
+      minTargets: { div2: "C" },
+      stretchOn: true,
+      stretchOffset: 100,
+      stretchTargets: { div2: "C" },
+    }) ?? "",
+    /Div\. 2.*higher than Bare Minimum/,
+  );
+  assert.equal(
+    contestRulesProblem({
+      mode: "letter",
+      minOn: true,
+      minOffset: 0,
+      minTargets: { div2: "C", div3: "D" },
+      stretchOn: true,
+      stretchOffset: 100,
+      stretchTargets: { div2: "D", div3: "E" },
+    }),
+    null,
+  );
+  // Rating mode requires Stretch offset > Bare Minimum offset when both are ON.
+  assert.match(
+    contestRulesProblem({ mode: "rating", minOn: true, minOffset: 100, minTargets: null, stretchOn: true, stretchOffset: 100, stretchTargets: null }) ?? "",
+    /higher than Bare Minimum/,
+  );
+  assert.equal(
+    contestRulesProblem({ mode: "rating", minOn: true, minOffset: 0, minTargets: null, stretchOn: true, stretchOffset: 200, stretchTargets: null }),
+    null,
+  );
+  // When only one rule is ON in rating mode, any offset is allowed.
+  assert.equal(
+    contestRulesProblem({ mode: "rating", minOn: true, minOffset: 500, minTargets: null, stretchOn: false, stretchOffset: 100, stretchTargets: null }),
+    null,
+  );
 });

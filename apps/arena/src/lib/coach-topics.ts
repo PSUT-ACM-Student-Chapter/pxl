@@ -137,12 +137,22 @@ export async function setTopicStatus(user: Who, topicId: string, status: TopicSt
 
 /** The current coach ties a problem in the set to an item of the plan, or to none (`topicId` null). */
 export async function moveToTopic(coach: Who, assignmentId: string, topicId: string | null): Promise<Result> {
-  const [a] = await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(eq(coachAssignments.id, assignmentId));
+  const [a] = await db
+    .select({ coachingId: coachAssignments.coachingId, blockId: coachAssignments.blockId })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
   if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can move it." };
-  if (!(await inPlan(a.coachingId, topicId))) return { error: "That topic isn't in their learning plan." };
+  if (!(await inPlan(a.coachingId, topicId))) return { error: "That topic isn't in this learning plan." };
   if (topicId) {
-    const [t] = await db.select({ blockId: coachTopics.blockId }).from(coachTopics).where(and(eq(coachTopics.id, topicId), isNull(coachTopics.deletedAt)));
-    await db.update(coachAssignments).set({ topicId, blockId: t?.blockId ?? null }).where(eq(coachAssignments.id, assignmentId));
+    const [t] = await db
+      .select({ blockId: coachTopics.blockId })
+      .from(coachTopics)
+      .where(and(eq(coachTopics.id, topicId), isNull(coachTopics.deletedAt)));
+    const nextBlockId = t?.blockId ?? null;
+    await db
+      .update(coachAssignments)
+      .set({ topicId, blockId: nextBlockId, ...(nextBlockId !== a.blockId ? { position: null } : {}) })
+      .where(eq(coachAssignments.id, assignmentId));
   } else {
     await db.update(coachAssignments).set({ topicId: null }).where(eq(coachAssignments.id, assignmentId));
   }
