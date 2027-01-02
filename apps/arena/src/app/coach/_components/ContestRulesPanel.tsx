@@ -7,7 +7,7 @@ import { Badge, Button, Card, Inset } from "@/components/ui";
 import { CollapsibleCard } from "@/components/ui/CollapsibleCard";
 import { Dialog } from "@/components/ui/Dialog";
 import { Switch } from "@/components/ui/Switch";
-import { problemUrl } from "@/lib/cf";
+import { problemUrl } from "@/lib/cf-urls";
 import {
   CONTEST_TYPES,
   isLetterRule,
