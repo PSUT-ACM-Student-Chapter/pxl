@@ -77,7 +77,13 @@ export async function GET(
     }
     teamId = actor.teamId;
     userId = actor.userId;
-    actorId = teamId ? `team:${teamId}` : userId ? `user:${userId}` : "staff";
+    actorId = teamId
+      ? `team:${teamId}`
+      : userId
+        ? `user:${userId}`
+        : actor.judgeSeatId
+          ? `seat:${actor.judgeSeatId}`
+          : "staff";
   }
 
   const url = new URL(request.url);

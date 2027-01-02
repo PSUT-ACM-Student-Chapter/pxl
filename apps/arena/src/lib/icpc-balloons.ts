@@ -57,6 +57,7 @@ export function invalidateBalloonQueueCache(
   balloonQueueCache.deletePrefix(prefix);
   if (!opts?.skipLiveCache) {
     getGlobalTtlCache("icpc:balloons-live", 100).deletePrefix(prefix);
+    getGlobalTtlCache("icpc:seat-map-live", 32).deletePrefix(prefix);
   }
   invalidateContestBalloonsByTeamCache(contestId);
   if (opts?.resetSyncFingerprint) {

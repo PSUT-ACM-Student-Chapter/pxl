@@ -17,6 +17,7 @@ export type IcpcApiActor = {
   isStaff: boolean;
   userId: string | null;
   isLabJudgeSeat?: boolean;
+  judgeSeatId?: string | null;
   authSource?: "bearer" | "cookie";
 };
 
@@ -170,6 +171,7 @@ export async function resolveIcpcApiActor(request: Request, contestId: string): 
       isStaff: true,
       userId: null,
       isLabJudgeSeat: true,
+      judgeSeatId: labJudgeSeat.id,
       authSource: "cookie",
     };
   }

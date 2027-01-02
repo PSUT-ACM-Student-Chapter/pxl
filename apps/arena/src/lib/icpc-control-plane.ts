@@ -38,9 +38,10 @@ import {
 } from "./icpc-rules";
 import { computeProblemSolveStats, type ProblemBalloonStatus, type ProblemSolveStats } from "./icpc-hub-problems";
 import {
+  bumpContestScoreboardGen,
+  getContestScoreboardGen,
   getGlobalByteLruCache,
   getGlobalTtlCache,
-  getIcpcCacheGen,
   getIcpcConfigGen,
 } from "./icpc-runtime-cache";
 import {
@@ -301,6 +302,7 @@ const scoreboardCache = getGlobalTtlCache<CachedScoreboardPayload>("icpc:scorebo
 
 export function invalidateContestScoreboardCache(contestId: string): void {
   const prefix = `${contestId}:`;
+  bumpContestScoreboardGen(contestId);
   scoreboardCache.deletePrefix(prefix);
   contestPoliciesCache.deletePrefix(prefix);
   contestBalloonsByTeamCache.deletePrefix(prefix);
@@ -443,12 +445,12 @@ export async function computeCachedContestScoreboard(
 
   // Fast path for native contests: serve directly from the warm in-memory incremental scoreboard
   // engine (updated in O(subs_on_cell + T log T) per verdict) with ZERO SQL queries!
-  const currentCacheGen = getIcpcCacheGen();
+  const currentSbGen = getContestScoreboardGen(contest.id);
   if (isNative) {
     const warm = getIncrementalScoreboard(contest.id, viewKey);
     if (warm) {
       if (
-        warm.isFresh(currentCacheGen, effective.nowMs) &&
+        warm.isFresh(currentSbGen, effective.nowMs) &&
         warm.matchesWindow(effective.startsAtMs, effective.endsAtMs, freezeCutoffMs)
       ) {
         const view = warm.getMemoizedView();
@@ -485,9 +487,9 @@ export async function computeCachedContestScoreboard(
         ? effective.endsAtMs
         : null;
 
-  const cacheKey = `${contest.id}:g${currentCacheGen}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
+  const cacheKey = `${contest.id}:sb${currentSbGen}:${opts.publicOnly ? "pub" : "staff"}:${freezeCutoffMs ?? "none"}:${effective.endsAtMs}`;
   const base = await scoreboardCache.getOrLoad(cacheKey, ttlMs, async () => {
-    const loadGen = getIcpcCacheGen();
+    const loadGen = getContestScoreboardGen(contest.id);
     const inputs = await loadRawScoreboardInputs(contest);
     const hasUnofficialTeams = inputs.teams.some(
       (t) => (!opts.publicOnly || !t.isDisqualified) && isUnofficialCategory(t.category),
@@ -522,7 +524,7 @@ export async function computeCachedContestScoreboard(
         validUntilMs,
       });
       // Only install the warm engine if no mutation committed while Postgres was loading inputs.
-      if (getIcpcCacheGen() === loadGen) {
+      if (getContestScoreboardGen(contest.id) === loadGen) {
         setIncrementalScoreboard(contest.id, viewKey, engine);
       }
       const view = engine.getMemoizedView();

@@ -63,11 +63,21 @@ export const DEFAULT_ICPC_SCALING_SETTINGS: IcpcScalingSettings = {
   sseContestantCap: 2_048,
   natLoginIpCap: 400,
   teamLoginUserCap: 5,
-  ideGlobalRunsPerHour: 3_600,
+  ideGlobalRunsPerHour: 9_000,
   ideTeamRunsPerHour: 90,
   maxIdeWaiters: 256,
   scoreboardCacheTtlMs: 2_500,
 };
+
+/**
+ * Recommended minimum `ideGlobalRunsPerHour` for a given team count (~45 runs/hr/team
+ * accounting for pre-submit sample gates + iterative testing, floored at 3,600 and capped at max bound).
+ */
+export function recommendedIdeGlobalRunsPerHour(teamCount: number): number {
+  const safeTeams = Math.max(0, Math.floor(teamCount));
+  const scaled = Math.max(3_600, safeTeams * 45);
+  return Math.min(ICPC_SCALING_BOUNDS.ideGlobalRunsPerHour.max, scaled);
+}
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;

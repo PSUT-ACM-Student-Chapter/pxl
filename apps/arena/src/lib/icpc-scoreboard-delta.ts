@@ -16,7 +16,7 @@ import {
   type ManualScoreboardTeam,
 } from "./icpc-rules";
 import { isUnofficialCategory } from "./icpc-standings-policy";
-import { getIcpcCacheGen } from "./icpc-runtime-cache";
+import { getContestScoreboardGen } from "./icpc-runtime-cache";
 
 /** Safety TTL so even out-of-band DB edits or multi-instance nodes converge within 30s. */
 export const WARM_SCOREBOARD_SAFETY_TTL_MS = 30_000;
@@ -615,7 +615,7 @@ export function invalidateIncrementalScoreboard(contestId: string): void {
 export function getWarmScoreboardTelemetry(
   contestId: string,
   nowMs = Date.now(),
-  expectedCacheGen = getIcpcCacheGen(),
+  expectedCacheGen = getContestScoreboardGen(contestId),
 ): { publicWarm: boolean; staffWarm: boolean; seq: number; ageMs: number | null } {
   const reg = getRegistry();
   const rawPub = reg.get(`${contestId}:public`);

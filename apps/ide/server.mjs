@@ -26,7 +26,14 @@ const MAX_WS_PAYLOAD = 128 * 1024;
 const CREATE_WINDOW_MS = 60_000;
 const CREATE_MAX_PER_WINDOW = 10;
 const FALLBACK_RUN_WINDOW_MS = 60_000;
-const FALLBACK_RUN_MAX_PER_WINDOW = 60;
+const FALLBACK_RUN_MAX_PER_WINDOW = (() => {
+  const n = Number.parseInt(process.env.IDE_FALLBACK_RUN_MAX_PER_WINDOW ?? "", 10);
+  return Number.isFinite(n) && n >= 30 && n <= 5_000 ? n : 300;
+})();
+const MAX_TOTAL_WS_CLIENTS = (() => {
+  const n = Number.parseInt(process.env.IDE_MAX_TOTAL_WS_CLIENTS ?? "", 10);
+  return Number.isFinite(n) && n >= 50 && n <= 10_000 ? n : 1_000;
+})();
 const FALLBACK_RUN_TIMEOUT_MS = 25_000;
 
 const checkCreateRateLimit = createWindowLimiter(CREATE_WINDOW_MS, CREATE_MAX_PER_WINDOW);
@@ -278,6 +285,11 @@ async function main() {
     const collabGate = policyCache.getFeature("ide.collab");
     if (!collabGate.visible) {
       socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (wss.clients.size >= MAX_TOTAL_WS_CLIENTS) {
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 15\r\nConnection: close\r\n\r\n");
       socket.destroy();
       return;
     }

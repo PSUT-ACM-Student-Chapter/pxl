@@ -15,6 +15,10 @@ const MAX_ROOM_BYTES = 512 * 1024;
 const MAX_FRAME_BYTES = 128 * 1024;
 const MAX_CLIENTS_PER_ROOM = 50;
 const MAX_PENDING_PER_ROOM = 30;
+const MAX_ACTIVE_ROOMS = (() => {
+  const n = Number.parseInt(process.env.IDE_MAX_ACTIVE_ROOMS ?? "", 10);
+  return Number.isFinite(n) && n >= 20 && n <= 5_000 ? n : 500;
+})();
 const MAX_PERSISTED_MEMBERS = 100;
 const SAVE_DEBOUNCE_MS = 2500;
 const IDLE_EVICT_MS = 60_000;
@@ -392,6 +396,23 @@ export function createRoomHub(store, opts = {}) {
     if (!isValidRoomId(id) || deleting.has(id)) return null;
     if (rooms.has(id)) return rooms.get(id);
     if (loading.has(id)) return loading.get(id);
+    if (rooms.size >= MAX_ACTIVE_ROOMS) {
+      for (const [candidateId, candidate] of rooms) {
+        if (
+          candidate.clients.size === 0 &&
+          candidate.pending.size === 0 &&
+          !candidate.dirty &&
+          !candidate.saveTimer
+        ) {
+          if (candidate.idleTimer) clearTimeout(candidate.idleTimer);
+          rooms.delete(candidateId);
+          candidate.awareness.destroy();
+          candidate.doc.destroy();
+          if (rooms.size < MAX_ACTIVE_ROOMS) break;
+        }
+      }
+      if (rooms.size >= MAX_ACTIVE_ROOMS) return null;
+    }
     const p = (async () => {
       try {
         const row = await store.getRoom(id);

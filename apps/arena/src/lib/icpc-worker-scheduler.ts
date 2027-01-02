@@ -48,8 +48,13 @@ import {
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
 } from "./icpc-rules";
-import { bumpIcpcActivityGen, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
-import { applyVerdictToWarmScoreboards } from "./icpc-scoreboard-delta";
+import {
+  bumpContestScoreboardGen,
+  bumpIcpcActivityGen,
+  getContestScoreboardGen,
+  getGlobalTtlCache,
+} from "./icpc-runtime-cache";
+import { applyVerdictToWarmScoreboards, invalidateIncrementalScoreboard } from "./icpc-scoreboard-delta";
 import {
   CoalescedHeartbeatBuffer,
   computeEffectiveJobDeadlineMs,
@@ -1274,6 +1279,8 @@ async function revokeAndHandleStuckJob(
       });
     }
   } else if (isPoisonPill && job.contestId && job.submissionId) {
+    bumpContestScoreboardGen(job.contestId);
+    invalidateIncrementalScoreboard(job.contestId);
     bumpIcpcActivityGen();
     invalidateNativeTeamSubmissionsCache(job.contestId);
     publishIcpcJudgeEvent({
@@ -2943,8 +2950,9 @@ export async function completeJudgeJob(
     return { ok: true, status: "requeued_reference" };
   }
 
-  const prevGen = getIcpcCacheGen();
-  const nextGen = bumpIcpcActivityGen();
+  const prevGen = getContestScoreboardGen(job.contestId);
+  const nextGen = bumpContestScoreboardGen(job.contestId);
+  bumpIcpcActivityGen();
   invalidateNativeTeamSubmissionsCache(job.contestId, txResult.subRow.teamId ?? undefined);
   if (txResult.balloonChanged) invalidateBalloonQueueCache(job.contestId);
   if (txResult.subRow.teamId && job.problemId) {

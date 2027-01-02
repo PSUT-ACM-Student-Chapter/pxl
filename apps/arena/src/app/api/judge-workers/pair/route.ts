@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { readBoundedRequestBody } from "@/lib/cas";
+import { getTrustedClientIp } from "@/lib/icpc-judge-invite-core";
 import { redeemWorkerPairingCode } from "@/lib/icpc-worker-pairing";
 import {
   acquirePairingAttemptSlot,
@@ -9,27 +10,11 @@ import {
 export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 4 * 1024;
-const IP_CHAR_RE = /^[0-9a-fA-F:.]{3,64}$/;
 
 const pairSchema = z.object({
   code: z.string().trim().min(6).max(16),
   name: z.string().trim().min(1).max(64).optional(),
 });
-
-function extractClientIp(request: Request): string {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp && IP_CHAR_RE.test(cfIp)) return cfIp;
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp && IP_CHAR_RE.test(realIp)) return realIp;
-  const xffParts = request.headers
-    .get("x-forwarded-for")
-    ?.split(",")
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const rightmost = xffParts?.at(-1);
-  if (rightmost && IP_CHAR_RE.test(rightmost)) return rightmost;
-  return "unknown";
-}
 
 /**
  * POST /api/judge-workers/pair
@@ -38,7 +23,7 @@ function extractClientIp(request: Request): string {
  * Synchronously reserves a rate-limit slot before any async I/O to block concurrent bursts.
  */
 export async function POST(request: Request) {
-  const clientIp = extractClientIp(request);
+  const clientIp = getTrustedClientIp(request.headers);
   const limit = acquirePairingAttemptSlot(clientIp);
   if (!limit.ok) {
     return Response.json(
