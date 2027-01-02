@@ -219,3 +219,38 @@ func TestLocalUIServerSecurityAndPairing(t *testing.T) {
 		t.Fatalf("expected 409 in read-only CLI mode, got %d", respRO.StatusCode)
 	}
 }
+
+func TestIsAllowedPairOrigin(t *testing.T) {
+	allowed := []string{
+		"https://arena.psutacm.com",
+		"https://judge.psutacm.com",
+		"https://dev-arena.psutacm.com",
+		"http://arena.lan:3000",
+		"http://pxl-lab.local:3000",
+		"http://10.10.0.5:3000",
+		"http://192.168.1.20:3000",
+		"http://172.16.5.4:3000",
+		"http://127.0.0.1:3000",
+	}
+	for _, raw := range allowed {
+		if _, ok := isAllowedPairOrigin(raw, nil); !ok {
+			t.Errorf("expected %q to be allowed for pairing", raw)
+		}
+	}
+
+	blocked := []string{
+		"http://169.254.169.254",
+		"http://169.254.169.254/latest/meta-data",
+		"http://[fd00:ec2::254]",
+		"http://[fd00:0ec2::254]",
+		"http://[fd00:ec2:0:0:0:0:0:254]",
+		"http://0.0.0.0:3000",
+		"https://evil.example.com",
+		"http://arena.psutacm.com",
+	}
+	for _, raw := range blocked {
+		if _, ok := isAllowedPairOrigin(raw, nil); ok {
+			t.Errorf("expected %q to be blocked for pairing", raw)
+		}
+	}
+}

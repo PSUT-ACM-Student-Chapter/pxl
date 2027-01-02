@@ -622,6 +622,7 @@ func runLoadtest(args []string) error {
 	ideRunsFlag := fs.Int("ide-runs-per-min", 100, "Global IDE sample-run burst rate per minute across all teams")
 	prefixFlag := fs.String("username-prefix", "team", "Team username prefix (e.g. team -> team001..team300)")
 	passwordFlag := fs.String("password", os.Getenv("PXL_LOADTEST_PASSWORD"), "Shared staging team password (or set PXL_LOADTEST_PASSWORD)")
+	manifestFlag := fs.String("manifest", "", "Optional .lab-manifest.json exported from Arena Admin Studio (sets url, slug, tokens, problem, telemetry)")
 	tokensFileFlag := fs.String("tokens-file", "", "Optional newline-separated Bearer tokens file (skips /login)")
 	problemFlag := fs.String("problem-id", "", "Optional problem UUID for submissions (auto-discovered from /state if empty)")
 	fetchPDFFlag := fs.Bool("fetch-pdf", true, "Download kickoff statement/problemset PDF once per team")
@@ -634,6 +635,47 @@ func runLoadtest(args []string) error {
 	}
 
 	var tokens []string
+	if strings.TrimSpace(*manifestFlag) != "" {
+		raw, err := os.ReadFile(strings.TrimSpace(*manifestFlag))
+		if err != nil {
+			return fmt.Errorf("read manifest: %w", err)
+		}
+		var mf struct {
+			TargetURL   string `json:"targetUrl"`
+			ContestSlug string `json:"contestSlug"`
+			ReportURL   string `json:"reportUrl"`
+			RunToken    string `json:"runToken"`
+			Problems    []struct {
+				ID string `json:"id"`
+			} `json:"problems"`
+			Teams []struct {
+				BearerToken string `json:"bearerToken"`
+			} `json:"teams"`
+		}
+		if err := json.Unmarshal(raw, &mf); err != nil {
+			return fmt.Errorf("parse manifest: %w", err)
+		}
+		if strings.TrimSpace(*urlFlag) == "" && mf.TargetURL != "" {
+			*urlFlag = mf.TargetURL
+		}
+		if strings.TrimSpace(*slugFlag) == "" && mf.ContestSlug != "" {
+			*slugFlag = mf.ContestSlug
+		}
+		if strings.TrimSpace(*reportURLFlag) == "" && mf.ReportURL != "" {
+			*reportURLFlag = mf.ReportURL
+		}
+		if strings.TrimSpace(*runTokenFlag) == "" && mf.RunToken != "" {
+			*runTokenFlag = mf.RunToken
+		}
+		if strings.TrimSpace(*problemFlag) == "" && len(mf.Problems) > 0 && mf.Problems[0].ID != "" {
+			*problemFlag = mf.Problems[0].ID
+		}
+		for _, t := range mf.Teams {
+			if tok := strings.TrimSpace(t.BearerToken); tok != "" {
+				tokens = append(tokens, tok)
+			}
+		}
+	}
 	if strings.TrimSpace(*tokensFileFlag) != "" {
 		raw, err := os.ReadFile(strings.TrimSpace(*tokensFileFlag))
 		if err != nil {
@@ -646,7 +688,7 @@ func runLoadtest(args []string) error {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
 
 	rep, err := loadtest.Run(ctx, loadtest.Config{

@@ -18,7 +18,7 @@ param(
   [string]$Arenas = '',
   [string]$Token = '',
   [string]$Name = '',
-  [ValidateSet('', 'reference', 'official', 'ide')]
+  [ValidateSet('', 'reference', 'official', 'ide', 'emergency')]
   [string]$Pool = '',
   [int]$Slots = 0,
   [string]$CasDir = '',

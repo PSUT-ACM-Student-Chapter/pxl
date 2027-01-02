@@ -126,17 +126,29 @@ func Run(casDir string) Report {
 	if pchDir == "" {
 		pchDir = "/opt/pxl-pch"
 	}
+	foundPCH := ""
 	if _, err := os.Stat(filepath.Join(pchDir, "bits", "stdc++.h.gch")); err == nil {
+		foundPCH = pchDir
+	} else if casDir != "" {
+		if matches, _ := filepath.Glob(filepath.Join(casDir, "pch", "*", "bits", "stdc++.h.gch")); len(matches) > 0 {
+			foundPCH = filepath.Dir(filepath.Dir(matches[0]))
+		}
+	}
+	if foundPCH != "" {
 		rep.Checks = append(rep.Checks, CheckResult{
 			Name:   "cpp-pch",
 			Status: "ok",
-			Detail: fmt.Sprintf("precompiled bits/stdc++.h.gch active (%s)", pchDir),
+			Detail: fmt.Sprintf("precompiled bits/stdc++.h.gch active (%s)", foundPCH),
 		})
 	} else {
+		detail := fmt.Sprintf("optional C++ precompiled header not found in %s (worker will auto-build on first C++ compile)", pchDir)
+		if casDir != "" {
+			detail = fmt.Sprintf("optional C++ precompiled header not found in %s or %s/pch (worker will auto-build on first C++ compile)", pchDir, casDir)
+		}
 		rep.Checks = append(rep.Checks, CheckResult{
 			Name:   "cpp-pch",
 			Status: "warn",
-			Detail: fmt.Sprintf("optional C++ precompiled header not found in %s (set PXL_CPP_PCH_DIR or use worker image)", pchDir),
+			Detail: detail,
 		})
 	}
 
