@@ -9,7 +9,8 @@ import { Dialog } from "@/components/ui/Dialog";
 import { Switch } from "@/components/ui/Switch";
 import { UserText } from "@/components/UserText";
 import type { AudienceReach } from "@/lib/notify-rules";
-import { deleteBlockResultAction, loadBlockReportAction, saveBlockAction, type CoachState } from "../actions";
+import { deleteBlockResultAction, saveBlockAction, type CoachState } from "../actions";
+import { loadBlockReportAction } from "../block-report";
 
 export type BlockSummaryItem = {
   id: string;

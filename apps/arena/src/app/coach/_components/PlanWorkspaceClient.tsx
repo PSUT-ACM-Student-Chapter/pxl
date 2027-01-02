@@ -699,7 +699,7 @@ function TopicRowCard({
     setTopicError(null);
     startTransition(async () => {
       const res = await topicStatusResultAction(topic.id, nextStatus);
-      if (res && "error" in res) setTopicError(res.error);
+      if (res && "error" in res) setTopicError(res.error ?? "Couldn't update topic status.");
     });
   };
 
@@ -707,7 +707,7 @@ function TopicRowCard({
     setTopicError(null);
     startTransition(async () => {
       const res = await moveTopicResultAction(topic.id, by);
-      if (res && "error" in res) setTopicError(res.error);
+      if (res && "error" in res) setTopicError(res.error ?? "Couldn't move topic.");
     });
   };
 

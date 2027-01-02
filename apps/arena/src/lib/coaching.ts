@@ -1093,7 +1093,7 @@ export async function deleteBlock(coach: Who, blockId: string): Promise<Result> 
  */
 export async function getBlockReport(viewer: Who, pairId: string, blockId: string, now: Date) {
   const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
-  if (!pair) return { error: "Training plan not found." } as const;
+  if (!pair || !pair.traineeId) return { error: "Training plan not found." } as const;
   const access = await coachingAccess(viewer, pair.traineeId);
   if (!access || access.current?.id !== pair.id) {
     return { error: "You don't have permission to view this block report." } as const;

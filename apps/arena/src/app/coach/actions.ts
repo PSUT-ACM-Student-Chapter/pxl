@@ -7,8 +7,7 @@ import { z } from "zod";
 import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { serverNow } from "@/lib/clock";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getBlockReport, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveContestRules, saveHints, sendOffer, startAssignment, startSelfCoaching, stopSelfCoaching, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveContestRules, saveHints, sendOffer, startAssignment, startSelfCoaching, stopSelfCoaching, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { GOAL_KINDS } from "@/lib/coach-goals-types";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
@@ -964,14 +963,6 @@ export async function saveContestRulesAction(_prev: CoachState, form: FormData):
   );
   refresh();
   return r;
-}
-
-/** Load a single started block's during-vs-before progress report on demand. */
-export async function loadBlockReportAction(pairId: string, blockId: string) {
-  const me = await requireUser();
-  const parsed = z.object({ pairId: uuid, blockId: uuid }).safeParse({ pairId, blockId });
-  if (!parsed.success) return { error: "Invalid block." } as const;
-  return getBlockReport(me, parsed.data.pairId, parsed.data.blockId, new Date(await serverNow()));
 }
 
 /** Result-returning wrappers for unified @pxl/ui confirmation dialogs and inline controls. */
