@@ -258,7 +258,7 @@ func (s *RuntimeState) HandleRunnerEvent(ev runner.ActivityEvent) {
 		delete(s.activeJobs, ev.JobID)
 		s.jobsCompleted++
 		level := "ok"
-		if ev.Error != "" || ev.Verdict == "IE" {
+		if ev.Error != "" || ev.Verdict == "JUDGE_ERROR" || ev.Verdict == "IE" {
 			level = "err"
 		} else if ev.Verdict != "AC" && ev.Verdict != "OK" {
 			level = "info"

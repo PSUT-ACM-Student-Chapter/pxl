@@ -18,6 +18,7 @@ import { STUDENT_DOMAIN } from "./auth";
 import { batchFromStudentEmail } from "./batch";
 import { extractStudentIdFromEmail } from "./form-schema";
 import { getIcpcRolePolicy, invalidateIcpcCache } from "./icpc";
+import { shouldUseSecureCookies } from "./lan-profile";
 import { logIcpcAudit } from "./icpc-control-plane";
 import { closeIcpcJudgeStreams, publishIcpcJudgeEvent } from "./icpc-judge-events";
 import {
@@ -118,7 +119,7 @@ export async function setJudgeGoogleIntentCookie(input: { contestId: string; slu
   store.set(ICPC_JUDGE_INTENT_COOKIE, mintJudgeGoogleIntentCookieValue(input), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookies(),
     path: "/auth",
     maxAge: JUDGE_INTENT_TTL_SEC,
   });
@@ -142,7 +143,7 @@ export async function setJudgeRequestCookie(input: {
   store.set(ICPC_JUDGE_REQ_COOKIE, mintJudgeRequestCookieValue(input), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookies(),
     path: "/",
     maxAge: JUDGE_REQ_TTL_SEC,
   });
@@ -169,7 +170,7 @@ export async function setJudgeSeatSessionCookie(input: {
   store.set(ICPC_JUDGE_SEAT_COOKIE, value, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookies(),
     path: "/",
     maxAge: maxAgeSec,
   });

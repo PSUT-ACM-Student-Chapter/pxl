@@ -134,6 +134,8 @@ try {
   $env:HOSTNAME = '0.0.0.0'
   $env:PORT = "$httpPort"
   $env:ARENA_PROFILE = 'lan-contest'
+  $env:ALLOW_INSECURE_LAN_COOKIES = '1'
+  $env:DATABASE_PREPARE = 'false'
   $env:LAN_CONTEST_SLUG = $contestSlug
   $env:PXL_NODE_ID = $effectiveNodeId
   $env:PXL_PRIMARY_URL = $primaryUrl

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -55,9 +56,11 @@ func NewServer(state *RuntimeState, controls Controls) *Server {
 	rendered = strings.Replace(rendered, "__PXL_SCRIPT_NONCE__", nonce, 1)
 
 	// Immutable allowlist of Arena origins that POST /api/setup may contact synchronously
-	// during 6-digit pairing (prevents SSRF to arbitrary hosts from HTTP request bodies).
+	// during 6-digit pairing (prevents SSRF to arbitrary public hosts or cloud IMDS).
 	trusted := map[string]string{
 		"https://arena.psutacm.com":     "https://arena.psutacm.com",
+		"https://judge.psutacm.com":     "https://judge.psutacm.com",
+		"https://dev-arena.psutacm.com": "https://dev-arena.psutacm.com",
 		"https://arena-dev.psutacm.com": "https://arena-dev.psutacm.com",
 		"http://localhost:3000":         "http://localhost:3000",
 		"http://127.0.0.1:3000":         "http://127.0.0.1:3000",
@@ -79,6 +82,48 @@ func NewServer(state *RuntimeState, controls Controls) *Server {
 		trustedPairOrigins: trusted,
 	}
 }
+
+func isAllowedPairOrigin(raw string, preconfigured map[string]string) (string, bool) {
+	valid, err := client.ValidateArenaURL(raw)
+	if err != nil {
+		return "", false
+	}
+	lower := strings.ToLower(valid)
+	if pre, ok := preconfigured[lower]; ok {
+		return pre, true
+	}
+	u, err := url.Parse(valid)
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return "", false
+	}
+	// Official PSUT ACM domains over HTTPS
+	if u.Scheme == "https" && (host == "psutacm.com" || strings.HasSuffix(host, ".psutacm.com")) {
+		return valid, true
+	}
+	// Local/LAN mDNS & internal suffixes
+	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".lan") || host == "localhost" {
+		return valid, true
+	}
+	// Direct IP: allow loopback and RFC1918 private IPs, explicitly block link-local/IMDS (169.254.0.0/16, fd00:ec2::254) and unspecified
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return "", false
+		}
+		if awsIPv6IMDS != nil && ip.Equal(awsIPv6IMDS) {
+			return "", false
+		}
+		if ip.IsLoopback() || ip.IsPrivate() {
+			return valid, true
+		}
+	}
+	return "", false
+}
+
+var awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
 
 func (s *Server) CSRFToken() string {
 	return s.csrfToken
@@ -315,11 +360,11 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Enter the 6-digit pairing code from Arena Admin Studio."})
 			return
 		}
-		trustedOrigin, ok := s.trustedPairOrigins[strings.ToLower(cleanEndpoints[0])]
+		trustedOrigin, ok := isAllowedPairOrigin(cleanEndpoints[0], s.trustedPairOrigins)
 		if !ok {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"ok":    false,
-				"error": "Pairing codes can only be redeemed against https://arena.psutacm.com, https://arena-dev.psutacm.com, or Arena URLs pre-configured in PXL_ARENAS / pxl-worker.env. For a custom host, restart with PXL_ARENAS=<url> or use the Worker Token tab.",
+				"error": "Pairing codes can only be redeemed against *.psutacm.com (HTTPS), *.local/*.lan, localhost, RFC1918 LAN IPs, or URLs pre-configured in PXL_ARENAS.",
 			})
 			return
 		}

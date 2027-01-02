@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { cookies } from "next/headers";
 import { and, asc, count, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { shouldUseSecureCookies } from "./lan-profile";
 import {
   db,
   formEngagements,
@@ -160,7 +161,7 @@ export async function setIcpcTeamSessionCookie(contestId: string, teamId: string
   store.set(ICPC_TEAM_COOKIE, mintTeamSessionToken(contestId, teamId), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: shouldUseSecureCookies(),
     path: "/",
     maxAge: TEAM_COOKIE_TTL_SEC,
   });

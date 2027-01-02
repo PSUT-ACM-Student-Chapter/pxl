@@ -130,9 +130,10 @@ if [[ -n "$SAVE_BUNDLE" ]]; then
   docker pull postgres:16-alpine
   docker pull caddy:2-alpine
   docker build -t pxl-arena-lan:local -f "${SCRIPT_DIR}/../../apps/arena/Dockerfile" "${SCRIPT_DIR}/../.."
+  docker build --target slim -t pxl-cluster-sync:local -f "${SCRIPT_DIR}/../../apps/worker/Dockerfile" "${SCRIPT_DIR}/../../apps/worker"
   mkdir -p "$(dirname "$SAVE_BUNDLE")"
   echo "Saving Docker images to ${SAVE_BUNDLE}..."
-  docker save -o "$SAVE_BUNDLE" postgres:16-alpine caddy:2-alpine pxl-arena-lan:local
+  docker save -o "$SAVE_BUNDLE" postgres:16-alpine caddy:2-alpine pxl-arena-lan:local pxl-cluster-sync:local
   echo "Offline Docker bundle ready: ${SAVE_BUNDLE}"
   echo "Load on an offline PC with: ./infra/lan/start-lan.sh --load-bundle ${SAVE_BUNDLE} --contest <slug>"
   exit 0

@@ -75,8 +75,8 @@ func ValidateLoopbackAddr(listenAddr string) error {
 }
 
 func sanitizeEnvValue(val string) (string, error) {
-	if strings.ContainsAny(val, "\r\n\x00`$;\"'") {
-		return "", errors.New("configuration values must not contain control characters, quotes, or shell metacharacters")
+	if strings.ContainsAny(val, "\r\n\x00`$;\"") {
+		return "", errors.New("configuration values must not contain control characters, double quotes, or shell metacharacters")
 	}
 	return strings.TrimSpace(val), nil
 }
@@ -212,34 +212,41 @@ func SaveEnvFile(path string, cfg WorkerConfig) error {
 		cfg.CasMaxGB = 1024
 	}
 
+	formatEnvValue := func(v string) string {
+		if strings.ContainsAny(v, "' \t") {
+			return `"` + v + `"`
+		}
+		return v
+	}
+
 	var b strings.Builder
 	b.WriteString("# PXL Judge Worker configuration (managed by pxl-worker Local Web UI)\n")
-	fmt.Fprintf(&b, "PXL_ARENAS=%s\n", arenas)
+	fmt.Fprintf(&b, "PXL_ARENAS=%s\n", formatEnvValue(arenas))
 	if token != "" {
-		fmt.Fprintf(&b, "PXL_WORKER_TOKEN=%s\n", token)
+		fmt.Fprintf(&b, "PXL_WORKER_TOKEN=%s\n", formatEnvValue(token))
 	}
 	if name != "" {
-		fmt.Fprintf(&b, "PXL_WORKER_NAME=%s\n", name)
+		fmt.Fprintf(&b, "PXL_WORKER_NAME=%s\n", formatEnvValue(name))
 	}
 	if pool != "" {
 		fmt.Fprintf(&b, "PXL_WORKER_POOL=%s\n", pool)
 	}
 	fmt.Fprintf(&b, "PXL_WORKER_SLOTS=%d\n", cfg.Slots)
 	if casDir != "" {
-		fmt.Fprintf(&b, "PXL_CAS_DIR=%s\n", casDir)
+		fmt.Fprintf(&b, "PXL_CAS_DIR=%s\n", formatEnvValue(casDir))
 	}
 	fmt.Fprintf(&b, "PXL_CAS_MAX_GB=%d\n", cfg.CasMaxGB)
 	if iso != "" {
 		fmt.Fprintf(&b, "PXL_ISOLATION=%s\n", iso)
 	}
 	if peerSite != "" {
-		fmt.Fprintf(&b, "PXL_PEER_SITE=%s\n", peerSite)
+		fmt.Fprintf(&b, "PXL_PEER_SITE=%s\n", formatEnvValue(peerSite))
 	}
 	if peerListen != "" {
-		fmt.Fprintf(&b, "PXL_PEER_LISTEN=%s\n", peerListen)
+		fmt.Fprintf(&b, "PXL_PEER_LISTEN=%s\n", formatEnvValue(peerListen))
 	}
 	if peerAdvertise != "" {
-		fmt.Fprintf(&b, "PXL_PEER_ADVERTISE=%s\n", peerAdvertise)
+		fmt.Fprintf(&b, "PXL_PEER_ADVERTISE=%s\n", formatEnvValue(peerAdvertise))
 	}
 
 	dir := filepath.Dir(path)

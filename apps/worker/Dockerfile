@@ -29,7 +29,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       pkg-config \
       openjdk-21-jdk-headless \
       python3 \
-    && git clone --depth 1 https://github.com/ioi/isolate.git /tmp/isolate \
+    && git clone --depth 1 --branch v2.7 https://github.com/ioi/isolate.git /tmp/isolate \
+    && test "$(git -C /tmp/isolate rev-parse HEAD)" = "8f185bb37f3f23e29b33b0c7727c91c13429abe3" \
     && make -C /tmp/isolate isolate \
     && make -C /tmp/isolate install \
     && rm -rf /tmp/isolate \
@@ -46,9 +47,9 @@ RUN set -eu; \
       g++ -std=gnu++20 -O2 -x c++-header "$STDC_HEADER" -o /opt/pxl-pch/bits/stdc++.h.gch; \
     fi
 
-# Pre-bake JVM Class Data Sharing (CDS) archive with matching SerialGC (cuts Java startup ~4x).
+# Pre-bake JVM Class Data Sharing (CDS) archive with matching SerialGC + heap ceiling (cuts Java startup ~4x).
 RUN mkdir -p /opt/pxl-jvm \
-    && java -XX:+UseSerialGC -Xshare:dump -XX:SharedArchiveFile=/opt/pxl-jvm/pxl.jsa
+    && java -Xmx256m -XX:+UseSerialGC -Xshare:dump -XX:SharedArchiveFile=/opt/pxl-jvm/pxl.jsa
 
 COPY --from=builder /out/pxl-worker /usr/local/bin/pxl-worker
 RUN mkdir -p /var/lib/pxl-cas && chmod 0700 /var/lib/pxl-cas

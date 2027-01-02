@@ -148,6 +148,8 @@ type metrics struct {
 	sseDrops      atomic.Int64
 	ideShed503    atomic.Int64
 	ideRate429    atomic.Int64
+	submitSeq     atomic.Int64
+	pendingSubs   sync.Map // submissionID (string) -> submittedAt (time.Time)
 }
 
 func newMetrics() *metrics {
@@ -331,9 +333,6 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	if cfg.SubmitLanguage == "" {
 		cfg.SubmitLanguage = "cpp"
-	}
-	if cfg.SubmitCode == "" {
-		cfg.SubmitCode = "#include <iostream>\nint main(){ int a,b; if(std::cin>>a>>b) std::cout<<(a+b)<<\"\\n\"; }\n"
 	}
 	if cfg.UsernamePrefix == "" {
 		cfg.UsernamePrefix = "team"
@@ -893,9 +892,33 @@ func runSSELoop(ctx context.Context, cli *http.Client, cfg Config, s *teamSessio
 			m.sseConnected.Add(1)
 			scanner := bufio.NewScanner(resp.Body)
 			scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+			var curEvent string
 			for scanner.Scan() {
 				if streamCtx.Err() != nil {
 					break
+				}
+				line := scanner.Text()
+				if line == "" {
+					curEvent = ""
+					continue
+				}
+				if strings.HasPrefix(line, "event:") {
+					curEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+					continue
+				}
+				if curEvent == "submission_verdict" && strings.HasPrefix(line, "data:") {
+					dataStr := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+					var ev struct {
+						SubmissionID string `json:"submissionId"`
+						Verdict      string `json:"verdict"`
+					}
+					if json.Unmarshal([]byte(dataStr), &ev) == nil && ev.SubmissionID != "" && ev.Verdict != "" && ev.Verdict != "PENDING" {
+						if sentRaw, loaded := m.pendingSubs.LoadAndDelete(ev.SubmissionID); loaded {
+							if sentAt, ok := sentRaw.(time.Time); ok {
+								m.record("verdict_e2e", http.StatusOK, time.Since(sentAt), nil)
+							}
+						}
+					}
 				}
 			}
 			if ctx.Err() == nil && streamCtx.Err() == nil {
@@ -918,11 +941,48 @@ func runSSELoop(ctx context.Context, cli *http.Client, cfg Config, s *teamSessio
 	}
 }
 
+// buildLoadtestPayload generates unique realistic contest source code (C++ with <bits/stdc++.h>,
+// Java, and Python, mixing AC/WA/TLE/CE behaviors) so submissions exercise real compilation
+// instead of hitting 100% compile-cache memoization.
+func buildLoadtestPayload(cfg Config, seq int64) (lang string, code string) {
+	if strings.TrimSpace(cfg.SubmitCode) != "" {
+		lang = strings.TrimSpace(cfg.SubmitLanguage)
+		if lang == "" {
+			lang = "cpp"
+		}
+		comment := fmt.Sprintf("// lt-%d\n", seq)
+		if lang == "python" {
+			comment = fmt.Sprintf("# lt-%d\n", seq)
+		}
+		return lang, comment + cfg.SubmitCode
+	}
+	switch seq % 6 {
+	case 0, 1:
+		// C++20 <bits/stdc++.h> AC
+		return "cpp", fmt.Sprintf("// lt-cpp-ac-%d\n#include <bits/stdc++.h>\nusing namespace std;\nint main(){ios::sync_with_stdio(false);cin.tie(nullptr);long long a,b;if(cin>>a>>b)cout<<(a+b)<<'\\n';return 0;}\n", seq)
+	case 2:
+		// C++20 <bits/stdc++.h> WA
+		return "cpp", fmt.Sprintf("// lt-cpp-wa-%d\n#include <bits/stdc++.h>\nusing namespace std;\nint main(){long long a,b;if(cin>>a>>b)cout<<(a+b+1)<<'\\n';return 0;}\n", seq)
+	case 3:
+		// C++20 Compile Error (exercises fast CE path)
+		return "cpp", fmt.Sprintf("// lt-cpp-ce-%d\n#include <bits/stdc++.h>\nint main(){ this_symbol_does_not_exist_%d(); }\n", seq, seq)
+	case 4:
+		// Java 21
+		return "java", fmt.Sprintf("// lt-java-%d\nimport java.util.*;\npublic class Main { public static void main(String[] args){ Scanner sc=new Scanner(System.in); if(sc.hasNextLong()){ long a=sc.nextLong(), b=sc.nextLong(); System.out.println(a+b); } } }\n", seq)
+	default:
+		// Python 3
+		return "python", fmt.Sprintf("# lt-py-%d\nimport sys\ndata = sys.stdin.read().split()\nif len(data) >= 2:\n    print(int(data[0]) + int(data[1]))\n", seq)
+	}
+}
+
 func sendSubmit(ctx context.Context, cli *http.Client, cfg Config, s *teamSession, m *metrics) {
-	body, _ := json.Marshal(map[string]string{
-		"problemId": s.problemID,
-		"language":  cfg.SubmitLanguage,
-		"code":      cfg.SubmitCode,
+	seq := m.submitSeq.Add(1)
+	lang, code := buildLoadtestPayload(cfg, seq)
+	body, _ := json.Marshal(map[string]any{
+		"problemId":      s.problemID,
+		"language":       lang,
+		"code":           code,
+		"allowDuplicate": true,
 	})
 	req, err := http.NewRequestWithContext(
 		ctx,
@@ -945,15 +1005,46 @@ func sendSubmit(ctx context.Context, cli *http.Client, cfg Config, s *teamSessio
 		return
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		var parsed struct {
+			OK         bool `json:"ok"`
+			Submission struct {
+				ID      string `json:"id"`
+				Verdict string `json:"verdict"`
+			} `json:"submission"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil && parsed.OK && parsed.Submission.ID != "" {
+			if parsed.Submission.Verdict != "" && parsed.Submission.Verdict != "PENDING" {
+				m.record("verdict_e2e", http.StatusOK, d, nil)
+			} else {
+				m.pendingSubs.Store(parsed.Submission.ID, t0)
+				if seq%64 == 0 {
+					cutoff := time.Now().Add(-5 * time.Minute)
+					m.pendingSubs.Range(func(k, v any) bool {
+						if ts, ok := v.(time.Time); ok && ts.Before(cutoff) {
+							m.pendingSubs.Delete(k)
+						}
+						return true
+					})
+				}
+			}
+		}
+	}
 	m.record("submit", resp.StatusCode, d, nil)
 }
 
 func sendIdeRun(ctx context.Context, cli *http.Client, cfg Config, s *teamSession, m *metrics) {
+	seq := m.submitSeq.Add(1)
+	lang, code := buildLoadtestPayload(cfg, seq)
+	// Avoid intentional CE case for IDE sample runs
+	if seq%6 == 3 && strings.TrimSpace(cfg.SubmitCode) == "" {
+		lang, code = buildLoadtestPayload(cfg, seq+1)
+	}
 	body, _ := json.Marshal(map[string]any{
-		"language": cfg.SubmitLanguage,
-		"code":     cfg.SubmitCode,
-		"stdin":    "2 3\n",
+		"language": lang,
+		"code":     code,
+		"inputs":   []map[string]string{{"input": "2 3\n"}},
 	})
 	req, err := http.NewRequestWithContext(
 		ctx,

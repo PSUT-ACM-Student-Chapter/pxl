@@ -36,8 +36,8 @@ Bypass **every** host OS restriction on locked-down university lab PCs (AppLocke
 
 ## Step 2: Contest-Day 60-Second Onboarding
 
-1. In Arena **Admin Studio → Judge Workers & Queue → + Add Worker**, mint a worker token and copy the **USB / Live .env** tab.
-2. Save it as `pxl-live/pxl-worker.env` on the USB stick (leave `PXL_WORKER_NAME` unset if you want to reuse the same config across multiple PCs — each PC automatically registers as `pxl-live-<mac4>`).
+1. In Arena **Admin Studio → Judge Workers & Queue → + Add Worker**, mint a **unique worker token per lab PC** (never reuse one `PXL_WORKER_TOKEN` across multiple simultaneous PCs, as each token maps 1:1 to a `judge_workers` row) and copy the **USB / Live .env** tab.
+2. Save it as `pxl-live/pxl-worker.env` on that PC's USB stick (leave `PXL_WORKER_NAME` unset if you want each PC to auto-name as `pxl-live-<mac4>`).
 3. Plug into any lab PC, press the boot menu key (`F12` / `F8` / `F2` / `Esc`), select the USB drive, and let it boot.
 4. Check status if needed:
    ```bash
