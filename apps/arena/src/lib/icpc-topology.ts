@@ -9,6 +9,7 @@ import { getIcpcBalloonListenerCount } from "./icpc-balloon-events";
 import { listClusterTopology, type ClusterTopologySummary } from "./icpc-cluster-sync";
 import { getIcpcContestantListenerCount } from "./icpc-contestant-events";
 import { evaluateDiskHealth, type DiskHealthCheck } from "./icpc-health";
+import { detectDbEngine } from "./icpc-readiness-rules";
 import { getIcpcJudgeListenerCount } from "./icpc-judge-events";
 import { isLoadTestEnvironmentAllowed } from "./icpc-loadtest-core";
 import { localClusterNodeId } from "./icpc-native-judge";
@@ -132,6 +133,8 @@ async function getClusterTopologyCached(contestId: string): Promise<ClusterTopol
 
 type DbPoolStats = {
   ok: boolean;
+  engine: "postgres" | "pglite" | "unknown";
+  engineLabel: string;
   active: number;
   idle: number;
   waiting: number;
@@ -149,38 +152,57 @@ async function probeDatabasePool(): Promise<DbPoolStats> {
   const max = getDatabasePoolMax();
   const t0 = performance.now();
   try {
-    const rows = await db.execute(sql`
-      SELECT
-        count(*) FILTER (
-          WHERE state IN ('active', 'idle in transaction', 'idle in transaction (aborted)')
-        )::int AS active,
-        count(*) FILTER (WHERE state = 'idle')::int AS idle,
-        count(*) FILTER (WHERE wait_event_type = 'Lock')::int AS waiting
-      FROM pg_stat_activity
-      WHERE datname = current_database()
-        AND backend_type = 'client backend'
-        AND pid <> pg_backend_pid()
-    `);
+    const [rows, verRows] = await Promise.all([
+      db.execute(sql`
+        SELECT
+          count(*) FILTER (
+            WHERE state IN ('active', 'idle in transaction', 'idle in transaction (aborted)')
+          )::int AS active,
+          count(*) FILTER (WHERE state = 'idle')::int AS idle,
+          count(*) FILTER (WHERE wait_event_type = 'Lock')::int AS waiting
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND backend_type = 'client backend'
+          AND pid <> pg_backend_pid()
+      `),
+      db.execute(sql`SELECT version() AS ver`).catch(() => []),
+    ]);
     const pingMs = Math.max(1, Math.round(performance.now() - t0));
     const row = (Array.isArray(rows) ? rows[0] : null) as
       | { active?: number | string; idle?: number | string; waiting?: number | string }
       | null;
+    const verRow = (Array.isArray(verRows) ? verRows[0] : null) as { ver?: string } | null;
+    const detected = detectDbEngine({
+      versionString: verRow?.ver ?? null,
+      databaseUrl: process.env.DATABASE_URL,
+      pgliteDataDir: process.env.PGLITE_DATA_DIR,
+    });
     return {
       ok: true,
+      engine: detected.engine,
+      engineLabel: detected.label,
       active: Math.max(0, Number(row?.active ?? 0)),
       idle: Math.max(0, Number(row?.idle ?? 0)),
       waiting: Math.max(0, Number(row?.waiting ?? 0)),
       max,
       pingMs,
-      fallbackSingleConn: max <= 1,
+      fallbackSingleConn: max <= 1 || detected.engine === "pglite",
     };
   } catch {
     // Fallback for PGlite / restricted roles without pg_stat_activity access.
     const t1 = performance.now();
     try {
-      await db.execute(sql`SELECT 1`);
+      const verRows = await db.execute(sql`SELECT version() AS ver`);
+      const verRow = (Array.isArray(verRows) ? verRows[0] : null) as { ver?: string } | null;
+      const detected = detectDbEngine({
+        versionString: verRow?.ver ?? null,
+        databaseUrl: process.env.DATABASE_URL,
+        pgliteDataDir: process.env.PGLITE_DATA_DIR,
+      });
       return {
         ok: true,
+        engine: detected.engine,
+        engineLabel: detected.label,
         active: 0,
         idle: Math.max(0, max - 1),
         waiting: 0,
@@ -191,6 +213,8 @@ async function probeDatabasePool(): Promise<DbPoolStats> {
     } catch {
       return {
         ok: false,
+        engine: "unknown",
+        engineLabel: "Database Unreachable",
         active: 0,
         idle: 0,
         waiting: 0,
@@ -582,6 +606,8 @@ export async function collectContestTopologySnapshot(params: {
         },
         database: {
           ok: dbPool.ok,
+          engine: dbPool.engine,
+          engineLabel: dbPool.engineLabel,
           active: dbPool.active,
           idle: dbPool.idle,
           waiting: dbPool.waiting,

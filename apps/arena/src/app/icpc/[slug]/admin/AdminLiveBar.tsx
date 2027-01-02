@@ -11,6 +11,8 @@ import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/
 import type { IcpcHealthReport } from "@/lib/icpc-health";
 import type { JudgeRequestItem } from "@/lib/icpc-judge-invite-utils";
 import type { DomjudgeOpsAlert, DomjudgePressure } from "@/lib/icpc-ops-alerts";
+import { Badge } from "@pxl/ui";
+import { useCampusLanProbe } from "@/lib/icpc-lan-probe";
 import { resolveAdminLivePollIntervalMs } from "@/lib/icpc-smart-poll";
 import { useSmartPoll, type SmartPollStore } from "./_hooks/useSmartPoll";
 
@@ -154,6 +156,7 @@ export function AdminLiveBar({
   const [canary, setCanary] = useState<CanaryResponse | null>(null);
   const [canaryRunningMode, setCanaryRunningMode] = useState<"quick" | "integration" | null>(null);
   const canaryRunning = canaryRunningMode !== null;
+  const lanProbe = useCampusLanProbe(process.env.NEXT_PUBLIC_CAMPUS_LAN_URL);
 
   const initializedRef = useRef(false);
   const seenCriticalRef = useRef<Set<string>>(new Set());
@@ -559,6 +562,25 @@ export function AdminLiveBar({
             className="shrink-0 underline"
           >
             OK
+          </button>
+        </div>
+      )}
+
+      {lanProbe.status === "blocked" && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber/60 bg-amber/15 px-3.5 py-2 font-mono text-xs text-ink"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="warning" size="sm">LAN BLOCKED</Badge>
+            <span>{lanProbe.label}</span>
+          </div>
+          <button
+            type="button"
+            onClick={lanProbe.reprobe}
+            className="shrink-0 font-bold text-title underline hover:opacity-80"
+          >
+            Re-probe
           </button>
         </div>
       )}

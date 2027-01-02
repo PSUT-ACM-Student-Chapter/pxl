@@ -567,8 +567,16 @@ function buildGraph(
     id: "link:arena-db",
     from: "arena",
     to: "db",
-    label: `Pool ${snapshot.database.poolPct}%`,
-    tone: classifyLoadTone(snapshot.database.poolPct, { offline: !snapshot.database.ok }),
+    label:
+      snapshot.database.ok && snapshot.database.engine === "pglite"
+        ? "Degraded: PGlite 1-conn"
+        : snapshot.database.ok
+          ? `Pool ${snapshot.database.poolPct}%`
+          : "DB DOWN",
+    tone:
+      snapshot.database.ok && snapshot.database.engine === "pglite"
+        ? "warn"
+        : classifyLoadTone(snapshot.database.poolPct, { offline: !snapshot.database.ok }),
     active: snapshot.database.ok,
     severed: !snapshot.database.ok,
     speedSec: snapshot.database.poolPct >= 60 ? 1.0 : 2.0,
@@ -605,7 +613,7 @@ function buildGraph(
         id: `link:peer:${peer.nodeId}`,
         from: "arena",
         to: `peer:${peer.nodeId}`,
-        label: severed ? "OFFLINE" : peer.eventLag > 0 ? `Lag ${peer.eventLag}` : "Synced",
+        label: severed ? "Blocked: Firewall/VLAN" : peer.eventLag > 0 ? `Lag ${peer.eventLag}` : "Synced",
         tone: severed ? "danger" : peer.eventLag > 0 ? "warn" : "ok",
         active: !severed,
         severed,

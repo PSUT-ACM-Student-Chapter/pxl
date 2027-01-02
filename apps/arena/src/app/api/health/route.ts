@@ -4,6 +4,17 @@ import { parseProdDeployPauseValue, PROD_DEPLOY_PAUSED_KV_KEY } from "@/lib/prod
 
 export const dynamic = "force-dynamic";
 
+const HEALTH_CORS_HEADERS: HeadersInit = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, OPTIONS",
+  "Access-Control-Allow-Private-Network": "true",
+  "Cache-Control": "no-store",
+};
+
+export function OPTIONS() {
+  return new Response(null, { status: 204, headers: HEALTH_CORS_HEADERS });
+}
+
 // Container / Coolify readiness check: verifies the app and Postgres are reachable
 // before Traefik switches traffic during a rolling deploy. Also exposes the non-PII
 // `prodDeployPaused` boolean so `.github/workflows/arena-prod.yml` honors the Admin Panel freeze switch.
@@ -19,9 +30,13 @@ export async function GET() {
     const prodDeployPaused = parseProdDeployPauseValue(row?.value ?? null).paused;
     return Response.json(
       commit ? { ok: true, commit, prodDeployPaused, ssoV2: true } : { ok: true, prodDeployPaused, ssoV2: true },
+      { headers: HEALTH_CORS_HEADERS },
     );
   } catch (e) {
     console.error("[health] db check failed", (e as Error).message);
-    return Response.json(commit ? { ok: false, commit } : { ok: false }, { status: 503 });
+    return Response.json(commit ? { ok: false, commit } : { ok: false }, {
+      status: 503,
+      headers: HEALTH_CORS_HEADERS,
+    });
   }
 }

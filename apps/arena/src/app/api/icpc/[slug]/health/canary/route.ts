@@ -21,7 +21,7 @@ import { evaluateDiskHealth, listRealJudgehosts } from "@/lib/icpc-health";
 import { countPendingSubmissions } from "@/lib/icpc-ops-alerts";
 import { isSameOriginPost } from "@/lib/icpc-persist";
 import { effectiveDomjudgeContestId } from "@/lib/icpc-studio-sections";
-import { listContestWorkers } from "@/lib/icpc-worker-scheduler";
+import { listContestWorkers, runIdeCodeOnNativeWorkers } from "@/lib/icpc-worker-scheduler";
 import { getProdDeployPauseState } from "@/lib/prod-deploy-pause";
 
 export const dynamic = "force-dynamic";
@@ -663,7 +663,60 @@ export async function POST(
       });
     }
 
-    // 7. End-to-End DOMjudge Submission → Judgehost Verdict (Integration Mode; DOMjudge/Shadow only)
+    // 7. End-to-End Native Worker Canary (Integration Mode; pure Native contests)
+    if (mode === "integration" && isPureNative) {
+      if (!nativeWorkersCheck?.value || nativeWorkersCheck.value.onlineCount === 0) {
+        steps.push({
+          id: "e2e_native_canary",
+          label: "End-to-End Native Worker Canary",
+          status: "fail",
+          latencyMs: 0,
+          detail: "Skipped (0 online Native PXL workers available to execute canary).",
+        });
+      } else {
+        const nativeProbeCode = `#include <iostream>
+int main() {
+  long long a, b;
+  if (std::cin >> a >> b) std::cout << (a + b) << "\\n";
+  return 0;
+}
+`;
+        const nativeCanaryCheck = await timed(() =>
+          runIdeCodeOnNativeWorkers({
+            language: "cpp",
+            code: nativeProbeCode,
+            inputs: [{ input: "19 23\n", expected: "42\n" }],
+            tier: "contest_ide",
+            actorKey: `canary:${contest.id}`,
+            contestId: contest.id,
+            timeoutMs: 15_000,
+          }),
+        );
+        if (nativeCanaryCheck.value?.ok) {
+          const firstRun = nativeCanaryCheck.value.runs[0];
+          const passed = firstRun?.verdict === "accepted" && firstRun.stdout.trim() === "42";
+          steps.push({
+            id: "e2e_native_canary",
+            label: "End-to-End Native Worker Canary",
+            status: passed ? "pass" : "fail",
+            latencyMs: nativeCanaryCheck.ms,
+            detail: passed
+              ? `Compiled & executed C++ A+B probe on native worker (${firstRun.ms}ms, output 42 ✓).`
+              : `Native worker returned unexpected result (${firstRun?.verdict ?? "no run"}: ${nativeCanaryCheck.value.compile || firstRun?.stderr || firstRun?.stdout || "empty"}).`,
+          });
+        } else {
+          steps.push({
+            id: "e2e_native_canary",
+            label: "End-to-End Native Worker Canary",
+            status: "fail",
+            latencyMs: nativeCanaryCheck.ms,
+            detail: nativeCanaryCheck.value?.error ?? nativeCanaryCheck.error ?? "Native worker canary failed.",
+          });
+        }
+      }
+    }
+
+    // 7b. End-to-End DOMjudge Submission → Judgehost Verdict (Integration Mode; DOMjudge/Shadow only)
     if (mode === "integration" && !isPureNative) {
       if (!canProbeContest || activeJudgehosts === 0 || linkedProblems.length === 0) {
         steps.push({
