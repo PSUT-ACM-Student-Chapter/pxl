@@ -118,6 +118,7 @@ func runUI(args []string) error {
 		log.Printf("[ui] warning: could not read %s: %v", envPath, err)
 	}
 	cfg = overlayProcessEnv(cfg)
+	_ = os.Unsetenv("PXL_WORKER_TOKEN")
 
 	rootCtx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
@@ -343,6 +344,12 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 		return err
 	}
 
+	releaseCasLock, err := acquireCasDirLock(casDir)
+	if err != nil {
+		return err
+	}
+	defer releaseCasLock()
+
 	maxBytes := int64(casMaxGB) * 1024 * 1024 * 1024
 	store, err := cas.Open(casDir, maxBytes)
 	if err != nil {
@@ -406,6 +413,17 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 		}
 	}
 
+	var peerLn net.Listener
+	if pool != "ide" && peerSite != "" && peerListen != "" {
+		ln, lErr := net.Listen("tcp", peerListen)
+		if lErr != nil {
+			log.Printf("[peercas] warning: cannot bind %s (%v); clearing advertised peer URL and continuing without local P2P CAS server", peerListen, lErr)
+			peerAdvertise = ""
+		} else {
+			peerLn = ln
+		}
+	}
+
 	regReq := client.RegisterRequest{
 		Name:          name,
 		Pool:          pool,
@@ -421,6 +439,9 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 
 	regResp, err := cli.Register(ctx, regReq)
 	if err != nil {
+		if peerLn != nil {
+			_ = peerLn.Close()
+		}
 		return fmt.Errorf("initial registration failed: %w", err)
 	}
 	effectiveScale := regResp.Worker.CPUScaleMilli
@@ -459,6 +480,8 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = peerSrv.Shutdown(shutCtx)
 				cancel()
+			} else if peerLn != nil {
+				_ = peerLn.Close()
 			}
 		})
 	}
@@ -467,11 +490,8 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 		applyPeerDiscovery(peerPool, regResp.Peers, regResp.PeerAuthTokens)
 		defer peerPool.CloseIdleConnections()
 
-		if peerListen != "" {
-			ln, err := net.Listen("tcp", peerListen)
-			if err != nil {
-				return fmt.Errorf("listen P2P CAS server on %s: %w", peerListen, err)
-			}
+		if peerLn != nil {
+			ln := peerLn
 			peerSrv = &http.Server{
 				Handler:           peercas.NewServer(store, peerTokens).Handler(),
 				ReadHeaderTimeout: 5 * time.Second,
@@ -488,6 +508,9 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 		} else {
 			log.Printf("[peercas] LAN P2P CAS client enabled (site=%s, read-only)", peerSite)
 		}
+	} else if peerLn != nil {
+		_ = peerLn.Close()
+		peerLn = nil
 	}
 
 	jobRunner := runner.New(cli, store, eng, effectiveScale, slots)
@@ -643,6 +666,7 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 	// Single claimer loop guarded by a slot semaphore (micro-batching #589 + auto-prewarm hash trigger #731).
 	const maxClaimBatch = 4
 	slotSem := make(chan struct{}, slots)
+	jobRunner.SetSlotSem(slotSem)
 	releaseSlots := func(n int) {
 		for i := 0; i < n; i++ {
 			<-slotSem
@@ -651,6 +675,21 @@ func runWorkerSession(ctx context.Context, cfg localui.WorkerConfig, state *loca
 	var wg sync.WaitGroup
 	backoff := 500 * time.Millisecond
 	lastPrewarmHash := ""
+
+	// Bounded shutdown drain context: once session ctx cancels, in-flight jobs get 12s to finish
+	// and run `defer isolate --cleanup` before Docker (15s) or systemd (30s) sends SIGKILL.
+	execCtx, execCancel := context.WithCancel(context.Background())
+	defer execCancel()
+	go func() {
+		<-ctx.Done()
+		t := time.NewTimer(12 * time.Second)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			execCancel()
+		case <-execCtx.Done():
+		}
+	}()
 
 claimLoop:
 	for {
@@ -787,7 +826,7 @@ claimLoop:
 				defer func() {
 					<-slotSem
 				}()
-				jobRunner.Execute(context.Background(), job)
+				jobRunner.Execute(execCtx, job)
 			}()
 		}
 	}

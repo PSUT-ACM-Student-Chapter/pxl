@@ -18,3 +18,10 @@ func defaultCasDir() string {
 	}
 	return filepath.Join(os.TempDir(), "pxl-cas")
 }
+
+func acquireCasDirLock(casDir string) (func(), error) {
+	if err := os.MkdirAll(casDir, 0o700); err != nil {
+		return nil, err
+	}
+	return func() {}, nil
+}

@@ -128,6 +128,7 @@ func runJoin(args []string) error {
 	casDirFlag := fs.String("cas-dir", envStrOrDefault("PXL_CAS_DIR", defaultCasDir()), "Local immutable CAS directory")
 	casMaxGbFlag := fs.Int("cas-max-gb", envIntOrDefault("PXL_CAS_MAX_GB", 4), "Maximum local CAS disk quota in GiB")
 	isoFlag := fs.String("isolation", envStrOrDefault("PXL_ISOLATION", "auto"), "Sandbox isolation mode: auto, isolate, or process")
+	boxIDOffsetFlag := fs.Int("box-id-offset", envIntOrDefault("PXL_BOX_ID_OFFSET", 0), "Starting isolate box-id offset (set distinct offsets when running multiple workers on one host)")
 	peerSiteFlag := fs.String("peer-site", strings.TrimSpace(os.Getenv("PXL_PEER_SITE")), "Optional LAN site tag for P2P CAS discovery (e.g. psut-lab-a). Omit on cloud VPS / remote workers so they never dial unreachable campus LAN IPs")
 	peerListenFlag := fs.String("peer-listen", strings.TrimSpace(os.Getenv("PXL_PEER_LISTEN")), "Optional LAN listen address to serve cached CAS blobs to trusted peer workers (e.g. 0.0.0.0:8092)")
 	peerAdvertiseFlag := fs.String("peer-advertise", strings.TrimSpace(os.Getenv("PXL_PEER_ADVERTISE")), "Optional LAN URL advertised to peer workers (e.g. http://192.168.1.24:8092)")
@@ -135,6 +136,12 @@ func runJoin(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *boxIDOffsetFlag > 0 {
+		_ = os.Setenv("PXL_BOX_ID_OFFSET", strconv.Itoa(*boxIDOffsetFlag))
+	}
+	// Remove worker token from process env immediately after loading into memory so child
+	// processes can never inherit it via /proc/self/environ or process_dev mode.
+	_ = os.Unsetenv("PXL_WORKER_TOKEN")
 
 	cfg := localui.WorkerConfig{
 		Arenas:        *arenasFlag,

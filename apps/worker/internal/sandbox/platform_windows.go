@@ -117,8 +117,16 @@ func createKillOnCloseJob() uintptr {
 	if h == 0 {
 		return 0
 	}
+	const (
+		jobObjectLimitActiveProcess = 0x00000008
+		jobObjectLimitJobMemory     = 0x00000200
+		defaultJobMemoryBytes       = 2 * 1024 * 1024 * 1024 // 2 GiB ceiling for process_dev safety (allows JVM/1 GiB C++)
+		defaultActiveProcessLimit   = 32
+	)
 	var info jobObjectExtendedLimitInfo
-	info.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose
+	info.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose | jobObjectLimitActiveProcess | jobObjectLimitJobMemory
+	info.BasicLimitInformation.ActiveProcessLimit = defaultActiveProcessLimit
+	info.JobMemoryLimit = defaultJobMemoryBytes
 	ok, _, _ := procSetInformationJobObject.Call(
 		h,
 		uintptr(jobObjectExtendedLimitInformation),
@@ -126,8 +134,19 @@ func createKillOnCloseJob() uintptr {
 		unsafe.Sizeof(info),
 	)
 	if ok == 0 {
-		closeWinHandle(h)
-		return 0
+		// Fall back to kill-on-close only if host policy blocks memory/process job limits.
+		var fallback jobObjectExtendedLimitInfo
+		fallback.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose
+		ok2, _, _ := procSetInformationJobObject.Call(
+			h,
+			uintptr(jobObjectExtendedLimitInformation),
+			uintptr(unsafe.Pointer(&fallback)),
+			unsafe.Sizeof(fallback),
+		)
+		if ok2 == 0 {
+			closeWinHandle(h)
+			return 0
+		}
 	}
 	return h
 }

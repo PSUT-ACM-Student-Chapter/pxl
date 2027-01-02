@@ -41,7 +41,7 @@ const (
 	defaultCasBatchSize    = 64
 	maxCasBatchSize        = 1024
 	maxJSONResponseBytes   = 4 * 1024 * 1024  // 4 MiB cap on JSON cluster payloads
-	maxCASBatchBytes       = 32 * 1024 * 1024 // 32 MiB cap matching Arena MAX_CAS_BATCH_BYTES
+	maxCASBatchBytes       = 40 * 1024 * 1024 // 32 MiB blob payload + framing headroom
 	maxMerkleRepairTick    = 64               // bound per-tick bucket repairs so memory/latency stay flat
 	idleRampThreshold      = 3
 )
