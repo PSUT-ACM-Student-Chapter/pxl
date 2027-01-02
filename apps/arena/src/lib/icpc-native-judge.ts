@@ -19,6 +19,11 @@ import {
 import { canonicalJson, getLocalCasStore, MAX_CAS_INGEST_ZIP_BYTES, sha256Hex } from "./cas";
 import { bumpCasRevisionGen } from "./cas-auth";
 import { invalidateBalloonQueueCache } from "./icpc-balloons";
+import {
+  blindHourKvKey,
+  evaluateBlindHourState,
+  parseBlindHourPolicy,
+} from "./icpc-blind-hour";
 import { formatHlc, hlcTick, newUlid, parseHlc, type HlcTimestamp } from "./icpc-cluster-clock";
 import {
   buildCoordinatorTickets,
@@ -29,7 +34,7 @@ import {
 import { publishIcpcContestantEvent } from "./icpc-contestant-events";
 import { publishIcpcJudgeEvent } from "./icpc-judge-events";
 import { canonicalOrderKvKey, parseCanonicalOrderIds } from "./icpc-killer-tests";
-import { applyVerdictToWarmScoreboards } from "./icpc-scoreboard-delta";
+import { applyVerdictToWarmScoreboards, invalidateIncrementalScoreboard } from "./icpc-scoreboard-delta";
 import {
   type ContestSnapshotRoot,
   ingestCdpZipToCas,
@@ -65,6 +70,13 @@ type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db;
  * Uses 3 index-only EXISTS probes against `icpc_balloons_auto_uniq`, `icpc_balloons_first_ever_uniq`,
  * and `icpc_balloons_first_problem_uniq` so the contest advisory lock holds for <1 ms even at 1,800+ balloons.
  */
+export type PrecheckedBalloonWindow = {
+  endsAtMs: number;
+  isEffectivelyFrozen: boolean;
+  effectiveFreezeCutoffMs: number | null;
+  balloonRules: IcpcBalloonRules | null;
+};
+
 export async function awardNativeBalloonIfEligible(
   tx: DbTx,
   params: {
@@ -74,10 +86,11 @@ export async function awardNativeBalloonIfEligible(
     submissionId: string;
     solvedAt: Date;
     balloonRules?: IcpcBalloonRules | null;
+    precheckedWindow?: PrecheckedBalloonWindow | null;
   },
 ): Promise<boolean> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${params.contestId}))`);
-  const [teamRow, balloonProbe, rulesRow] = await Promise.all([
+  const [teamRow, balloonProbe, contestRow, bhKv] = await Promise.all([
     tx
       .select({ category: icpcTeams.category, isDisqualified: icpcTeams.isDisqualified })
       .from(icpcTeams)
@@ -127,21 +140,81 @@ export async function awardNativeBalloonIfEligible(
           hasFirstForProb: Boolean(first?.has_first_for_prob),
         };
       }),
-    params.balloonRules !== undefined
-      ? Promise.resolve({ balloonRules: params.balloonRules })
+    params.precheckedWindow
+      ? Promise.resolve(null)
       : tx
-          .select({ balloonRules: icpcContests.balloonRules })
+          .select({
+            id: icpcContests.id,
+            status: icpcContests.status,
+            startsAt: icpcContests.startsAt,
+            endsAt: icpcContests.endsAt,
+            isFrozen: icpcContests.isFrozen,
+            freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
+            balloonRules: icpcContests.balloonRules,
+          })
           .from(icpcContests)
           .where(eq(icpcContests.id, params.contestId))
           .limit(1)
-          .then((r) => r[0] ?? { balloonRules: null }),
+          .then((r) => r[0] ?? null),
+    params.precheckedWindow
+      ? Promise.resolve(null)
+      : tx
+          .select({ value: kv.value })
+          .from(kv)
+          .where(eq(kv.key, blindHourKvKey(params.contestId)))
+          .limit(1)
+          .then((r) => r[0] ?? null),
   ]);
 
   if (!teamRow || teamRow.isDisqualified || balloonProbe.alreadyAwarded) return false;
+  if (!params.precheckedWindow && !contestRow) return false;
+
+  const endsAtMs = params.precheckedWindow
+    ? params.precheckedWindow.endsAtMs
+    : contestRow!.endsAt.getTime();
+  const solvedAtMs = params.solvedAt.getTime();
+  // Never award live balloons for post-contest / upsolving submissions.
+  if (Number.isFinite(solvedAtMs) && solvedAtMs >= endsAtMs) {
+    return false;
+  }
+
+  // Never leak Blind Hour frozen solves to runners while the scoreboard is frozen.
+  let isEffectivelyFrozen: boolean;
+  let effectiveFreezeCutoffMs: number | null;
+  if (params.precheckedWindow) {
+    isEffectivelyFrozen = params.precheckedWindow.isEffectivelyFrozen;
+    effectiveFreezeCutoffMs = params.precheckedWindow.effectiveFreezeCutoffMs;
+  } else {
+    const blindHour = evaluateBlindHourState({
+      contestStatus: contestRow!.status,
+      isFrozenFlag: contestRow!.isFrozen,
+      endsAtMs,
+      freezeMinutesBeforeEnd: contestRow!.freezeMinutesBeforeEnd,
+      policy: parseBlindHourPolicy(bhKv?.value),
+      nowMs: Date.now(),
+    });
+    isEffectivelyFrozen = blindHour.isEffectivelyFrozen;
+    effectiveFreezeCutoffMs = blindHour.effectiveFreezeCutoffMs;
+  }
+  if (
+    isEffectivelyFrozen &&
+    effectiveFreezeCutoffMs !== null &&
+    Number.isFinite(solvedAtMs) &&
+    solvedAtMs >= effectiveFreezeCutoffMs
+  ) {
+    return false;
+  }
+
   const isOfficial = isEligibleForFirstSolveBonus(teamRow.category);
   const isFirstEverSolve = isOfficial && !balloonProbe.hasFirstEver;
   const isFirstSolve = isOfficial && !balloonProbe.hasFirstForProb;
-  const award = computeBalloonAward(rulesRow.balloonRules ?? DEFAULT_ICPC_BALLOON_RULES, {
+  const rules =
+    params.balloonRules !== undefined
+      ? params.balloonRules
+      : params.precheckedWindow
+        ? params.precheckedWindow.balloonRules
+        : contestRow!.balloonRules;
+  const award = computeBalloonAward(rules ?? DEFAULT_ICPC_BALLOON_RULES, {
     isFirstSolve,
     isFirstEverSolve,
   });
@@ -165,6 +238,158 @@ export async function awardNativeBalloonIfEligible(
     .returning({ id: icpcBalloons.id });
 
   return inserted.length > 0;
+}
+
+/**
+ * Backfill native balloons for pre-end AC submissions that were held back during Blind Hour
+ * once the contest is unfrozen. Processes chronologically so first-solve bonuses remain accurate.
+ */
+export async function backfillNativeFrozenBalloons(contestId: string): Promise<number> {
+  const [[contestRow], [bhKv]] = await Promise.all([
+    db
+      .select({
+        id: icpcContests.id,
+        status: icpcContests.status,
+        startsAt: icpcContests.startsAt,
+        endsAt: icpcContests.endsAt,
+        isFrozen: icpcContests.isFrozen,
+        freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
+        balloonRules: icpcContests.balloonRules,
+      })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contestId))
+      .limit(1),
+    db
+      .select({ value: kv.value })
+      .from(kv)
+      .where(eq(kv.key, blindHourKvKey(contestId)))
+      .limit(1),
+  ]);
+  if (!contestRow) return 0;
+
+  const endsAtMs = contestRow.endsAt.getTime();
+  const blindHour = evaluateBlindHourState({
+    contestStatus: contestRow.status,
+    isFrozenFlag: contestRow.isFrozen,
+    endsAtMs,
+    freezeMinutesBeforeEnd: contestRow.freezeMinutesBeforeEnd,
+    policy: parseBlindHourPolicy(bhKv?.value),
+    nowMs: Date.now(),
+  });
+  if (blindHour.isEffectivelyFrozen) return 0;
+
+  const acSubs = await db
+    .select({
+      id: icpcSubmissions.id,
+      teamId: icpcSubmissions.teamId,
+      problemId: icpcSubmissions.problemId,
+      submittedAt: icpcSubmissions.submittedAt,
+    })
+    .from(icpcSubmissions)
+    .where(
+      and(
+        eq(icpcSubmissions.contestId, contestId),
+        eq(icpcSubmissions.effectiveVerdict, "AC"),
+        sql`${icpcSubmissions.teamId} IS NOT NULL`,
+        sql`${icpcSubmissions.submittedAt} < ${contestRow.endsAt.toISOString()}::timestamptz`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM icpc_balloons b
+          WHERE b.contest_id = ${contestId}::uuid
+            AND b.team_id = ${icpcSubmissions.teamId}
+            AND b.problem_id = ${icpcSubmissions.problemId}
+            AND b.is_manual = false
+        )`,
+      ),
+    )
+    .orderBy(asc(icpcSubmissions.submittedAt), asc(icpcSubmissions.id));
+
+  if (acSubs.length === 0) return 0;
+
+  const seenTeamProb = new Set<string>();
+  const candidates = acSubs.filter((s) => {
+    if (!s.teamId) return false;
+    const key = `${s.teamId}:${s.problemId}`;
+    if (seenTeamProb.has(key)) return false;
+    seenTeamProb.add(key);
+    return true;
+  });
+
+  const uniqueTeamIds = [...new Set(candidates.map((c) => c.teamId).filter((id): id is string => Boolean(id)))];
+  let added = 0;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(73419, hashtext(${contestId}))`);
+
+    const [teamRows, existingAutoRows] = await Promise.all([
+      tx
+        .select({
+          id: icpcTeams.id,
+          category: icpcTeams.category,
+          isDisqualified: icpcTeams.isDisqualified,
+        })
+        .from(icpcTeams)
+        .where(and(eq(icpcTeams.contestId, contestId), inArray(icpcTeams.id, uniqueTeamIds))),
+      tx
+        .select({
+          teamId: icpcBalloons.teamId,
+          problemId: icpcBalloons.problemId,
+          isFirstSolve: icpcBalloons.isFirstSolve,
+          isFirstEverSolve: icpcBalloons.isFirstEverSolve,
+        })
+        .from(icpcBalloons)
+        .where(and(eq(icpcBalloons.contestId, contestId), eq(icpcBalloons.isManual, false))),
+    ]);
+
+    const teamById = new Map(teamRows.map((t) => [t.id, t]));
+    const alreadyAwarded = new Set<string>();
+    let hasFirstEver = false;
+    const hasFirstForProb = new Set<string>();
+    for (const row of existingAutoRows) {
+      alreadyAwarded.add(`${row.teamId}:${row.problemId}`);
+      if (row.isFirstEverSolve) hasFirstEver = true;
+      if (row.isFirstSolve && row.problemId) hasFirstForProb.add(row.problemId);
+    }
+
+    const rules = contestRow.balloonRules ?? DEFAULT_ICPC_BALLOON_RULES;
+    const toInsert: Array<typeof icpcBalloons.$inferInsert> = [];
+    for (const sub of candidates) {
+      if (!sub.teamId) continue;
+      const key = `${sub.teamId}:${sub.problemId}`;
+      if (alreadyAwarded.has(key)) continue;
+      const team = teamById.get(sub.teamId);
+      if (!team || team.isDisqualified) continue;
+      const isOfficial = isEligibleForFirstSolveBonus(team.category);
+      const isFirstEverSolve = isOfficial && !hasFirstEver;
+      const isFirstSolve = isOfficial && !hasFirstForProb.has(sub.problemId);
+      if (isFirstEverSolve) hasFirstEver = true;
+      if (isFirstSolve) hasFirstForProb.add(sub.problemId);
+      alreadyAwarded.add(key);
+
+      const award = computeBalloonAward(rules, { isFirstSolve, isFirstEverSolve });
+      toInsert.push({
+        contestId,
+        teamId: sub.teamId,
+        problemId: sub.problemId,
+        domjudgeSubmissionId: `native:${sub.id}`,
+        solvedAt: sub.submittedAt,
+        isFirstSolve,
+        isFirstEverSolve,
+        balloonCount: award.balloonCount,
+        prizeLabel: award.prizeLabel,
+        isManual: false,
+        status: "unclaimed",
+      });
+    }
+
+    for (let i = 0; i < toInsert.length; i += 250) {
+      const inserted = await tx
+        .insert(icpcBalloons)
+        .values(toInsert.slice(i, i + 250))
+        .onConflictDoNothing()
+        .returning({ id: icpcBalloons.id });
+      added += inserted.length;
+    }
+  });
+  return added;
 }
 
 /**
@@ -636,6 +861,7 @@ export async function findReusableMemoJudgement(params: {
   problemId: string;
   sourceSha256: string;
   language: "cpp" | "java" | "python";
+  filename?: string | null;
   judgeSpecHash: string;
   timeLimitMs: number;
 }): Promise<ReusableMemoJudgement | null> {
@@ -661,6 +887,9 @@ export async function findReusableMemoJudgement(params: {
         eq(icpcSubmissions.problemId, params.problemId),
         eq(icpcSubmissions.sourceSha256, params.sourceSha256),
         eq(icpcSubmissions.language, params.language),
+        ...(params.language === "java" && params.filename
+          ? [eq(icpcSubmissions.filename, params.filename.trim())]
+          : []),
         eq(icpcJudgements.judgeSpecHash, params.judgeSpecHash),
         eq(icpcJudgements.needsReferenceVerify, false),
         sql`${icpcJudgements.verdict} NOT IN ('PENDING', 'JUDGE_ERROR')`,
@@ -693,6 +922,7 @@ export async function submitNativeSolution(params: {
   problemId: string;
   problemLetter: string;
   problemJudgingMode: IcpcJudgingMode;
+  problemRevisionId?: string | null;
   manifestSha256: string | null;
   judgeSpecHash: string | null;
   timeLimitMs: number;
@@ -755,6 +985,7 @@ export async function submitNativeSolution(params: {
           problemId: params.problemId,
           sourceSha256,
           language: params.language,
+          filename: params.filename,
           judgeSpecHash: params.judgeSpecHash,
           timeLimitMs: params.timeLimitMs,
         })
@@ -879,6 +1110,7 @@ export async function submitNativeSolution(params: {
           payloadJson: {
             submissionId: row.id,
             problemId: params.problemId,
+            problemRevisionId: params.problemRevisionId ?? null,
             language: params.language,
             filename: params.filename,
             sourceSha256,
@@ -1075,7 +1307,9 @@ export async function switchJudgingModeLive(params: {
     const targetProblemRows = await tx
       .select({
         id: icpcProblems.id,
+        letter: icpcProblems.letter,
         judgingMode: icpcProblems.judgingMode,
+        activeRevisionId: icpcProblems.activeRevisionId,
         manifestSha256: icpcProblems.manifestSha256,
         judgeSpecHash: icpcProblems.judgeSpecHash,
         timeLimitMs: icpcProblems.timeLimitMs,
@@ -1106,7 +1340,21 @@ export async function switchJudgingModeLive(params: {
           applyToAllProblems: Boolean(params.applyToAllProblems),
         },
       });
-      return { publishedImmediately: 0, queuedForAuto: 0, preservedManualLocked: 0 };
+      return {
+        publishedImmediately: 0,
+        queuedForAuto: 0,
+        preservedManualLocked: 0,
+        balloonChanged: false,
+        contestantNotifications: [] as Array<{
+          submissionId: string;
+          teamId: string | null;
+          userId: string | null;
+          problemId: string;
+          problemLetter: string;
+          verdict: string;
+          maxRunTimeMs: number | null;
+        }>,
+      };
     }
 
     const probById = new Map(affectedProblems.map((p) => [p.id, p]));
@@ -1115,20 +1363,42 @@ export async function switchJudgingModeLive(params: {
         id: icpcSubmissions.id,
         problemId: icpcSubmissions.problemId,
         teamId: icpcSubmissions.teamId,
+        userId: icpcSubmissions.userId,
         language: icpcSubmissions.language,
         filename: icpcSubmissions.filename,
         sourceSha256: icpcSubmissions.sourceSha256,
+        submittedAt: icpcSubmissions.submittedAt,
+        maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
         autoVerdict: icpcSubmissions.autoVerdict,
         manualVerdict: icpcSubmissions.manualVerdict,
         verdictSource: icpcSubmissions.verdictSource,
         effectiveVerdict: icpcSubmissions.effectiveVerdict,
       })
       .from(icpcSubmissions)
-      .where(and(eq(icpcSubmissions.contestId, params.contestId), inArray(icpcSubmissions.problemId, affectedIds)));
+      .where(and(eq(icpcSubmissions.contestId, params.contestId), inArray(icpcSubmissions.problemId, affectedIds)))
+      .orderBy(asc(icpcSubmissions.submittedAt), asc(icpcSubmissions.id));
 
     let publishedImmediately = 0;
     let queuedForAuto = 0;
     let preservedManualLocked = 0;
+    let balloonChanged = false;
+    const contestantNotifications: Array<{
+      submissionId: string;
+      teamId: string | null;
+      userId: string | null;
+      problemId: string;
+      problemLetter: string;
+      verdict: string;
+      maxRunTimeMs: number | null;
+    }> = [];
+    const balloonAwardsByKey = new Map<
+      string,
+      { teamId: string; problemId: string; submissionId: string; solvedAt: Date }
+    >();
+    const balloonRevokesByKey = new Map<
+      string,
+      { teamId: string; problemId: string; submissionId: string }
+    >();
 
     const activeJobRows =
       params.nextMode !== "manual" && subs.length > 0
@@ -1172,8 +1442,8 @@ export async function switchJudgingModeLive(params: {
         !(isLocked && !params.unlockManual) &&
         !activeJobSubIds.has(sub.id);
 
+      const prob = probById.get(sub.problemId);
       if (needsAutoRun) {
-        const prob = probById.get(sub.problemId);
         jobsToInsert.push({
           id: newUlid(now.getTime()),
           kind: "submission",
@@ -1186,6 +1456,7 @@ export async function switchJudgingModeLive(params: {
           payloadJson: {
             submissionId: sub.id,
             problemId: sub.problemId,
+            problemRevisionId: prob?.activeRevisionId ?? null,
             language: sub.language,
             filename: sub.filename,
             sourceSha256: sub.sourceSha256,
@@ -1219,6 +1490,40 @@ export async function switchJudgingModeLive(params: {
         };
         bucket.ids.push(sub.id);
         updateBuckets.set(bucketKey, bucket);
+
+        if (finalEffective !== sub.effectiveVerdict) {
+          if (sub.teamId) {
+            const tpKey = `${sub.teamId}:${sub.problemId}`;
+            if (finalEffective === "AC") {
+              // subs are ordered ASC by submittedAt, so keep the earliest AC per (team, problem)
+              if (!balloonAwardsByKey.has(tpKey)) {
+                balloonAwardsByKey.set(tpKey, {
+                  teamId: sub.teamId,
+                  problemId: sub.problemId,
+                  submissionId: sub.id,
+                  solvedAt: sub.submittedAt,
+                });
+              }
+            } else if (sub.effectiveVerdict === "AC") {
+              if (!balloonRevokesByKey.has(tpKey)) {
+                balloonRevokesByKey.set(tpKey, {
+                  teamId: sub.teamId,
+                  problemId: sub.problemId,
+                  submissionId: sub.id,
+                });
+              }
+            }
+          }
+          contestantNotifications.push({
+            submissionId: sub.id,
+            teamId: sub.teamId,
+            userId: sub.userId,
+            problemId: sub.problemId,
+            problemLetter: prob?.letter ?? "?",
+            verdict: finalEffective,
+            maxRunTimeMs: sub.maxRunTimeMs ?? null,
+          });
+        }
       }
     }
 
@@ -1234,6 +1539,64 @@ export async function switchJudgingModeLive(params: {
           })
           .where(inArray(icpcSubmissions.id, chunk));
       }
+    }
+
+    if (balloonAwardsByKey.size > 0) {
+      const [[contestMeta], [bhKv]] = await Promise.all([
+        tx
+          .select({
+            status: icpcContests.status,
+            endsAt: icpcContests.endsAt,
+            isFrozen: icpcContests.isFrozen,
+            freezeMinutesBeforeEnd: icpcContests.freezeMinutesBeforeEnd,
+            balloonRules: icpcContests.balloonRules,
+          })
+          .from(icpcContests)
+          .where(eq(icpcContests.id, params.contestId))
+          .limit(1),
+        tx
+          .select({ value: kv.value })
+          .from(kv)
+          .where(eq(kv.key, blindHourKvKey(params.contestId)))
+          .limit(1),
+      ]);
+      if (contestMeta) {
+        const endsAtMs = contestMeta.endsAt.getTime();
+        const blindHour = evaluateBlindHourState({
+          contestStatus: contestMeta.status,
+          isFrozenFlag: contestMeta.isFrozen,
+          endsAtMs,
+          freezeMinutesBeforeEnd: contestMeta.freezeMinutesBeforeEnd,
+          policy: parseBlindHourPolicy(bhKv?.value),
+          nowMs: Date.now(),
+        });
+        const precheckedWindow: PrecheckedBalloonWindow = {
+          endsAtMs,
+          isEffectivelyFrozen: blindHour.isEffectivelyFrozen,
+          effectiveFreezeCutoffMs: blindHour.effectiveFreezeCutoffMs,
+          balloonRules: contestMeta.balloonRules,
+        };
+        for (const award of balloonAwardsByKey.values()) {
+          const ok = await awardNativeBalloonIfEligible(tx, {
+            contestId: params.contestId,
+            teamId: award.teamId,
+            problemId: award.problemId,
+            submissionId: award.submissionId,
+            solvedAt: award.solvedAt,
+            precheckedWindow,
+          });
+          if (ok) balloonChanged = true;
+        }
+      }
+    }
+    for (const revoke of balloonRevokesByKey.values()) {
+      const ok = await revokeNativeUndeliveredBalloonIfNeeded(tx, {
+        contestId: params.contestId,
+        teamId: revoke.teamId,
+        problemId: revoke.problemId,
+        excludeSubmissionId: revoke.submissionId,
+      });
+      if (ok) balloonChanged = true;
     }
 
     const insertedJobIds = new Set<string>();
@@ -1262,7 +1625,14 @@ export async function switchJudgingModeLive(params: {
       { kind: "submission", requiredPool: "official" },
     );
 
-    return { publishedImmediately, queuedForAuto, preservedManualLocked, coordinatorBatch };
+    return {
+      publishedImmediately,
+      queuedForAuto,
+      preservedManualLocked,
+      coordinatorBatch,
+      balloonChanged,
+      contestantNotifications,
+    };
   });
 
   if (stats.queuedForAuto > 0) {
@@ -1272,8 +1642,23 @@ export async function switchJudgingModeLive(params: {
     }
   }
   bumpIcpcCacheGen();
+  invalidateIncrementalScoreboard(params.contestId);
   invalidateNativeTeamSubmissionsCache(params.contestId);
+  if (stats.balloonChanged) invalidateBalloonQueueCache(params.contestId);
   publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
+  for (const n of stats.contestantNotifications) {
+    publishIcpcContestantEvent({
+      type: "submission_verdict",
+      contestId: params.contestId,
+      teamId: n.teamId,
+      userId: n.userId,
+      submissionId: n.submissionId,
+      problemId: n.problemId,
+      problemLetter: n.problemLetter,
+      verdict: n.verdict,
+      maxRunTimeMs: n.maxRunTimeMs,
+    });
+  }
   return {
     publishedImmediately: stats.publishedImmediately,
     queuedForAuto: stats.queuedForAuto,

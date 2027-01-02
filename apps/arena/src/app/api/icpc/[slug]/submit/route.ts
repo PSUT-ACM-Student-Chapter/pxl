@@ -309,6 +309,7 @@ export async function POST(
         problemId: problem.id,
         problemLetter: problem.letter,
         problemJudgingMode,
+        problemRevisionId: problem.activeRevisionId ?? null,
         manifestSha256: problem.manifestSha256 ?? null,
         judgeSpecHash: problem.judgeSpecHash ?? null,
         timeLimitMs: problem.timeLimitMs,

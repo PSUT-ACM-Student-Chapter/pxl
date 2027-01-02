@@ -219,6 +219,35 @@ test("shapeSubmissionDetailForScope: hybrid PENDING & AWAITING_REVIEW redact run
   assert.equal(staff.canRunSandbox, true);
 });
 
+test("shapeSubmissionDetailForScope: pure manual redacts unreviewed submitters & auto preserves manual_locked", () => {
+  const manualRaw = makeRaw({ judgingMode: "manual", autoVerdict: "WA", manualReview: null });
+  const manualSub = shapeSubmissionDetailForScope(manualRaw, "submitter");
+  assert.equal(manualSub.verdict, "AWAITING_REVIEW");
+  assert.equal(manualSub.autoVerdict, null);
+  assert.equal(manualSub.runs.length, 0);
+  assert.equal(manualSub.compileOutput, null);
+  assert.equal(manualSub.maxRunTimeMs, null);
+  assert.equal(manualSub.maxMemoryKb, null);
+
+  const manualStaff = shapeSubmissionDetailForScope(manualRaw, "staff", { canJudge: true });
+  assert.equal(manualStaff.runs.length, 2);
+  assert.equal(manualStaff.canReview, true);
+
+  const lockedAutoRaw = makeRaw({
+    judgingMode: "auto",
+    verdictSource: "manual_locked",
+    autoVerdict: "WA",
+    manualReview: {
+      verdict: "AC",
+      note: "Override approved",
+      reviewedByName: "Chief Judge",
+      reviewedAt: "2026-05-01T10:30:00Z",
+    },
+  });
+  const lockedSub = shapeSubmissionDetailForScope(lockedAutoRaw, "submitter");
+  assert.equal(lockedSub.verdict, "AC");
+});
+
 test("normalizeDomjudgeMemoryKb & decodeCompileOutput handle edge cases", () => {
   assert.equal(normalizeDomjudgeMemoryKb(null), null);
   assert.equal(normalizeDomjudgeMemoryKb(0), null);

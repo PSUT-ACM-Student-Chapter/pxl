@@ -3,8 +3,10 @@ import { and, eq, sql } from "drizzle-orm";
 import {
   db,
   featureUserOverrides,
+  icpcJudgements,
   icpcSubmissionArchives,
   icpcSubmissionReviews,
+  icpcSubmissions,
   icpcTeams,
   users,
   type icpcContests,
@@ -22,8 +24,14 @@ import {
 import { normalizeTeamFileLanguage } from "./icpc-code-policy";
 import { getEffectiveContestState } from "./icpc-control-plane";
 import type { IcpcApiActor } from "./icpc-ide-auth";
+import { isNativeBackedContest } from "./icpc-native-judge";
 import type { ExtractedTestcasePreview } from "./icpc-package";
-import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "./icpc-rules";
+import {
+  formatContestClock,
+  isManualJudgingMode,
+  resolveEffectiveVerdict,
+  resolveProblemJudgingMode,
+} from "./icpc-rules";
 import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import {
   canViewerOpenOwnSubmissionDetails,
@@ -230,7 +238,9 @@ type ContestForSubmission = Pick<
   | "endsAt"
   | "isFrozen"
   | "freezeMinutesBeforeEnd"
->;
+> & {
+  judgeBackend?: (typeof icpcContests.$inferSelect)["judgeBackend"] | null;
+};
 
 async function resolvePolicyUser(
   actor: Pick<IcpcApiActor, "userId">,
@@ -346,6 +356,201 @@ export async function loadIcpcSubmissionDetail(
   const isStaff = Boolean(actor?.isStaff);
   if (!actor && !allowPublicAccepted) {
     return { ok: false, status: 401, error: "Unauthorized." };
+  }
+
+  if (isNativeBackedContest(contest.judgeBackend)) {
+    const [subRows, contestProblems] = await Promise.all([
+      db
+        .select({
+          id: icpcSubmissions.id,
+          problemId: icpcSubmissions.problemId,
+          teamId: icpcSubmissions.teamId,
+          language: icpcSubmissions.language,
+          filename: icpcSubmissions.filename,
+          sourceCode: icpcSubmissions.sourceCode,
+          submittedAt: icpcSubmissions.submittedAt,
+          contestTimeMs: icpcSubmissions.contestTimeMs,
+          autoVerdict: icpcSubmissions.autoVerdict,
+          manualVerdict: icpcSubmissions.manualVerdict,
+          manualNote: icpcSubmissions.manualNote,
+          manualByName: icpcSubmissions.manualByName,
+          manualAt: icpcSubmissions.manualAt,
+          verdictSource: icpcSubmissions.verdictSource,
+          effectiveVerdict: icpcSubmissions.effectiveVerdict,
+          maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+          teamName: icpcTeams.name,
+          teamLab: icpcTeams.lab,
+          teamSeat: icpcTeams.seat,
+          teamDisqualified: icpcTeams.isDisqualified,
+          reviewerUserName: users.name,
+          judgementMaxCpuMs: icpcJudgements.maxCpuMs,
+          judgementMaxMemoryKb: icpcJudgements.maxMemoryKb,
+          judgementCompileOutput: icpcJudgements.compileOutput,
+          judgementRunsJson: icpcJudgements.runsJson,
+        })
+        .from(icpcSubmissions)
+        .leftJoin(icpcTeams, and(eq(icpcTeams.id, icpcSubmissions.teamId), eq(icpcTeams.contestId, contest.id)))
+        .leftJoin(users, eq(users.id, icpcSubmissions.manualByUserId))
+        .leftJoin(
+          icpcJudgements,
+          and(eq(icpcJudgements.id, icpcSubmissions.autoJudgementId), eq(icpcJudgements.contestId, contest.id)),
+        )
+        .where(and(eq(icpcSubmissions.contestId, contest.id), eq(icpcSubmissions.id, cleanSubId)))
+        .limit(1),
+      getIcpcContestProblemsCached(contest.id),
+    ]);
+
+    const sub = subRows[0] ?? null;
+    if (!sub) {
+      return { ok: false, status: 404, error: "Submission not found." };
+    }
+
+    const prob = contestProblems.find((p) => p.id === sub.problemId) ?? null;
+    const effectiveJudgingMode = resolveProblemJudgingMode(contest.judgingMode, prob?.judgingMode);
+    const effectiveVerdict =
+      sub.effectiveVerdict ||
+      resolveEffectiveVerdict(
+        effectiveJudgingMode,
+        sub.autoVerdict ?? "PENDING",
+        sub.manualVerdict ?? null,
+        sub.verdictSource,
+      );
+
+    const isOwner = Boolean(actor?.teamId && sub.teamId && actor.teamId === sub.teamId);
+    const policyFeatureVisible =
+      isStaff || !isOwner || allowOwnPostContest || !contest.showSubmissionDetails || !actor
+        ? true
+        : await isSubmissionDetailsFeatureVisible(actor, opts?.user);
+
+    const access = resolveSubmissionDetailAccess({
+      isStaff,
+      isOwner,
+      policyFeatureVisible,
+      contestShowSubmissionDetails: contest.showSubmissionDetails,
+      allowOwnPostContest,
+      allowPublicAccepted,
+      isAccepted: effectiveVerdict === "AC",
+      isTeamDisqualified: Boolean(sub.teamDisqualified),
+    });
+
+    if (!access.allowed) {
+      if (!actor) return { ok: false, status: 401, error: "Unauthorized." };
+      const error =
+        access.reason === "not_owner"
+          ? "You can only inspect your own team's submissions."
+          : access.reason === "contest_disabled"
+            ? "Submission details are disabled for contestants in this contest."
+            : "Submission details are currently disabled by policy.";
+      return { ok: false, status: 403, error };
+    }
+
+    const staffUser =
+      access.scope === "staff" && actor && opts?.canJudge === undefined
+        ? await resolvePolicyUser(actor, opts?.user)
+        : null;
+
+    const canJudge =
+      access.scope !== "staff"
+        ? false
+        : opts?.canJudge !== undefined
+          ? opts.canJudge
+          : actor?.isLabJudgeSeat
+            ? true
+            : staffUser
+              ? await hasIcpcPermission(staffUser, "icpc.judge", contest.id)
+              : false;
+
+    const truncatedSource =
+      sub.sourceCode.length > MAX_SOURCE_CHARS
+        ? `${sub.sourceCode.slice(0, MAX_SOURCE_CHARS)}\n/* ... truncated (exceeds 128 KB display limit) ... */`
+        : sub.sourceCode;
+
+    let packageTestcases: ExtractedTestcasePreview[] = [];
+    if (prob) {
+      if (access.scope === "staff") {
+        packageTestcases = await readProblemTestcasePreviews(contest.id, prob.id, {
+          maxPreviewChars: 12_000,
+          versionKey: prob.statementVersion,
+        });
+      } else if (access.scope === "submitter" && Array.isArray(prob.samples)) {
+        packageTestcases = prob.samples.map((s, idx) => {
+          const input = String(s.input ?? "");
+          const output = String(s.output ?? "");
+          return {
+            ordinal: idx + 1,
+            group: "sample" as const,
+            name: `sample_${idx + 1}`,
+            input,
+            expectedOutput: output,
+            inputBytes: Buffer.byteLength(input, "utf8"),
+            outputBytes: Buffer.byteLength(output, "utf8"),
+            inputTruncated: false,
+            outputTruncated: false,
+          };
+        });
+      }
+    }
+
+    const runs = Array.isArray(sub.judgementRunsJson)
+      ? sub.judgementRunsJson.map((r) => ({
+          id: `${sub.id}-r${r.ordinal}`,
+          ordinal: r.ordinal,
+          verdict: r.verdict,
+          runTimeMs: r.runTimeMs ?? null,
+          memoryKb: r.memoryKb ?? null,
+        }))
+      : [];
+
+    const includeManualReview =
+      access.scope === "staff" ||
+      isManualJudgingMode(effectiveJudgingMode) ||
+      sub.verdictSource === "manual_locked";
+
+    const payload = shapeSubmissionDetailForScope(
+      {
+        submissionId: sub.id,
+        contestSlug: contest.slug,
+        contestTitle: contest.title,
+        judgingMode: effectiveJudgingMode,
+        verdictSource: sub.verdictSource,
+        problem: {
+          id: prob?.id ?? sub.problemId,
+          letter: prob?.letter ?? "?",
+          title: prob?.title ?? "Problem",
+          timeLimitMs: prob?.timeLimitMs ?? null,
+          memoryLimitMb: prob?.memoryLimitMb ?? null,
+        },
+        team: {
+          id: sub.teamId,
+          name: sub.teamName ?? "Team",
+          lab: sub.teamLab ?? null,
+          seat: sub.teamSeat ?? null,
+        },
+        language: normalizeTeamFileLanguage(sub.language),
+        contestTime: formatContestClock(sub.contestTimeMs ?? 0),
+        submittedAt: sub.submittedAt.toISOString(),
+        autoVerdict: sub.autoVerdict ?? (effectiveJudgingMode === "manual" ? "AWAITING_REVIEW" : "PENDING"),
+        maxRunTimeMs: sub.maxRunTimeMs ?? sub.judgementMaxCpuMs ?? null,
+        maxMemoryKb: sub.judgementMaxMemoryKb ?? null,
+        compileOutput: sub.judgementCompileOutput ?? null,
+        files: [{ id: sub.id, filename: sub.filename, source: truncatedSource }],
+        runs,
+        packageTestcases,
+        manualReview:
+          includeManualReview && sub.manualVerdict
+            ? {
+                verdict: sub.manualVerdict,
+                note: sub.manualNote ?? null,
+                reviewedByName: sub.reviewerUserName ?? sub.manualByName ?? null,
+                reviewedAt: (sub.manualAt ?? sub.submittedAt).toISOString(),
+              }
+            : null,
+      },
+      access.scope,
+      { canJudge },
+    );
+
+    return { ok: true, data: payload };
   }
 
   const dj = getDomjudgeClient();
@@ -490,7 +695,7 @@ export async function loadIcpcSubmissionDetail(
         runs: [],
         packageTestcases: [],
         manualReview:
-          rev && (access.scope === "staff" || effectiveJudgingMode === "auto_manual")
+          rev && (access.scope === "staff" || isManualJudgingMode(effectiveJudgingMode))
             ? {
                 verdict: rev.verdict,
                 note: rev.note,
@@ -680,7 +885,7 @@ export async function loadIcpcSubmissionDetail(
       normalizeDomjudgeMemoryKb(latest?.max_memory) ??
       (runMemoryValues.length > 0 ? Math.max(...runMemoryValues) : null);
 
-    const includeManualReview = access.scope === "staff" || effectiveJudgingMode === "auto_manual";
+    const includeManualReview = access.scope === "staff" || isManualJudgingMode(effectiveJudgingMode);
 
     // Best-effort deduplicated lazy archive into Postgres so finalized submissions survive DOMjudge resets
     // without triggering redundant DB writes on every cached GET.

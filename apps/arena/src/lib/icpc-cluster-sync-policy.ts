@@ -6,6 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { compareHlc } from "./icpc-cluster-clock";
+import { isPenaltyExcludedVerdict } from "./icpc-rules";
 
 export const EVENT_MERKLE_BUCKET_SIZE = 100;
 
@@ -212,14 +213,16 @@ export type IncrementalTeamStanding = {
   problems: Record<string, IncrementalTeamProblemCell>;
 };
 
-const PENALTY_EXCLUDED_VERDICTS = new Set([
-  "CE",
+const PENDING_OR_EXCLUDED_VERDICTS = new Set([
   "PENDING",
   "QUEUED",
   "RUNNING",
   "AWAITING_REVIEW",
-  "JUDGE_ERROR",
 ]);
+
+function isSyncPenaltyExcluded(verdict: string): boolean {
+  return PENDING_OR_EXCLUDED_VERDICTS.has(verdict) || isPenaltyExcludedVerdict(verdict);
+}
 
 /**
  * In-memory incremental ICPC standings index aligned with `computeContestScoreboard`:
@@ -306,7 +309,7 @@ export class IncrementalScoreboardIndex {
             solveMinutes = entry.contestMinutes;
             break;
           }
-          if (!PENALTY_EXCLUDED_VERDICTS.has(entry.verdict)) {
+          if (!isSyncPenaltyExcluded(entry.verdict)) {
             wrongAttempts += 1;
           }
         }
