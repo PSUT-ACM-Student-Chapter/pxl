@@ -10,6 +10,7 @@ import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { PushToggle } from "@/components/PushToggle";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { ThemeToggle } from "@/components/nav/ThemeToggle";
+import { Dialog } from "@pxl/ui/Dialog";
 import { Badge, Button, ButtonLink, buttonClasses } from "@/components/ui";
 import {
   CLAR_AUTO_ARCHIVE_OPTIONS,
@@ -615,6 +616,7 @@ export function JudgeConsoleClient({
       ? (teams[0]?.id ?? "")
       : (teams.find((t) => t.domjudgeTeamId)?.domjudgeTeamId ?? ""),
   );
+  const [composeTeamSearch, setComposeTeamSearch] = useState("");
   const [composeProblemId, setComposeProblemId] = useState("");
   const [composeText, setComposeText] = useState("");
 
@@ -2118,19 +2120,20 @@ export function JudgeConsoleClient({
       return;
     }
 
-    // Impact guard #2: overriding DOMjudge's auto verdict
+    // Impact guard #2: overriding auto-judge verdict
     const autoIsManual = MANUAL_VERDICTS.includes(autoVerdict as IcpcManualVerdict);
     if (autoIsManual && autoVerdict !== stagedVerdict) {
+      const engineName = nativeBackendLive ? "PXL Judge" : "DOMjudge";
       const impact =
         stagedVerdict === "AC"
-          ? `DOMjudge judged this ${autoVerdict}. Overriding to AC will award Problem ${sub.problemLetter} to ${sub.teamName}.`
+          ? `${engineName} judged this ${autoVerdict}. Overriding to AC will award Problem ${sub.problemLetter} to ${sub.teamName}.`
           : autoVerdict === "AC"
-            ? `DOMjudge judged this AC. Overriding to ${stagedVerdict} will deny Problem ${sub.problemLetter} for ${sub.teamName}.`
-            : `DOMjudge judged this ${autoVerdict}. You are publishing ${stagedVerdict} instead.`;
+            ? `${engineName} judged this AC. Overriding to ${stagedVerdict} will deny Problem ${sub.problemLetter} for ${sub.teamName}.`
+            : `${engineName} judged this ${autoVerdict}. You are publishing ${stagedVerdict} instead.`;
       setShowOverrideModal({
         sub,
         verdict: stagedVerdict,
-        reason: `Overriding DOMjudge auto-verdict (${autoVerdict} → ${stagedVerdict})`,
+        reason: `Overriding ${engineName} auto-verdict (${autoVerdict} → ${stagedVerdict})`,
         impact,
       });
       return;
@@ -2345,7 +2348,7 @@ export function JudgeConsoleClient({
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink/70">
             <span
               className={`h-2 w-2 rounded-full ${
-                pollError || domjudgeError || !domjudgeHealth.ok
+                pollError || (!nativeBackendLive && (domjudgeError || !domjudgeHealth.ok))
                   ? "bg-signal"
                   : syncing
                     ? "bg-amber animate-pulse motion-reduce:animate-none"
@@ -2354,11 +2357,15 @@ export function JudgeConsoleClient({
             />
             {pollError
               ? "Sync error — retrying"
-              : domjudgeError
+              : !nativeBackendLive && domjudgeError
                 ? "DOMjudge offline"
-                : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${
-                    sseConnected ? "real-time" : syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`
-                  }`}
+                : nativeBackendLive
+                  ? `PXL Judge · ${
+                      sseConnected ? "real-time" : syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`
+                    }`
+                  : `${domjudgeHealth.activeJudgehosts}/${domjudgeHealth.totalJudgehosts} hosts · ${
+                      sseConnected ? "real-time" : syncedAgoSec < 2 ? "live" : `${syncedAgoSec}s ago`
+                    }`}
           </span>
         </div>
 
@@ -3330,7 +3337,7 @@ export function JudgeConsoleClient({
                       {sub.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : sub.verdict}
                     </span>
                     <span className="border border-line/25 bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink/75">
-                      DOMjudge: <strong>{autoVerdict}</strong>
+                      {nativeBackendLive ? "Auto" : "DOMjudge"}: <strong>{autoVerdict}</strong>
                       {inspection?.judgement?.maxRunTimeMs != null ? ` · ${inspection.judgement.maxRunTimeMs}ms` : ""}
                     </span>
                   </div>
@@ -3496,7 +3503,7 @@ export function JudgeConsoleClient({
                             {selectedOrdinal != null && (
                               <div className="space-y-2 pt-1">
                                 <p className="border border-amber/50 bg-amber/10 px-2.5 py-1.5 font-mono text-[11px] text-ink/85">
-                                  <strong>Sandbox Preview Only:</strong> Runs on Piston with exact text diff — does not use DOMjudge&apos;s custom checker or exact TL/ML. Trust DOMjudge&apos;s verdict ({selectedRun?.verdict ?? autoVerdict}) for special-judge or tight-TL problems.
+                                  <strong>Sandbox Preview Only:</strong> Runs on Piston with exact text diff — does not use {nativeBackendLive ? "the official checker" : "DOMjudge's custom checker"} or exact TL/ML. Trust the official auto-judge verdict ({selectedRun?.verdict ?? autoVerdict}) for special-judge or tight-TL problems.
                                 </p>
                                 {activeOut?.compileOutput && (
                                   <div>
@@ -3662,7 +3669,7 @@ export function JudgeConsoleClient({
                           type="button"
                           disabled={savingVerdict || inspectLoading || !inspection || !stagedVerdict || alreadyPublishedSame}
                           onClick={() => requestPublishVerdict(sub)}
-                          className="btn btn-primary text-xs disabled:opacity-45"
+                          className="btn text-xs disabled:opacity-45"
                         >
                           {savingVerdict
                             ? "Publishing…"
@@ -4024,18 +4031,17 @@ export function JudgeConsoleClient({
       </div>
 
       {/* Override / Re-Verdict Impact Confirmation Modal */}
-      {showOverrideModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="judge-override-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-        >
-          <div className="w-full max-w-md border-2 border-signal bg-surface p-5 shadow-pixel space-y-3">
-            <p className="font-mono text-xs font-bold uppercase text-rose-800 dark:text-rose-200">Confirm Critical Verdict Action</p>
-            <h3 id="judge-override-modal-title" className="font-mono text-sm font-bold text-title">{showOverrideModal.reason}</h3>
-            <p className="text-sm text-ink/85">{showOverrideModal.impact}</p>
-            <div className="flex items-center justify-end gap-2 pt-2">
+      <Dialog
+        open={Boolean(showOverrideModal)}
+        onClose={() => {
+          if (!savingVerdict) setShowOverrideModal(null);
+        }}
+        disableClose={savingVerdict}
+        size="sm"
+        title="Confirm Critical Verdict Action"
+        footer={
+          showOverrideModal && (
+            <>
               <button
                 type="button"
                 disabled={savingVerdict}
@@ -4052,34 +4058,34 @@ export function JudgeConsoleClient({
               >
                 {savingVerdict ? "Publishing…" : `Confirm & Publish ${showOverrideModal.verdict}`}
               </button>
-            </div>
+            </>
+          )
+        }
+      >
+        {showOverrideModal && (
+          <div className="space-y-2.5">
+            <h3 className="font-mono text-sm font-bold text-title">{showOverrideModal.reason}</h3>
+            <p className="text-sm text-ink/85">{showOverrideModal.impact}</p>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
 
       {/* Broadcast / Promote Announcement Confirmation Modal */}
-      {pendingBroadcastConfirm && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="judge-broadcast-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-        >
-          <div className="w-full max-w-md border-2 border-amber bg-surface p-5 shadow-pixel space-y-3">
-            <h3 id="judge-broadcast-modal-title" className="font-mono text-xs font-bold uppercase text-amber-900 dark:text-amber-200">
-              {pendingBroadcastConfirm.mode === "promote"
-                ? "Confirm Pinned Announcement + Broadcast"
-                : `Confirm Broadcast to All ${teams.length} Teams`}
-            </h3>
-            <p className="text-xs text-ink/75">
-              {pendingBroadcastConfirm.mode === "promote"
-                ? `This will pin a live banner on every team's hub & IDE AND broadcast it to all ${teams.length} teams.`
-                : `Every team (${teams.length}) in ${contest.title} will immediately see this message.`}
-            </p>
-            <blockquote className="border-l-4 border-amber bg-panel p-2.5 font-mono text-xs whitespace-pre-wrap text-ink">
-              {pendingBroadcastConfirm.text}
-            </blockquote>
-            <div className="flex items-center justify-end gap-2 pt-2">
+      <Dialog
+        open={Boolean(pendingBroadcastConfirm)}
+        onClose={() => {
+          if (!pending) setPendingBroadcastConfirm(null);
+        }}
+        disableClose={pending}
+        size="sm"
+        title={
+          pendingBroadcastConfirm?.mode === "promote"
+            ? "Confirm Pinned Announcement + Broadcast"
+            : `Confirm Broadcast to All ${teams.length} Teams`
+        }
+        footer={
+          pendingBroadcastConfirm && (
+            <>
               <button
                 type="button"
                 disabled={pending}
@@ -4116,187 +4122,201 @@ export function JudgeConsoleClient({
                     ? "Confirm & Pin Announcement"
                     : `Confirm Broadcast (${teams.length} teams)`}
               </button>
-            </div>
+            </>
+          )
+        }
+      >
+        {pendingBroadcastConfirm && (
+          <div className="space-y-3">
+            <p className="text-xs text-ink/75">
+              {pendingBroadcastConfirm.mode === "promote"
+                ? `This will pin a live banner on every team's hub & IDE AND broadcast it to all ${teams.length} teams.`
+                : `Every team (${teams.length}) in ${contest.title} will immediately see this message.`}
+            </p>
+            <blockquote className="border-l-4 border-amber bg-panel p-2.5 font-mono text-xs whitespace-pre-wrap text-ink">
+              {pendingBroadcastConfirm.text}
+            </blockquote>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
 
       {/* Proactive Compose Modal (New Broadcast or Direct Team Message) */}
-      {showComposeModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="judge-compose-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
-        >
-          <div className="w-full max-w-lg border-2 border-line bg-surface p-5 shadow-pixel space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 id="judge-compose-modal-title" className="font-mono text-sm font-bold text-title">New Judge Message</h3>
-              <button
-                type="button"
-                onClick={() => setShowComposeModal(false)}
-                className="font-mono text-xs underline text-ink/70"
-              >
-                Close
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 font-mono text-xs">
-              <button
-                type="button"
-                onClick={() => setComposeMode("broadcast")}
-                className={`border-2 py-1.5 font-bold ${
-                  composeMode === "broadcast" ? "border-signal bg-signal text-white" : "border-line/30 bg-panel text-ink"
-                }`}
-              >
-                Broadcast to All ({teams.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setComposeMode("direct")}
-                className={`border-2 py-1.5 font-bold ${
-                  composeMode === "direct" ? "border-acm bg-acm text-white" : "border-line/30 bg-panel text-ink"
-                }`}
-              >
-                Direct to 1 Team
-              </button>
-            </div>
-
-            {(() => {
-              const composeTeamOptions = nativeBackendLive
-                ? teams.map((t) => ({ key: t.id, value: t.id, label: `${t.name}${t.lab ? ` (${t.lab})` : ""}` }))
-                : teams
-                    .filter((t) => t.domjudgeTeamId)
-                    .map((t) => ({
-                      key: t.id,
-                      value: t.domjudgeTeamId!,
-                      label: `${t.name}${t.lab ? ` (${t.lab})` : ""}`,
-                    }));
-              const effectiveComposeTeamId = composeTeamOptions.some((o) => o.value === composeTeamDjId)
-                ? composeTeamDjId
-                : (composeTeamOptions[0]?.value ?? "");
-              return (
-                <>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {composeMode === "direct" && (
-                <div>
-                  <label className="block font-mono text-[11px] font-semibold text-ink/70">Recipient Team</label>
-                  <select
-                    value={effectiveComposeTeamId}
-                    onChange={(e) => setComposeTeamDjId(e.target.value)}
-                    className="mt-1 w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
-                  >
-                    {composeTeamOptions.length === 0 ? (
-                      <option value="" disabled>
-                        No eligible teams
-                      </option>
-                    ) : (
-                      composeTeamOptions.map((o) => (
-                        <option key={o.key} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-              )}
-              <div className={composeMode === "broadcast" ? "sm:col-span-2" : ""}>
-                <label className="block font-mono text-[11px] font-semibold text-ink/70">Related Problem (optional)</label>
-                <select
-                  value={composeProblemId}
-                  onChange={(e) => setComposeProblemId(e.target.value)}
-                  className="mt-1 w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
-                >
-                  <option value="">General / All problems</option>
-                  {problems.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      Problem {p.letter}: {p.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <textarea
-              rows={4}
-              value={composeText}
-              onChange={(e) => setComposeText(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  (e.metaKey || e.ctrlKey) &&
-                  e.key === "Enter" &&
-                  !pending &&
-                  composeText.trim().length >= 2 &&
-                  (composeMode !== "direct" || Boolean(effectiveComposeTeamId))
-                ) {
-                  e.preventDefault();
-                  const text = composeText.trim();
-                  if (composeMode === "broadcast") {
-                    setPendingBroadcastConfirm({
-                      mode: "compose",
-                      text,
-                      problemId: composeProblemId || null,
-                    });
-                  } else {
-                    void executeSendClarification({
-                      text,
-                      broadcast: false,
-                      toTeamDjId: effectiveComposeTeamId,
-                      problemId: composeProblemId || null,
-                    });
-                  }
-                }
-              }}
-              placeholder={
-                composeMode === "broadcast"
-                  ? "Write clarification broadcast to all teams… (Ctrl/⌘+Enter to review)"
-                  : "Write private message to selected team… (Ctrl/⌘+Enter to send)"
-              }
-              maxLength={2000}
-              className="w-full border border-line/40 bg-panel p-2.5 font-mono text-xs"
-            />
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowComposeModal(false)}
-                className="btn btn-ghost text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={pending || composeText.trim().length < 2 || (composeMode === "direct" && !effectiveComposeTeamId)}
-                onClick={() => {
-                  const text = composeText.trim();
-                  if (composeMode === "broadcast") {
-                    setPendingBroadcastConfirm({
-                      mode: "compose",
-                      text,
-                      problemId: composeProblemId || null,
-                    });
-                  } else {
-                    void executeSendClarification({
-                      text,
-                      broadcast: false,
-                      toTeamDjId: effectiveComposeTeamId,
-                      problemId: composeProblemId || null,
-                    });
-                  }
-                }}
-                className={`border-2 border-line px-4 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-45 ${
-                  composeMode === "broadcast" ? "bg-signal" : "bg-acm"
-                }`}
-              >
-                {composeMode === "broadcast" ? `Review Broadcast (${teams.length})…` : "Send Direct Message"}
-              </button>
-            </div>
-                </>
-              );
-            })()}
+      <Dialog
+        open={showComposeModal}
+        onClose={() => setShowComposeModal(false)}
+        size="md"
+        title="New Judge Message"
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+            <button
+              type="button"
+              onClick={() => setComposeMode("broadcast")}
+              className={`border-2 py-1.5 font-bold ${
+                composeMode === "broadcast" ? "border-signal bg-signal text-white" : "border-line/30 bg-panel text-ink"
+              }`}
+            >
+              Broadcast to All ({teams.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setComposeMode("direct")}
+              className={`border-2 py-1.5 font-bold ${
+                composeMode === "direct" ? "border-acm bg-acm text-white" : "border-line/30 bg-panel text-ink"
+              }`}
+            >
+              Direct to 1 Team
+            </button>
           </div>
+
+          {(() => {
+            const allComposeTeamOptions = nativeBackendLive
+              ? teams.map((t) => ({ key: t.id, value: t.id, label: `${t.name}${t.lab ? ` (${t.lab})` : ""}` }))
+              : teams
+                  .filter((t) => t.domjudgeTeamId)
+                  .map((t) => ({
+                    key: t.id,
+                    value: t.domjudgeTeamId!,
+                    label: `${t.name}${t.lab ? ` (${t.lab})` : ""}`,
+                  }));
+            const q = composeTeamSearch.trim().toLowerCase();
+            const filteredComposeTeamOptions = q
+              ? allComposeTeamOptions.filter((o) => o.label.toLowerCase().includes(q))
+              : allComposeTeamOptions;
+            const effectiveComposeTeamId = filteredComposeTeamOptions.some((o) => o.value === composeTeamDjId)
+              ? composeTeamDjId
+              : (filteredComposeTeamOptions[0]?.value ?? "");
+            return (
+              <>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {composeMode === "direct" && (
+                    <div className="space-y-1.5">
+                      <label className="block font-mono text-[11px] font-semibold text-ink/70">
+                        Recipient Team ({filteredComposeTeamOptions.length}/{allComposeTeamOptions.length})
+                      </label>
+                      <input
+                        type="search"
+                        value={composeTeamSearch}
+                        onChange={(e) => setComposeTeamSearch(e.target.value)}
+                        placeholder="Filter team or lab…"
+                        aria-label="Filter recipient team"
+                        className="w-full border border-line/40 bg-panel px-2 py-1 font-mono text-xs"
+                      />
+                      <select
+                        value={effectiveComposeTeamId}
+                        onChange={(e) => setComposeTeamDjId(e.target.value)}
+                        className="w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
+                      >
+                        {filteredComposeTeamOptions.length === 0 ? (
+                          <option value="" disabled>
+                            {q ? "No matching teams" : "No eligible teams"}
+                          </option>
+                        ) : (
+                          filteredComposeTeamOptions.map((o) => (
+                            <option key={o.key} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                  )}
+                  <div className={composeMode === "broadcast" ? "sm:col-span-2" : ""}>
+                    <label className="block font-mono text-[11px] font-semibold text-ink/70">Related Problem (optional)</label>
+                    <select
+                      value={composeProblemId}
+                      onChange={(e) => setComposeProblemId(e.target.value)}
+                      className="mt-1 w-full border border-line/40 bg-panel px-2 py-1.5 font-mono text-xs"
+                    >
+                      <option value="">General / All problems</option>
+                      {problems.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          Problem {p.letter}: {p.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={composeText}
+                  onChange={(e) => setComposeText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      (e.metaKey || e.ctrlKey) &&
+                      e.key === "Enter" &&
+                      !pending &&
+                      composeText.trim().length >= 2 &&
+                      (composeMode !== "direct" || Boolean(effectiveComposeTeamId))
+                    ) {
+                      e.preventDefault();
+                      const text = composeText.trim();
+                      if (composeMode === "broadcast") {
+                        setPendingBroadcastConfirm({
+                          mode: "compose",
+                          text,
+                          problemId: composeProblemId || null,
+                        });
+                      } else {
+                        void executeSendClarification({
+                          text,
+                          broadcast: false,
+                          toTeamDjId: effectiveComposeTeamId,
+                          problemId: composeProblemId || null,
+                        });
+                      }
+                    }
+                  }}
+                  placeholder={
+                    composeMode === "broadcast"
+                      ? "Write clarification broadcast to all teams… (Ctrl/⌘+Enter to review)"
+                      : "Write private message to selected team… (Ctrl/⌘+Enter to send)"
+                  }
+                  maxLength={2000}
+                  className="w-full border border-line/40 bg-panel p-2.5 font-mono text-xs"
+                />
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowComposeModal(false)}
+                    className="btn btn-ghost text-xs"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending || composeText.trim().length < 2 || (composeMode === "direct" && !effectiveComposeTeamId)}
+                    onClick={() => {
+                      const text = composeText.trim();
+                      if (composeMode === "broadcast") {
+                        setPendingBroadcastConfirm({
+                          mode: "compose",
+                          text,
+                          problemId: composeProblemId || null,
+                        });
+                      } else {
+                        void executeSendClarification({
+                          text,
+                          broadcast: false,
+                          toTeamDjId: effectiveComposeTeamId,
+                          problemId: composeProblemId || null,
+                        });
+                      }
+                    }}
+                    className={`border-2 border-line px-4 py-1.5 font-mono text-xs font-bold text-white shadow-[2px_2px_0_0_var(--color-shadow)] disabled:opacity-45 ${
+                      composeMode === "broadcast" ? "bg-signal" : "bg-acm"
+                    }`}
+                  >
+                    {composeMode === "broadcast" ? `Review Broadcast (${teams.length})…` : "Send Direct Message"}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
         </div>
-      )}
+      </Dialog>
 
       {!isLabJudgePass && (canDelegateLive || canApproveLive) && (
         <JudgeShareDelegatePanel

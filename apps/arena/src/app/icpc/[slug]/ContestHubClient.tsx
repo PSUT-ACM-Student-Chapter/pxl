@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ClientTabs } from "@pxl/ui/ClientTabs";
 import type { IcpcAnnouncement } from "@/db/schema";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
@@ -616,21 +617,40 @@ export function ContestHubClient({
     setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
 
+  // Sync toast auto-dismiss timers cleanly to `toasts` state so evicted or dismissed
+  // toasts never leak timers and unmount always clears pending timeouts.
+  useEffect(() => {
+    const activeIds = new Set(toasts.map((t) => t.id));
+    for (const [id, tid] of toastTimersRef.current.entries()) {
+      if (!activeIds.has(id)) {
+        clearTimeout(tid);
+        toastTimersRef.current.delete(id);
+      }
+    }
+    for (const ev of toasts) {
+      if (toastTimersRef.current.has(ev.id)) continue;
+      const dur = hubToastDurationMs(ev);
+      if (dur !== null) {
+        const tid = setTimeout(() => {
+          toastTimersRef.current.delete(ev.id);
+          setToasts((prev) => prev.filter((t) => t.id !== ev.id));
+        }, dur);
+        toastTimersRef.current.set(ev.id, tid);
+      }
+    }
+  }, [toasts]);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const tid of timers.values()) clearTimeout(tid);
+      timers.clear();
+    };
+  }, []);
+
   const pushAlertEvents = useCallback((events: HubToastEvent[]) => {
     if (events.length === 0) return;
-    const retainedIds = new Set<string>();
-    setToasts((prev) => {
-      const { next, evictedIds } = mergeHubToasts(prev, events, 5);
-      for (const id of evictedIds) {
-        const t = toastTimersRef.current.get(id);
-        if (t !== undefined) {
-          clearTimeout(t);
-          toastTimersRef.current.delete(id);
-        }
-      }
-      for (const t of next) retainedIds.add(t.id);
-      return next;
-    });
+    setToasts((prev) => mergeHubToasts(prev, events, 5).next);
 
     const primary = pickPrimaryHubAlert(events);
     if (primary) {
@@ -654,19 +674,6 @@ export function ContestHubClient({
     for (const ev of events) {
       if (isStaff || contestantAlertsEnabled) {
         sendHubNotification(ev.title, ev.body, ev.id);
-      }
-      const existing = toastTimersRef.current.get(ev.id);
-      if (existing !== undefined) {
-        clearTimeout(existing);
-        toastTimersRef.current.delete(ev.id);
-      }
-      const dur = hubToastDurationMs(ev);
-      if (dur !== null && (retainedIds.size === 0 || retainedIds.has(ev.id))) {
-        const tid = setTimeout(() => {
-          toastTimersRef.current.delete(ev.id);
-          setToasts((prev) => prev.filter((t) => t.id !== ev.id));
-        }, dur);
-        toastTimersRef.current.set(ev.id, tid);
       }
     }
   }, [isStaff, contestantAlertsEnabled]);
@@ -1055,7 +1062,11 @@ export function ContestHubClient({
       timerId = setTimeout(async () => {
         await loadState(force);
         if (cancelled || authStopped || gen !== loopGen) return;
-        if (contestEndedRef.current && !hasPendingRef.current) return;
+        // Post-end: keep calm 60s ETag polling so unfreeze, upsolving, code archive, and public solutions appear automatically.
+        if (contestEndedRef.current && !hasPendingRef.current) {
+          schedule(jitterDelay(document.hidden ? 120_000 : 60_000), gen, false);
+          return;
+        }
         // Adaptive cadence: fast 3s poll only while a verdict is PENDING; calm 11s poll when idle.
         const nextDelay = document.hidden
           ? (hasPendingRef.current ? 10_000 : 25_000)
@@ -1159,7 +1170,10 @@ export function ContestHubClient({
       timerId = setTimeout(async () => {
         await loadClars();
         if (cancelled || authStopped) return;
-        if (contestEndedRef.current) return;
+        if (contestEndedRef.current) {
+          schedule(Math.round((document.hidden ? 120_000 : 60_000) * (0.85 + Math.random() * 0.3)));
+          return;
+        }
         const baseDelay = document.hidden ? 30_000 : clarsTabOpenRef.current ? 10_000 : 20_000;
         schedule(Math.round(baseDelay * (0.85 + Math.random() * 0.3)));
       }, delayMs);
@@ -1234,10 +1248,15 @@ export function ContestHubClient({
     const id = setInterval(() => {
       if (!document.hidden) load();
     }, 10_000 + Math.round(Math.random() * 2_000));
+    const onVisibilityChange = () => {
+      if (!document.hidden && !cancelled) load();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
       clearTimeout(t);
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [tab, slug, isStaff, liveAllowScoreboard, scoreboardScope]);
 
@@ -1779,7 +1798,7 @@ export function ContestHubClient({
   const readerPanel = activeReaderProb ? (
     <div
       ref={readerContainerRef}
-      className="border-2 border-line bg-panel p-5 sm:p-6 space-y-4 shadow-hard"
+      className="border-2 border-line bg-panel p-5 sm:p-6 space-y-4 shadow-pixel"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-line/30 pb-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -2147,7 +2166,7 @@ export function ContestHubClient({
                     ? { borderLeftColor: t.balloonColor }
                     : undefined
                 }
-                className={`icpc-toast-in pointer-events-auto relative overflow-hidden border-2 border-l-[6px] bg-console px-3.5 py-3 text-paper shadow-hard ${
+                className={`icpc-toast-in pointer-events-auto relative overflow-hidden border-2 border-l-[6px] bg-console px-3.5 py-3 text-paper shadow-pixel ${
                   t.kind === "ac"
                     ? "border-phosphor"
                     : canOpenClarToast
@@ -2242,7 +2261,7 @@ export function ContestHubClient({
               href={liveUpsolving.codeforcesUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="btn btn-primary text-xs shrink-0"
+              className="btn text-xs shrink-0"
             >
               UPSOLVE ON CODEFORCES ↗
             </a>
@@ -2285,45 +2304,45 @@ export function ContestHubClient({
       )}
 
       {/* Tabs + Synced Clock & Alert Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b-2 border-line/40 pb-2">
-        <div className="flex flex-wrap gap-1.5">
-          {(
-            [
-              ["problems", `Problems (${problems.length})`],
-              ["submissions", `My Submissions (${submissions.length}${hasPending ? " · …" : ""})`],
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0 flex-1">
+          <ClientTabs
+            label="Contest sections"
+            activeId={effectiveTab}
+            onChange={(id) => {
+              if (id === "clarifications") setUnreadClars(0);
+              if (id === "code") setVisitedCodeTab(true);
+              if (id === "solutions") setVisitedSolutionsTab(true);
+              setTab(id as typeof tab);
+            }}
+            panels={[
+              { id: "problems", label: "Problems", count: problems.length, content: null },
+              {
+                id: "submissions",
+                label: hasPending ? "My Submissions · …" : "My Submissions",
+                count: submissions.length,
+                content: null,
+              },
               ...(canSeeSolveCounts
-                ? ([["scoreboard", liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard"]] as const)
+                ? [{ id: "scoreboard", label: liveFrozen ? "Scoreboard (Frozen)" : "Scoreboard", content: null }]
                 : []),
               ...(canUseClarifications
-                ? ([["clarifications", unreadClars > 0 ? `Clarifications (${unreadClars}!)` : `Clarifications (${clarThreads.length})`]] as const)
+                ? [
+                    {
+                      id: "clarifications",
+                      label: unreadClars > 0 ? `Clarifications (${unreadClars}!)` : "Clarifications",
+                      count: unreadClars > 0 ? undefined : clarThreads.length,
+                      content: null,
+                    },
+                  ]
                 : []),
               ...(canShowSubmitTab
-                ? ([["submit", liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code"]] as const)
+                ? [{ id: "submit", label: liveUpsolving.active ? "Submit Code (Upsolving)" : "Submit Code", content: null }]
                 : []),
-              ...(canShowCodeTab ? ([["code", "Our Code"]] as const) : []),
-              ...(canShowSolutionsTab ? ([["solutions", "Accepted Solutions"]] as const) : []),
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                if (id === "clarifications") setUnreadClars(0);
-                if (id === "code") setVisitedCodeTab(true);
-                if (id === "solutions") setVisitedSolutionsTab(true);
-                setTab(id);
-              }}
-              className={`border-2 px-3.5 py-1.5 font-term text-sm sm:text-base font-semibold ${
-                effectiveTab === id
-                  ? "border-line bg-acm text-white shadow-hard"
-                  : id === "clarifications" && unreadClars > 0
-                    ? "border-amber bg-amber/20 text-ink animate-pulse"
-                    : "border-line/40 bg-panel hover:border-line"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+              ...(canShowCodeTab ? [{ id: "code", label: "Our Code", content: null }] : []),
+              ...(canShowSolutionsTab ? [{ id: "solutions", label: "Accepted Solutions", content: null }] : []),
+            ]}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -3121,7 +3140,7 @@ export function ContestHubClient({
                 <button
                   type="submit"
                   disabled={clarSending || !clarText.trim()}
-                  className="btn btn-primary text-xs"
+                  className="btn text-xs"
                 >
                   {clarSending ? "SENDING…" : "ASK JUDGES"}
                 </button>
@@ -3201,7 +3220,7 @@ export function ContestHubClient({
         const langLabel = subLang === "cpp" ? "C++" : subLang === "python" ? "Python 3" : "Java";
 
         return (
-          <div className="border-2 border-line bg-panel p-5 shadow-hard space-y-5">
+          <div className="border-2 border-line bg-panel p-5 shadow-pixel space-y-5">
             {/* Header + Upload/Paste Mode Switcher */}
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line/30 pb-4">
               <div>
@@ -3264,7 +3283,7 @@ export function ContestHubClient({
                     const selected = p.id === effectiveSubProbId;
                     const pStatus = problemVerdicts[p.id];
                     const statusCls = selected
-                      ? "border-line bg-acm text-white shadow-hard"
+                      ? "border-line bg-acm text-white shadow-pixel"
                       : pStatus === "AC"
                         ? "border-emerald-500/70 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500/25"
                         : pStatus === "PENDING"
@@ -3314,7 +3333,7 @@ export function ContestHubClient({
                       onClick={() => setSubLang(id)}
                       className={`border-2 px-2 py-1.5 font-mono text-xs font-bold transition-all ${
                         subLang === id
-                          ? "border-line bg-navy text-paper shadow-hard"
+                          ? "border-line bg-navy text-paper shadow-pixel"
                           : "border-line/40 bg-surface text-ink hover:border-line"
                       }`}
                     >
@@ -3631,7 +3650,7 @@ export function ContestHubClient({
                       }
                       void handleOpenIdeSubmit({ allowDuplicate: true });
                     }}
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     {submitting ? "SUBMITTING…" : `YES, SUBMIT ${activeProb.letter} ANYWAY`}
                   </button>
@@ -3657,7 +3676,7 @@ export function ContestHubClient({
                       (subMode === "upload" && !subFileName)
                     }
                     onClick={() => void handleOpenIdeSubmit({ allowDuplicate: true })}
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     {submitting ? "SUBMITTING…" : "SUBMIT ANYWAY"}
                   </button>
@@ -3682,7 +3701,7 @@ export function ContestHubClient({
                     }
                     void handleOpenIdeSubmit();
                   }}
-                  className="btn btn-primary"
+                  className="btn"
                 >
                   {submitting
                     ? "SUBMITTING…"

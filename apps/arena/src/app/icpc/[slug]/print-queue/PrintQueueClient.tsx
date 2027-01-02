@@ -588,7 +588,7 @@ export function PrintQueueClient({
                         type="button"
                         disabled={pending}
                         onClick={() => handleClaimAndPrint(job)}
-                        className="btn btn-primary min-h-11 text-xs"
+                        className="btn min-h-11 text-xs"
                       >
                         🖨 CLAIM &amp; PRINT
                       </button>
@@ -615,7 +615,7 @@ export function PrintQueueClient({
                                 { kind: "print_done", targetId: job.id },
                               )
                             }
-                            className="btn btn-primary min-h-11 text-xs"
+                            className="btn min-h-11 text-xs"
                           >
                             ✓ MARK DELIVERED
                           </button>

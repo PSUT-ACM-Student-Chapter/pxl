@@ -677,7 +677,7 @@ export function InfraTab({
                                       type="button"
                                       disabled={pending}
                                       onClick={() => onSetConfirmDangerAction("dj_unfreeze")}
-                                      className="btn btn-primary text-xs"
+                                      className="btn text-xs"
                                     >
                                       UNFREEZE IN DOMJUDGE
                                     </button>

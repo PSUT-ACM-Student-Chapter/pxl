@@ -251,9 +251,17 @@ export function PrintPacketView({
   const [duplexBlankBack, setDuplexBlankBack] = useState(true);
   const [watermark, setWatermark] = useState(true);
   const [omitLoginQr, setOmitLoginQr] = useState(false);
+  const [allowLargeHtmlBatch, setAllowLargeHtmlBatch] = useState(false);
 
   const polygonPdfModeActive =
     usePolygonPdfs && problemsWithPdfCount > 0 && (problemsetOnly || includeFullStatements);
+  const needsHtmlBatchGuard =
+    !problemsetOnly &&
+    !polygonPdfModeActive &&
+    includeFullStatements &&
+    problems.length > 0 &&
+    teams.length > 50 &&
+    !allowLargeHtmlBatch;
 
   const renderedProblems = useMemo<PreRenderedProblem[]>(() => {
     if (polygonPdfModeActive) {
@@ -373,13 +381,18 @@ export function PrintPacketView({
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-disabled={!canPrint}
-                  className={`btn btn-primary ${!canPrint ? "pointer-events-none opacity-45" : ""}`}
+                  className={`btn ${!canPrint ? "pointer-events-none opacity-45" : ""}`}
                 >
                   OPEN / PRINT POLYGON PDF ↗
                 </a>
               </>
             ) : (
-              <button type="button" disabled={!canPrint} onClick={() => window.print()} className="btn btn-primary">
+              <button
+                type="button"
+                disabled={!canPrint || needsHtmlBatchGuard}
+                onClick={() => window.print()}
+                className="btn disabled:opacity-45"
+              >
                 PRINT / SAVE PDF
               </button>
             )}
@@ -605,6 +618,33 @@ export function PrintPacketView({
       ) : teams.length === 0 ? (
         <div className="print:hidden border-2 border-line bg-panel p-8 text-center font-term text-base text-ink/70">
           No teams matched this filter. Add teams in Admin Studio or clear the lab filter above.
+        </div>
+      ) : needsHtmlBatchGuard ? (
+        <div className="print:hidden border-2 border-amber bg-amber/10 p-6 text-center space-y-3">
+          <p className="font-pixel text-xs uppercase text-title">
+            Large HTML Print Batch ({teams.length} teams × {renderedProblems.length} problems)
+          </p>
+          <p className="mx-auto max-w-xl font-term text-sm text-ink/85">
+            Mounting {teams.length * renderedProblems.length} full HTML problem statement sections at once can slow down the browser print dialog. For 300-team contests, print one lab at a time using the Lab Filter above or switch to Polygon PDF mode.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {problemsWithPdfCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setUsePolygonPdfs(true)}
+                className="btn text-xs"
+              >
+                Use Polygon PDF Mode (Recommended)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAllowLargeHtmlBatch(true)}
+              className="btn btn-ghost text-xs"
+            >
+              Render All {teams.length} Teams Anyway
+            </button>
+          </div>
         </div>
       ) : (
       <div className="space-y-8 print:space-y-0">
