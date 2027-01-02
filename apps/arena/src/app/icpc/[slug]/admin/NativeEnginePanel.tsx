@@ -9,7 +9,9 @@ import {
   setIcpcProblemCanonicalOrderAction,
   setIcpcProblemJudgingModeAction,
 } from "@/app/icpc/actions";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import { resolveProblemJudgingMode, type IcpcJudgeBackend, type IcpcJudgingMode } from "@/lib/icpc-rules";
+import { confirmIcpcJudgingMode } from "@/lib/state-confirm";
 
 export type NativeEngineSummaryData = {
   judgeBackend: IcpcJudgeBackend;
@@ -72,10 +74,12 @@ const MODE_OPTIONS: Array<{
 export function NativeEnginePanel({
   slug,
   summary,
+  contestStatus,
   onNotify,
 }: {
   slug: string;
   summary: NativeEngineSummaryData;
+  contestStatus?: string;
   onNotify?: (res: { ok: boolean; message?: string; error?: string }) => void;
 }) {
   const router = useRouter();
@@ -138,8 +142,10 @@ export function NativeEnginePanel({
     });
   };
 
-  const handleAllModeChange = (next: IcpcJudgingMode) => {
-    if (busy || (defaultMode === next && !hasMixedOverrides)) return;
+  const [pendingModeConfirm, setPendingModeConfirm] = useState<PendingConfirm | null>(null);
+
+  const executeAllModeChange = (next: IcpcJudgingMode) => {
+    if (busy) return;
     setPendingKey(`mode-all:${next}`);
     startTransition(async () => {
       try {
@@ -156,10 +162,17 @@ export function NativeEnginePanel({
     });
   };
 
-  const handleProblemModeChange = (problemId: string, next: IcpcJudgingMode) => {
-    const current = problems.find((p) => p.id === problemId);
-    const currentEff = resolveProblemJudgingMode(defaultMode, current?.judgingMode);
-    if (busy || currentEff === next) return;
+  const handleAllModeChange = (next: IcpcJudgingMode) => {
+    if (busy || (defaultMode === next && !hasMixedOverrides)) return;
+    const copy = confirmIcpcJudgingMode({ next, scope: "all", contestStatus });
+    setPendingModeConfirm({
+      ...copy,
+      onConfirm: () => executeAllModeChange(next),
+    });
+  };
+
+  const executeProblemModeChange = (problemId: string, next: IcpcJudgingMode) => {
+    if (busy) return;
     setPendingKey(`mode-prob:${problemId}:${next}`);
     startTransition(async () => {
       try {
@@ -172,6 +185,23 @@ export function NativeEnginePanel({
       } finally {
         setPendingKey(null);
       }
+    });
+  };
+
+  const handleProblemModeChange = (problemId: string, next: IcpcJudgingMode) => {
+    const current = problems.find((p) => p.id === problemId);
+    const currentEff = resolveProblemJudgingMode(defaultMode, current?.judgingMode);
+    if (busy || currentEff === next) return;
+    const copy = confirmIcpcJudgingMode({
+      next,
+      scope: "problem",
+      problemLetter: current?.letter,
+      problemTitle: current?.title,
+      contestStatus,
+    });
+    setPendingModeConfirm({
+      ...copy,
+      onConfirm: () => executeProblemModeChange(problemId, next),
     });
   };
 
@@ -573,6 +603,11 @@ export function NativeEnginePanel({
           {pendingKey === "reindex-cas" ? "Syncing…" : "Sync Packages to Judge Cache"}
         </button>
       </div>
+      <PendingConfirmModal
+        pending={pendingModeConfirm}
+        onClear={() => setPendingModeConfirm(null)}
+        confirmDisabled={busy}
+      />
     </section>
   );
 }

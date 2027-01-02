@@ -19,7 +19,14 @@ import {
   resolveScheduledFreezeStartMs,
   type IcpcFreezeMode,
 } from "@/lib/icpc-blind-hour";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import { IcpcTeamDetailsModal } from "@/components/IcpcTeamDetailsModal";
+import {
+  confirmIcpcIdePolicy,
+  confirmIcpcJudgingMode,
+  confirmIcpcParticipantMode,
+  confirmIcpcRegistrationMode,
+} from "@/lib/state-confirm";
 import { IDE_RESTRICTION_OPTIONS, type IdeContestRestrictions } from "@/lib/ide-contest-rules";
 import type { StudioSectionKey } from "@/lib/icpc-studio-sections";
 import { LiveOpsTelemetrySection } from "./AdminControlRoom";
@@ -1053,11 +1060,12 @@ export function AdminContestStudio({
     target: StudioContest["status"];
     clickedAtMs: number;
   } | null>(null);
+  const [pendingStateConfirm, setPendingStateConfirm] = useState<PendingConfirm | null>(null);
   const [confirmDangerAction, setConfirmDangerAction] = useState<string | null>(null);
   useEffect(() => {
     if (!confirmDangerAction && !pendingStatusChange && !launchGateOpen && !systemToolsOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || pending || customizeOpen || quickJumpOpen || readinessOpen || wrapUpOpen) return;
+      if (e.key !== "Escape" || pending || customizeOpen || quickJumpOpen || readinessOpen || wrapUpOpen || pendingStateConfirm) return;
       if (confirmDangerAction) setConfirmDangerAction(null);
       if (pendingStatusChange) setPendingStatusChange(null);
       if (launchGateOpen) setLaunchGateOpen(false);
@@ -1065,7 +1073,7 @@ export function AdminContestStudio({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending, customizeOpen, quickJumpOpen, readinessOpen, wrapUpOpen]);
+  }, [confirmDangerAction, pendingStatusChange, launchGateOpen, systemToolsOpen, pending, customizeOpen, quickJumpOpen, readinessOpen, wrapUpOpen, pendingStateConfirm]);
   const [djContestId, setDjContestId] = useState(contest.domjudgeContestId ?? "");
   const [confirmCreateDj, setConfirmCreateDj] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
@@ -2158,6 +2166,7 @@ export function AdminContestStudio({
     const t = setTimeout(() => {
       setConfirmDangerAction(null);
       setPendingScheduleConfirm(null);
+      setPendingStateConfirm(null);
     }, 0);
     return () => clearTimeout(t);
   }, [tab, settingsView, contest.status, effectiveFrozen]);
@@ -2165,7 +2174,7 @@ export function AdminContestStudio({
   useEffect(() => {
     if (!pendingScheduleConfirm && !freezeEditorOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || pendingStateConfirm) return;
       if (pendingScheduleConfirm) {
         setPendingScheduleConfirm(null);
       } else if (freezeEditorOpen) {
@@ -2174,7 +2183,7 @@ export function AdminContestStudio({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pendingScheduleConfirm, freezeEditorOpen]);
+  }, [pendingScheduleConfirm, freezeEditorOpen, pendingStateConfirm]);
 
   function openExtendConfirmation(deltaMin: number, origin: "overview" | "settings", nowMs: number) {
     const candidateEndMs = contestEndsAtMs + deltaMin * 60_000;
@@ -3075,10 +3084,23 @@ export function AdminContestStudio({
               tone: "border-line bg-surface",
             };
           }
-          if (target === "draft" && (contest.status === "running" || contest.status === "scheduled")) {
+          if (target === "scheduled") {
+            const fromRunning = contest.status === "running";
+            return {
+              title: fromRunning ? "STOP RUNNING CONTEST & RE-SCHEDULE?" : "SET CONTEST TO SCHEDULED?",
+              body: fromRunning
+                ? `This contest is currently RUNNING. Moving it back to Scheduled will immediately stop live submissions and hide problem statements until ${contest.startsAtLabel}.`
+                : `Schedule this contest for ${contest.startsAtLabel} → ${contest.endsAtLabel}? It will appear in the public listing and start automatically at the scheduled time.`,
+              tone: fromRunning ? "border-signal bg-signal/10" : "border-sky-500 bg-sky-500/15",
+            };
+          }
+          if (target === "draft") {
+            const wasActive = contest.status === "running" || contest.status === "scheduled";
             return {
               title: "REVERT CONTEST TO DRAFT?",
-              body: "Teams will immediately lose access to problem statements and the contest will be hidden from the public listing.",
+              body: wasActive
+                ? "Teams will immediately lose access to problem statements and the contest will be hidden from the public listing."
+                : "This will hide the contest, official scoreboard, and upsolving from public listings until re-opened.",
               tone: "border-signal bg-signal/10",
             };
           }
@@ -4597,7 +4619,18 @@ export function AdminContestStudio({
                     type="button"
                     disabled={judgingDisabled || jSummary.allAuto}
                     aria-pressed={jSummary.allAuto}
-                    onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto"))}
+                    onClick={() => {
+                      const copy = confirmIcpcJudgingMode({
+                        next: "auto",
+                        scope: "all",
+                        contestStatus: contest.status,
+                      });
+                      setPendingStateConfirm({
+                        ...copy,
+                        onConfirm: () =>
+                          runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto")),
+                      });
+                    }}
                     className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
                       jSummary.allAuto
                         ? "cursor-default bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
@@ -4610,7 +4643,18 @@ export function AdminContestStudio({
                     type="button"
                     disabled={judgingDisabled || jSummary.allManual}
                     aria-pressed={jSummary.allManual}
-                    onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto_manual"))}
+                    onClick={() => {
+                      const copy = confirmIcpcJudgingMode({
+                        next: "auto_manual",
+                        scope: "all",
+                        contestStatus: contest.status,
+                      });
+                      setPendingStateConfirm({
+                        ...copy,
+                        onConfirm: () =>
+                          runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto_manual")),
+                      });
+                    }}
                     className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
                       jSummary.allManual
                         ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
@@ -4725,7 +4769,18 @@ export function AdminContestStudio({
                           title="Autojudge: verdicts go straight to contestants and scoreboard"
                           onClick={() => {
                             if (effectiveMode !== "auto") {
-                              runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto"));
+                              const copy = confirmIcpcJudgingMode({
+                                next: "auto",
+                                scope: "problem",
+                                problemLetter: p.letter,
+                                problemTitle: p.title,
+                                contestStatus: contest.status,
+                              });
+                              setPendingStateConfirm({
+                                ...copy,
+                                onConfirm: () =>
+                                  runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto")),
+                              });
                             }
                           }}
                           className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
@@ -4743,7 +4798,20 @@ export function AdminContestStudio({
                           title="Hybrid Review: autotests run, then judges publish the final verdict"
                           onClick={() => {
                             if (effectiveMode !== "auto_manual") {
-                              runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto_manual"));
+                              const copy = confirmIcpcJudgingMode({
+                                next: "auto_manual",
+                                scope: "problem",
+                                problemLetter: p.letter,
+                                problemTitle: p.title,
+                                contestStatus: contest.status,
+                              });
+                              setPendingStateConfirm({
+                                ...copy,
+                                onConfirm: () =>
+                                  runJudgingUpdate(p.id, () =>
+                                    setIcpcProblemJudgingModeAction(contest.slug, p.id, "auto_manual"),
+                                  ),
+                              });
                             }
                           }}
                           className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
@@ -4761,7 +4829,18 @@ export function AdminContestStudio({
                           title="Manual Only: judges grade submissions directly without autotests"
                           onClick={() => {
                             if (effectiveMode !== "manual") {
-                              runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "manual"));
+                              const copy = confirmIcpcJudgingMode({
+                                next: "manual",
+                                scope: "problem",
+                                problemLetter: p.letter,
+                                problemTitle: p.title,
+                                contestStatus: contest.status,
+                              });
+                              setPendingStateConfirm({
+                                ...copy,
+                                onConfirm: () =>
+                                  runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, "manual")),
+                              });
                             }
                           }}
                           className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
@@ -6316,18 +6395,21 @@ export function AdminContestStudio({
                       <button
                         key={val}
                         type="button"
-                        disabled={pending}
+                        disabled={pending || active}
                         aria-pressed={active}
                         onClick={() => {
                           if (active) return;
-                          runAction(() =>
-                            updateIcpcContestSettingsAction(contest.slug, { participantMode: val }),
-                          );
+                          const copy = confirmIcpcParticipantMode(val);
+                          setPendingStateConfirm({
+                            ...copy,
+                            onConfirm: () =>
+                              runAction(() => updateIcpcContestSettingsAction(contest.slug, { participantMode: val })),
+                          });
                         }}
-                        className={`cursor-pointer px-2.5 py-2 font-bold uppercase transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11 ${idx > 0 ? "border-l-2 border-control" : ""} ${
+                        className={`px-2.5 py-2 font-bold uppercase transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11 ${idx > 0 ? "border-l-2 border-control" : ""} ${
                           active
-                            ? "bg-acm text-white"
-                            : "text-ink/80 hover:bg-panel disabled:opacity-60"
+                            ? "cursor-default bg-acm text-white"
+                            : "cursor-pointer text-ink/80 hover:bg-panel disabled:opacity-60"
                         }`}
                       >
                         {label}
@@ -6360,18 +6442,21 @@ export function AdminContestStudio({
                       <button
                         key={val}
                         type="button"
-                        disabled={pending}
+                        disabled={pending || active}
                         aria-pressed={active}
                         onClick={() => {
                           if (active) return;
-                          runAction(() =>
-                            updateIcpcContestSettingsAction(contest.slug, { registrationMode: val }),
-                          );
+                          const copy = confirmIcpcRegistrationMode(val);
+                          setPendingStateConfirm({
+                            ...copy,
+                            onConfirm: () =>
+                              runAction(() => updateIcpcContestSettingsAction(contest.slug, { registrationMode: val })),
+                          });
                         }}
-                        className={`cursor-pointer px-2.5 py-2 font-bold uppercase transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11 ${idx > 0 ? "border-l-2 border-control" : ""} ${
+                        className={`px-2.5 py-2 font-bold uppercase transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11 ${idx > 0 ? "border-l-2 border-control" : ""} ${
                           active
-                            ? "bg-acm text-white"
-                            : "text-ink/80 hover:bg-panel disabled:opacity-60"
+                            ? "cursor-default bg-acm text-white"
+                            : "cursor-pointer text-ink/80 hover:bg-panel disabled:opacity-60"
                         }`}
                       >
                         {label}
@@ -7312,7 +7397,11 @@ export function AdminContestStudio({
                 disabled={pending}
                 onClick={() => {
                   const next = contest.idePolicy === "strict_ide" ? "open_ide" : "strict_ide";
-                  runAction(() => updateIcpcContestSettingsAction(contest.slug, { idePolicy: next }));
+                  const copy = confirmIcpcIdePolicy(next, contest.status);
+                  setPendingStateConfirm({
+                    ...copy,
+                    onConfirm: () => runAction(() => updateIcpcContestSettingsAction(contest.slug, { idePolicy: next })),
+                  });
                 }}
                 className="btn btn-ghost text-xs"
               >
@@ -7369,7 +7458,18 @@ export function AdminContestStudio({
                         type="button"
                         disabled={judgingDisabled || jSummary.allAuto}
                         aria-pressed={jSummary.allAuto}
-                        onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto"))}
+                        onClick={() => {
+                          const copy = confirmIcpcJudgingMode({
+                            next: "auto",
+                            scope: "all",
+                            contestStatus: contest.status,
+                          });
+                          setPendingStateConfirm({
+                            ...copy,
+                            onConfirm: () =>
+                              runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto")),
+                          });
+                        }}
                         className={`min-h-8 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
                           jSummary.allAuto
                             ? "cursor-default bg-emerald-500/20 text-emerald-800 dark:text-emerald-200"
@@ -7382,7 +7482,20 @@ export function AdminContestStudio({
                         type="button"
                         disabled={judgingDisabled || jSummary.allManual}
                         aria-pressed={jSummary.allManual}
-                        onClick={() => runJudgingUpdate("all", () => setAllIcpcProblemsJudgingModeAction(contest.slug, "auto_manual"))}
+                        onClick={() => {
+                          const copy = confirmIcpcJudgingMode({
+                            next: "auto_manual",
+                            scope: "all",
+                            contestStatus: contest.status,
+                          });
+                          setPendingStateConfirm({
+                            ...copy,
+                            onConfirm: () =>
+                              runJudgingUpdate("all", () =>
+                                setAllIcpcProblemsJudgingModeAction(contest.slug, "auto_manual"),
+                              ),
+                          });
+                        }}
                         className={`min-h-8 border-l border-line/40 px-2.5 py-1 font-mono text-[11px] font-bold uppercase transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber ${
                           jSummary.allManual
                             ? "cursor-default bg-amber-500/25 text-amber-950 dark:text-amber-200"
@@ -7416,7 +7529,22 @@ export function AdminContestStudio({
                               aria-pressed={isManual}
                               aria-busy={pillBusy}
                               title={`Problem ${p.letter}: ${p.title} (${modeLabel}) — click to switch to ${nextLabel}`}
-                              onClick={() => runJudgingUpdate(p.id, () => setIcpcProblemJudgingModeAction(contest.slug, p.id, next))}
+                              onClick={() => {
+                                const copy = confirmIcpcJudgingMode({
+                                  next,
+                                  scope: "problem",
+                                  problemLetter: p.letter,
+                                  problemTitle: p.title,
+                                  contestStatus: contest.status,
+                                });
+                                setPendingStateConfirm({
+                                  ...copy,
+                                  onConfirm: () =>
+                                    runJudgingUpdate(p.id, () =>
+                                      setIcpcProblemJudgingModeAction(contest.slug, p.id, next),
+                                    ),
+                                });
+                              }}
                               className={`inline-flex min-h-8 items-center gap-1.5 border px-2.5 py-1 font-mono text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-amber disabled:cursor-not-allowed disabled:opacity-50 ${
                                 isManual
                                   ? "border-amber-500/70 bg-amber-500/15 text-amber-950 hover:bg-amber-500/25 dark:text-amber-200"
@@ -7666,6 +7794,11 @@ export function AdminContestStudio({
           }}
         />
       )}
+      <PendingConfirmModal
+        pending={pendingStateConfirm}
+        onClear={() => setPendingStateConfirm(null)}
+        confirmDisabled={pending || Boolean(pendingJudgingKey)}
+      />
     </div>
   );
 }

@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { ConfirmModal } from "@/components/ConfirmButton";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
+import { confirmFormStatus } from "@/lib/state-confirm";
 import {
   detectFlowIssues,
   EVENT_MODES,
@@ -171,12 +172,7 @@ export function FormBuilder({
   const [customBlockTemplates, setCustomBlockTemplates] = useState<FormBlockTemplate[]>(savedBlockTemplates);
   const [blockPickerSecIdx, setBlockPickerSecIdx] = useState<number | null>(null);
   const [activeTemplate, setActiveTemplate] = useState<string>(isNew ? initialTemplateId : "");
-  const [pendingConfirm, setPendingConfirm] = useState<{
-    title: string;
-    message: string;
-    confirmLabel: string;
-    onConfirm: () => void;
-  } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [showTemplates, setShowTemplates] = useState<boolean>(isNew && initialTemplateId === "blank");
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(
     initial.schema.sections[0]?.questions[0]?.id ?? null,
@@ -611,21 +607,29 @@ export function FormBuilder({
     });
   }
 
-  function handleSave(overrideStatus?: FormStatus) {
-    setMessage(null);
-    const nextStatus = overrideStatus ?? status;
+  function validateNumericCaps(): boolean {
     const parsedMax = maxResponses.trim() ? Number(maxResponses.trim()) : null;
     if (parsedMax !== null && (!Number.isInteger(parsedMax) || parsedMax < 1)) {
       setMessage({ kind: "error", text: "Max responses must be a positive whole number." });
       setTab("settings");
-      return;
+      return false;
     }
     const parsedMaxUsers = maxUsers.trim() ? Number(maxUsers.trim()) : null;
     if (parsedMaxUsers !== null && (!Number.isInteger(parsedMaxUsers) || parsedMaxUsers < 1)) {
       setMessage({ kind: "error", text: "Max participants must be a positive whole number." });
       setTab("settings");
-      return;
+      return false;
     }
+    return true;
+  }
+
+  function handleSave(overrideStatus?: FormStatus) {
+    if (pending) return;
+    setMessage(null);
+    const nextStatus = overrideStatus ?? status;
+    if (!validateNumericCaps()) return;
+    const parsedMax = maxResponses.trim() ? Number(maxResponses.trim()) : null;
+    const parsedMaxUsers = maxUsers.trim() ? Number(maxUsers.trim()) : null;
 
     startTransition(async () => {
       const res = await saveFormAction({
@@ -800,7 +804,24 @@ export function FormBuilder({
 
             <button
               type="button"
-              onClick={() => handleSave()}
+              onClick={() => {
+                if (pending) return;
+                if (status !== savedStatus) {
+                  setMessage(null);
+                  if (!validateNumericCaps()) return;
+                  const copy = confirmFormStatus({
+                    formTitle: title.trim() || "Untitled form",
+                    next: status,
+                    autoCreateTeamsOnClose,
+                  });
+                  setPendingConfirm({
+                    ...copy,
+                    onConfirm: () => handleSave(),
+                  });
+                  return;
+                }
+                handleSave();
+              }}
               disabled={pending}
               className={`${ctrlBase} bg-acm text-white hover:bg-acm-dark disabled:opacity-60`}
             >
@@ -810,7 +831,19 @@ export function FormBuilder({
             {status === "draft" && (
               <button
                 type="button"
-                onClick={() => handleSave("open")}
+                onClick={() => {
+                  if (pending) return;
+                  setMessage(null);
+                  if (!validateNumericCaps()) return;
+                  const copy = confirmFormStatus({
+                    formTitle: title.trim() || "Untitled form",
+                    next: "open",
+                  });
+                  setPendingConfirm({
+                    ...copy,
+                    onConfirm: () => handleSave("open"),
+                  });
+                }}
                 disabled={pending}
                 className={`${ctrlBase} bg-phosphor text-navy hover:bg-phosphor/85 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber disabled:opacity-60`}
               >
@@ -2364,18 +2397,10 @@ export function FormBuilder({
           )}
         </div>
       )}
-      <ConfirmModal
-        open={Boolean(pendingConfirm)}
-        title={pendingConfirm?.title ?? "CONFIRM DELETE"}
-        message={pendingConfirm?.message ?? ""}
-        confirmLabel={pendingConfirm?.confirmLabel ?? "DELETE"}
-        danger
-        onCancel={() => setPendingConfirm(null)}
-        onConfirm={() => {
-          const fn = pendingConfirm?.onConfirm;
-          setPendingConfirm(null);
-          fn?.();
-        }}
+      <PendingConfirmModal
+        pending={pendingConfirm}
+        onClear={() => setPendingConfirm(null)}
+        confirmDisabled={pending}
       />
     </div>
   );

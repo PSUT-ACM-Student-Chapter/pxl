@@ -202,6 +202,7 @@ export function ArenaRatingPublishPanel({
   const [pending, startTransition] = useTransition();
   const [pendingAction, setPendingAction] = useState<"preview" | "publish" | "void" | null>(null);
   const [announceDiscord, setAnnounceDiscord] = useState(true);
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [confirmVoid, setConfirmVoid] = useState(false);
   const [preview, setPreview] = useState<PublishPreviewPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -229,19 +230,24 @@ export function ArenaRatingPublishPanel({
     });
   };
 
+  const isBusy = pending || pendingAction !== null;
+
   const runPublish = () => {
+    if (isBusy) return;
     setError(null);
     setFlash(null);
     setPendingAction("publish");
     startTransition(async () => {
       try {
         const res = await onPublish(!isPublished && announceDiscord);
+        setConfirmPublish(false);
         if (!res.ok) setError(res.error);
         else {
           setFlash(res.message);
           setPreview(null);
         }
       } catch (err) {
+        setConfirmPublish(false);
         setError(err instanceof Error ? err.message : "Could not publish ratings.");
       } finally {
         setPendingAction(null);
@@ -250,6 +256,7 @@ export function ArenaRatingPublishPanel({
   };
 
   const runVoid = () => {
+    if (isBusy) return;
     setError(null);
     setFlash(null);
     setPendingAction("void");
@@ -270,8 +277,6 @@ export function ArenaRatingPublishPanel({
       }
     });
   };
-
-  const isBusy = pending || pendingAction !== null;
 
   return (
     <Card className="space-y-4">
@@ -298,7 +303,7 @@ export function ArenaRatingPublishPanel({
             {pendingAction === "preview" ? "Previewing…" : "Preview Ratings"}
           </Button>
           {canPublish ? (
-            <Button type="button" variant="primary" size="sm" disabled={isBusy} onClick={runPublish}>
+            <Button type="button" variant="primary" size="sm" disabled={isBusy} onClick={() => setConfirmPublish(true)}>
               {pendingAction === "publish"
                 ? isPublished
                   ? "Recalculating…"
@@ -393,6 +398,39 @@ export function ArenaRatingPublishPanel({
           />
         </div>
       ) : null}
+
+      <Dialog
+        open={confirmPublish}
+        onClose={() => {
+          if (!isBusy) setConfirmPublish(false);
+        }}
+        disableClose={isBusy}
+        icon="?"
+        title={isPublished ? "RECALCULATE & REPUBLISH RATINGS?" : "PUBLISH ARENA RATINGS?"}
+        size="sm"
+        footer={
+          <>
+            <Button type="button" variant="ghost" size="sm" disabled={isBusy} onClick={() => setConfirmPublish(false)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="primary" size="sm" disabled={isBusy} onClick={runPublish}>
+              {pendingAction === "publish"
+                ? isPublished
+                  ? "Recalculating…"
+                  : "Publishing…"
+                : isPublished
+                  ? "Confirm Republish"
+                  : "Confirm Publish"}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm leading-relaxed text-ink">
+          {isPublished
+            ? "Recalculate and republish Arena Ratings for this event? Both All-Time and Semester leaderboards will be replayed and updated immediately."
+            : `Publish official Arena Ratings for this event? Both All-Time and Semester ratings will update immediately for all participants.${announceDiscord ? " A podium & top gainers announcement will also be posted to Discord." : ""}`}
+        </p>
+      </Dialog>
 
       <Dialog
         open={confirmVoid}

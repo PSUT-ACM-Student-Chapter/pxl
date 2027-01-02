@@ -3,6 +3,8 @@
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui";
+import { ConfirmModal } from "@/components/ConfirmButton";
+import { confirmFeaturePolicyToggle } from "@/lib/state-confirm";
 import {
   describeEffectiveAudience,
   summarizeFeatureRule,
@@ -214,7 +216,10 @@ export function PolicyFeaturesClient({
     setNotice(res.ok ? { ok: true, text: res.message } : { ok: false, text: res.error });
   }
 
-  function handleQuickToggle(feature: FeatureRowData, nextOn: boolean) {
+  const [pendingToggle, setPendingToggle] = useState<{ feature: FeatureRowData; nextOn: boolean } | null>(null);
+
+  function executeQuickToggle(feature: FeatureRowData, nextOn: boolean) {
+    if (isPending || busyKey !== null) return;
     setBusyKey(feature.key);
     startTransition(async () => {
       const fd = new FormData();
@@ -225,6 +230,11 @@ export function PolicyFeaturesClient({
       report(res);
       router.refresh();
     });
+  }
+
+  function handleQuickToggle(feature: FeatureRowData, nextOn: boolean) {
+    if (isPending || busyKey !== null) return;
+    setPendingToggle({ feature, nextOn });
   }
 
   function handlePushReviews() {
@@ -403,6 +413,30 @@ export function PolicyFeaturesClient({
           }}
         />
       )}
+      {pendingToggle && (() => {
+        const copy = confirmFeaturePolicyToggle({
+          featureLabel: pendingToggle.feature.label,
+          featureKey: pendingToggle.feature.key,
+          nextOn: pendingToggle.nextOn,
+        });
+        return (
+          <ConfirmModal
+            open
+            title={copy.title}
+            message={copy.message}
+            confirmLabel={copy.confirmLabel}
+            danger={copy.danger}
+            confirmDisabled={isPending || busyKey !== null}
+            onCancel={() => setPendingToggle(null)}
+            onConfirm={() => {
+              if (isPending || busyKey !== null) return;
+              const target = pendingToggle;
+              setPendingToggle(null);
+              executeQuickToggle(target.feature, target.nextOn);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

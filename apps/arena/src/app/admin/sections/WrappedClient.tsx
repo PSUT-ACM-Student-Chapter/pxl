@@ -2,8 +2,10 @@
 
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmButton, ConfirmModal } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
+import { confirmWrappedStatus } from "@/lib/state-confirm";
 import { isStaleDeploymentError, tryReloadForStaleDeployment } from "@pxl/ui/stale-action";
 import type { GuildChannelOption, GuildOption } from "@/lib/wrapped-discord";
 import type { WrappedEditionStatus } from "@/lib/wrapped-types";
@@ -481,21 +483,65 @@ export function ResyncEverythingPanel({ year, isArchived }: { year: number; isAr
 }
 
 export function EditionStatusForm({ year, status }: { year: number; status: WrappedEditionStatus }) {
-  const [state, action] = useActionState(saveWrappedEditionAction, undefined);
+  const [state, action, isPending] = useActionState(saveWrappedEditionAction, undefined);
+  const [prevStatus, setPrevStatus] = useState<WrappedEditionStatus>(status);
+  const [selected, setSelected] = useState<WrappedEditionStatus>(status);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  if (status !== prevStatus) {
+    setPrevStatus(status);
+    setSelected(status);
+    setConfirmOpen(false);
+  }
+
+  const changed = selected !== status;
+  const copy = confirmWrappedStatus(year, selected);
+
   return (
-    <form action={action} className="space-y-3">
+    <form ref={formRef} action={action} className="space-y-3">
       <input type="hidden" name="year" value={year} />
       <div className="flex flex-wrap items-center gap-3">
         <label className="text-xs font-bold uppercase tracking-wider text-ink/75">
           Visibility
-          <select name="status" defaultValue={status} className="field ml-2">
+          <select
+            name="status"
+            value={selected}
+            disabled={isPending}
+            onChange={(e) => setSelected(e.target.value as WrappedEditionStatus)}
+            className="field ml-2"
+          >
             <option value="draft">DRAFT (hidden — admins &amp; devs preview only)</option>
             <option value="live">LIVE (public for all members &amp; visitors)</option>
             <option value="archived">ARCHIVED (public read-only archive)</option>
           </select>
         </label>
-        <SubmitButton className="btn bg-acm text-white" pendingText="SAVING…">SAVE STATUS</SubmitButton>
+        <button
+          type="button"
+          disabled={!changed || isPending}
+          aria-haspopup="dialog"
+          onClick={() => {
+            if (changed && !isPending) setConfirmOpen(true);
+          }}
+          className="btn bg-acm text-white disabled:opacity-50"
+        >
+          {isPending ? "SAVING…" : "SAVE STATUS"}
+        </button>
       </div>
+      <ConfirmModal
+        open={confirmOpen}
+        title={copy.title}
+        message={copy.message}
+        confirmLabel={copy.confirmLabel}
+        danger={copy.danger}
+        confirmDisabled={!changed || isPending}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={() => {
+          if (!changed || isPending) return;
+          setConfirmOpen(false);
+          formRef.current?.requestSubmit();
+        }}
+      />
       <FormResult state={state} />
     </form>
   );
@@ -1132,6 +1178,7 @@ export function DiscordWrappedConfigForm({
 export function ClubBuildAndLaunchForm({ year, isLive }: { year: number; isLive: boolean }) {
   const [buildState, buildAction] = useActionState(rebuildClubWrappedAction, undefined);
   const [annState, annAction] = useActionState(announceWrappedLaunchAction, undefined);
+  const [pingArena, setPingArena] = useState(false);
 
   return (
     <div className="space-y-3">
@@ -1150,12 +1197,31 @@ export function ClubBuildAndLaunchForm({ year, isLive }: { year: number; isLive:
         >
           <input type="hidden" name="year" value={year} />
           <label className={`inline-flex items-center gap-1.5 text-xs ${!isLive ? "opacity-50" : ""}`}>
-            <input type="checkbox" name="ping" value="1" disabled={!isLive} /> Ping @Arena
+            <input
+              type="checkbox"
+              name="ping"
+              value="1"
+              checked={pingArena}
+              onChange={(e) => setPingArena(e.target.checked)}
+              disabled={!isLive}
+            />{" "}
+            Ping @Arena
           </label>
           {isLive ? (
-            <SubmitButton className="btn bg-phosphor text-ink" pendingText="POSTING…">
+            <ConfirmButton
+              title={pingArena ? `ANNOUNCE WRAPPED ${year} & PING @ARENA?` : `ANNOUNCE WRAPPED ${year} IN DISCORD?`}
+              message={
+                pingArena
+                  ? `Post the PXL Wrapped ${year} launch announcement to Discord right now? This will ping @Arena for all members.`
+                  : `Post the PXL Wrapped ${year} launch announcement to Discord right now?`
+              }
+              confirmLabel={pingArena ? "ANNOUNCE & PING @ARENA" : "ANNOUNCE IN DISCORD"}
+              danger={pingArena}
+              pendingText="POSTING…"
+              className="btn bg-phosphor text-navy"
+            >
               ANNOUNCE LAUNCH IN DISCORD
-            </SubmitButton>
+            </ConfirmButton>
           ) : (
             <button type="button" disabled className="btn opacity-40">
               ANNOUNCE LAUNCH IN DISCORD

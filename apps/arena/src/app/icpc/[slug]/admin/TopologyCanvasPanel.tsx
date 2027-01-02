@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { manageIcpcWorkerAction, toggleContestProtectionModeAction } from "@/app/icpc/actions";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import type { LoadTestTelemetrySnapshot } from "@/lib/icpc-loadtest-core";
+import { confirmIcpcProtectionMode, confirmIcpcWorkerAction } from "@/lib/state-confirm";
 import {
   classifyLatencyTone,
   classifyLoadTone,
@@ -976,7 +978,9 @@ export function TopologyCanvasPanel({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [snapshot, slug]);
 
-  const handleWorkerAction = (workerId: string, action: "drain" | "online" | "quarantine") => {
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+
+  const executeWorkerAction = (workerId: string, action: "drain" | "online" | "quarantine") => {
     if (busyAction) return;
     setBusyAction(`worker:${workerId}:${action}`);
     startTransition(async () => {
@@ -995,9 +999,18 @@ export function TopologyCanvasPanel({
     });
   };
 
-  const handleToggleProtection = () => {
-    if (busyAction || !snapshot || !canManageGlobal) return;
-    const next = !snapshot.protectionMode;
+  const handleWorkerAction = (workerId: string, action: "drain" | "online" | "quarantine") => {
+    if (busyAction) return;
+    const workerName = snapshot?.fleet.workers.find((w) => w.id === workerId)?.name ?? workerId;
+    const copy = confirmIcpcWorkerAction(action, workerName);
+    setPendingConfirm({
+      ...copy,
+      onConfirm: () => executeWorkerAction(workerId, action),
+    });
+  };
+
+  const executeToggleProtection = (next: boolean) => {
+    if (busyAction || !canManageGlobal) return;
     setBusyAction("protection");
     startTransition(async () => {
       try {
@@ -1012,6 +1025,16 @@ export function TopologyCanvasPanel({
       } finally {
         setBusyAction(null);
       }
+    });
+  };
+
+  const handleToggleProtection = () => {
+    if (busyAction || !snapshot || !canManageGlobal) return;
+    const next = !snapshot.protectionMode;
+    const copy = confirmIcpcProtectionMode(next);
+    setPendingConfirm({
+      ...copy,
+      onConfirm: () => executeToggleProtection(next),
     });
   };
 
@@ -2189,6 +2212,11 @@ export function TopologyCanvasPanel({
           )}
         </div>
       )}
+      <PendingConfirmModal
+        pending={pendingConfirm}
+        onClear={() => setPendingConfirm(null)}
+        confirmDisabled={busyAction !== null}
+      />
     </section>
   );
 }

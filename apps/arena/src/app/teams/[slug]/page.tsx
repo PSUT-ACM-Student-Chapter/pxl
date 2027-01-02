@@ -481,12 +481,15 @@ export default async function TeamDetailPage({
                   <form action={setJoinCodeAction}>
                     <input type="hidden" name="teamId" value={team.id} />
                     <input type="hidden" name="mode" value="rotate" />
-                    <button
-                      type="submit"
+                    <ConfirmButton
+                      title="ENABLE JOIN LINK?"
+                      message={`Enable a join-by-link code for "${team.name}"? Anyone with the link will be able to join the team until disabled.`}
+                      confirmLabel="ENABLE JOIN LINK"
+                      danger={false}
                       className="inline-flex min-h-8 cursor-pointer items-center justify-center border-2 border-control bg-acm px-3 py-1 font-mono text-xs font-semibold text-white shadow-[2px_2px_0_0_var(--color-shadow)] hover:bg-acm-dark"
                     >
                       Enable join link
-                    </button>
+                    </ConfirmButton>
                   </form>
                 )}
               </div>
@@ -572,9 +575,15 @@ export default async function TeamDetailPage({
               <input type="hidden" name="teamId" value={team.id} />
               <input type="hidden" name="archived" value={team.archivedAt ? "false" : "true"} />
               {team.archivedAt ? (
-                <button type="submit" className="btn !px-4 !py-2 !text-[10px]">
+                <ConfirmButton
+                  title="RESTORE TEAM?"
+                  message={`Restore "${team.name}"? It will re-open for invites and collaborative IDE rooms.`}
+                  confirmLabel="RESTORE TEAM"
+                  danger={false}
+                  className="btn !px-4 !py-2 !text-[10px]"
+                >
                   RESTORE TEAM
-                </button>
+                </ConfirmButton>
               ) : (
                 <ConfirmButton
                   title="ARCHIVE TEAM"

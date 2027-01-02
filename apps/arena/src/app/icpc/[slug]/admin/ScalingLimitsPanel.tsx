@@ -7,6 +7,8 @@ import {
   updateIcpcScalingSettingsAction,
 } from "@/app/icpc/actions";
 import { Badge, Button } from "@/components/ui";
+import { ConfirmModal } from "@/components/ConfirmButton";
+import { confirmIcpcCustomScaling, confirmIcpcScalingPreset } from "@/lib/state-confirm";
 import {
   detectScalingPreset,
   ICPC_SCALING_BOUNDS,
@@ -160,7 +162,13 @@ export function ScalingLimitsPanel({
     onNotify?.(res);
   };
 
-  const handleApplyPreset = (presetId: IcpcScalingPresetId) => {
+  const [pendingScalingConfirm, setPendingScalingConfirm] = useState<
+    | { kind: "preset"; presetId: IcpcScalingPresetId }
+    | { kind: "custom" }
+    | null
+  >(null);
+
+  const executeApplyPreset = (presetId: IcpcScalingPresetId) => {
     if (!canManageGlobal || busy) return;
     setBusyKey(`preset:${presetId}`);
     startTransition(async () => {
@@ -178,7 +186,12 @@ export function ScalingLimitsPanel({
     });
   };
 
-  const handleSaveCustom = () => {
+  const handleApplyPreset = (presetId: IcpcScalingPresetId) => {
+    if (!canManageGlobal || busy) return;
+    setPendingScalingConfirm({ kind: "preset", presetId });
+  };
+
+  const executeSaveCustom = () => {
     if (!canManageGlobal || busy || !isDirty || hasValidationErrors) return;
     const payload: IcpcScalingSettings = {
       sseContestantCap: parsedFields.sseContestantCap.value ?? saved.sseContestantCap,
@@ -203,6 +216,11 @@ export function ScalingLimitsPanel({
         setBusyKey(null);
       }
     });
+  };
+
+  const handleSaveCustom = () => {
+    if (!canManageGlobal || busy || !isDirty || hasValidationErrors) return;
+    setPendingScalingConfirm({ kind: "custom" });
   };
 
   return (
@@ -434,6 +452,32 @@ export function ScalingLimitsPanel({
           </div>
         </div>
       )}
+      {pendingScalingConfirm && (() => {
+        const copy =
+          pendingScalingConfirm.kind === "preset"
+            ? confirmIcpcScalingPreset(pendingScalingConfirm.presetId)
+            : confirmIcpcCustomScaling();
+        return (
+          <ConfirmModal
+            open
+            title={copy.title}
+            message={copy.message}
+            confirmLabel={copy.confirmLabel}
+            danger={copy.danger}
+            confirmDisabled={busy}
+            onCancel={() => setPendingScalingConfirm(null)}
+            onConfirm={() => {
+              const target = pendingScalingConfirm;
+              setPendingScalingConfirm(null);
+              if (target.kind === "preset") {
+                executeApplyPreset(target.presetId);
+              } else {
+                executeSaveCustom();
+              }
+            }}
+          />
+        );
+      })()}
     </section>
   );
 }

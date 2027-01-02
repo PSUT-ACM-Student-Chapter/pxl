@@ -1,12 +1,14 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
-import { Window } from "@pxl/ui/window";
+import { Button } from "@pxl/ui/Button";
+import { Dialog } from "@pxl/ui/Dialog";
 
 /**
- * A destructive button that asks first. Place it inside the <form> it should
- * submit: the first click opens a dialog, and only "confirm" submits.
+ * A button that asks first before submitting its enclosing <form>.
+ * Uses @pxl/ui/Dialog for accessible focus management, Escape/backdrop dismissal,
+ * and reliable requestSubmit() across browsers (including inside UndoForm).
  */
 export function ConfirmSubmit({
   label,
@@ -14,34 +16,61 @@ export function ConfirmSubmit({
   message,
   confirmLabel = "YES, DO IT",
   className = "btn btn-danger",
+  danger = true,
 }: {
-  label: React.ReactNode;
+  label: ReactNode;
   title: string;
-  message: React.ReactNode;
+  message: ReactNode;
   confirmLabel?: string;
   className?: string;
+  danger?: boolean;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
   const { pending } = useFormStatus();
 
   return (
     <>
-      <button type="button" className={className} disabled={pending} onClick={() => dialog.current?.showModal()}>
+      <button
+        ref={btnRef}
+        type="button"
+        className={className}
+        disabled={pending}
+        aria-haspopup="dialog"
+        onClick={() => {
+          if (!pending) setOpen(true);
+        }}
+      >
         {pending ? "WORKING…" : label}
       </button>
-      <dialog ref={dialog} className="m-auto w-[min(28rem,calc(100%-2rem))] bg-transparent p-0 backdrop:bg-navy/70">
-        <Window title={title} bodyClassName="space-y-4 p-5 text-left">
-          <div className="text-sm">{message}</div>
-          <div className="flex flex-wrap justify-end gap-3">
-            <button type="button" className="btn btn-ghost" onClick={() => dialog.current?.close()}>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title={title}
+        icon={danger ? "⚠" : "?"}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setOpen(false)}>
               CANCEL
-            </button>
-            <button type="submit" className="btn btn-danger" onClick={() => dialog.current?.close()}>
+            </Button>
+            <Button
+              variant={danger ? "danger" : "primary"}
+              size="sm"
+              disabled={pending}
+              onClick={() => {
+                if (pending) return;
+                setOpen(false);
+                btnRef.current?.form?.requestSubmit();
+              }}
+            >
               {confirmLabel}
-            </button>
-          </div>
-        </Window>
-      </dialog>
+            </Button>
+          </>
+        }
+      >
+        <div className="text-sm leading-relaxed text-ink">{message}</div>
+      </Dialog>
     </>
   );
 }

@@ -281,9 +281,15 @@ function TreeMatchNode({
             <form action={spawnMatchAction}>
               <input type="hidden" name="tournamentId" value={tournamentId} />
               <input type="hidden" name="matchId" value={match.id} />
-              <button className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11">
+              <ConfirmButton
+                title="SPAWN LIVE MATCH?"
+                message={`Start the live timed match between ${match.playerA.handle} and ${match.playerB.handle} right now?`}
+                confirmLabel="SPAWN MATCH"
+                danger={false}
+                className="border border-line bg-surface px-1.5 py-0.5 hover:bg-amber/30 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+              >
                 SPAWN
-              </button>
+              </ConfirmButton>
             </form>
           ) : (
             <form action={respawnMatchAction}>
@@ -706,9 +712,15 @@ export function LiveBracket({
                                 <form action={spawnRoundAction}>
                                   <input type="hidden" name="tournamentId" value={view.tournament.id} />
                                   <input type="hidden" name="round" value={r} />
-                                  <button className="border-2 border-line bg-amber/60 px-2 py-0.5 font-pixel text-[8px] text-[#13162b] hover:bg-amber focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11">
+                                  <ConfirmButton
+                                    title={`SPAWN ${label.toUpperCase()}?`}
+                                    message={`Start all ready matches in ${label} right now? Players will immediately enter live timed matches.`}
+                                    confirmLabel="SPAWN ROUND"
+                                    danger={false}
+                                    className="border-2 border-line bg-amber/60 px-2 py-0.5 font-pixel text-[8px] text-[#13162b] hover:bg-amber focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+                                  >
                                     ▶ SPAWN
-                                  </button>
+                                  </ConfirmButton>
                                 </form>
                               )}
                             </div>
@@ -795,9 +807,15 @@ export function LiveBracket({
                           <form action={spawnRoundAction}>
                             <input type="hidden" name="tournamentId" value={view.tournament.id} />
                             <input type="hidden" name="round" value={r} />
-                            <button className="border-2 border-line bg-amber/60 px-2.5 py-1 font-pixel text-[8px] text-[#13162b] hover:bg-amber focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11">
+                            <ConfirmButton
+                              title={`SPAWN ROUND ${r}?`}
+                              message={`Start all ready matches in Round ${r} right now? Players will immediately enter live timed matches.`}
+                              confirmLabel={`SPAWN ROUND ${r}`}
+                              danger={false}
+                              className="border-2 border-line bg-amber/60 px-2.5 py-1 font-pixel text-[8px] text-[#13162b] hover:bg-amber focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber pointer-coarse:min-h-11"
+                            >
                               ▶ SPAWN ROUND {r}
-                            </button>
+                            </ConfirmButton>
                           </form>
                         )}
                       </div>

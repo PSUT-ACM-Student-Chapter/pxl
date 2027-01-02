@@ -18,6 +18,7 @@ import {
   listTrashedForms,
 } from "@/lib/forms";
 import { checkFeature } from "@/lib/policy";
+import { confirmFormStatus } from "@/lib/state-confirm";
 import { ConfirmActionButton, CopyShareButton } from "./_components/CopyShareButton";
 import {
   deleteFormAction,
@@ -348,24 +349,41 @@ export default async function FormsPage({
 
                     {gate.writable && (
                       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3">
-                        {f.status !== "open" ? (
-                          <ConfirmActionButton
-                            action={setFormStatusAction}
-                            fields={{ id: f.id, status: "open" }}
-                            label="PUBLISH"
-                          />
-                        ) : (
-                          <ConfirmActionButton
-                            action={setFormStatusAction}
-                            fields={{ id: f.id, status: "closed" }}
-                            label="CLOSE"
-                            confirmText={`Close "${f.title}"? Students will no longer be able to submit responses.`}
-                            undoAction={setFormStatusAction}
-                            undoFields={{ id: f.id, status: "open" }}
-                            undoMessage={`Closed "${f.title}".`}
-                            undoLabel="REOPEN"
-                          />
-                        )}
+                        {f.status !== "open" ? (() => {
+                          const copy = confirmFormStatus({ formTitle: f.title, next: "open" });
+                          return (
+                            <ConfirmActionButton
+                              action={setFormStatusAction}
+                              fields={{ id: f.id, status: "open" }}
+                              label="PUBLISH"
+                              confirmTitle={copy.title}
+                              confirmText={copy.message}
+                              confirmLabel={copy.confirmLabel}
+                              confirmDanger={copy.danger}
+                            />
+                          );
+                        })() : (() => {
+                          const copy = confirmFormStatus({
+                            formTitle: f.title,
+                            next: "closed",
+                            autoCreateTeamsOnClose: f.autoCreateTeamsOnClose,
+                          });
+                          return (
+                            <ConfirmActionButton
+                              action={setFormStatusAction}
+                              fields={{ id: f.id, status: "closed" }}
+                              label="CLOSE"
+                              confirmTitle={copy.title}
+                              confirmText={copy.message}
+                              confirmLabel={copy.confirmLabel}
+                              confirmDanger={copy.danger}
+                              undoAction={setFormStatusAction}
+                              undoFields={{ id: f.id, status: "open" }}
+                              undoMessage={`Closed "${f.title}".`}
+                              undoLabel="REOPEN"
+                            />
+                          );
+                        })()}
                         <ConfirmActionButton
                           action={duplicateFormAction}
                           fields={{ id: f.id }}

@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, ButtonLink, Card, buttonClasses } from "@/components/ui";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import { CollapsibleCard } from "@/components/ui/CollapsibleCard";
 import { Switch } from "@/components/ui/Switch";
+import { confirmIcpcCeremonyToggle } from "@/lib/state-confirm";
 import type { IcpcCeremonyConfig } from "@/lib/icpc-ceremony";
 import type { IcpcCodeArchivePolicy } from "@/lib/icpc-code-policy";
 import type { IcpcExportFormat, IcpcExportPolicy } from "@/lib/icpc-export-formats";
@@ -267,6 +269,19 @@ export function CeremonyTab({
       codeSavingRef.current = false;
       if (mountedRef.current) setCodeSavingField(null);
     }
+  }
+
+  const [pendingToggleConfirm, setPendingToggleConfirm] = useState<PendingConfirm | null>(null);
+
+  const contestEnded = contest.status === "ended" || contest.status === "archived";
+
+  function requestToggleConfirm(
+    field: "upsolving" | "allowOwnTeamCode" | "allowPublicAccepted",
+    next: boolean,
+    onConfirm: () => void,
+  ) {
+    const copy = confirmIcpcCeremonyToggle({ field, next, contestEnded });
+    setPendingToggleConfirm({ ...copy, onConfirm });
   }
 
   const officialCount = teams.filter((t) => t.category === "official").length;
@@ -662,8 +677,8 @@ export function CeremonyTab({
               saved={upsolvingToggleSave === "saved"}
               error={upsolvingToggleErr}
               label="Keep problems open for post-contest upsolving"
-              description="Saves immediately — official standings stay locked."
-              onChange={(next) => void toggleUpsolving(next)}
+              description="Saves immediately after confirmation — official standings stay locked."
+              onChange={(next) => requestToggleConfirm("upsolving", next, () => void toggleUpsolving(next))}
             />
           </div>
 
@@ -711,13 +726,13 @@ export function CeremonyTab({
           </form>
         </Card>
 
-        {/* Post-Contest Team Code & Public Accepted Solutions (100% instant Switches) */}
+        {/* Post-Contest Team Code & Public Accepted Solutions */}
         <Card padding="md" className="space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line-soft pb-3">
             <div className="space-y-0.5">
               <h2 className="font-mono text-sm font-bold text-title">📦 Post-Contest Code &amp; Solutions</h2>
               <p className="text-xs text-ink/70">
-                Toggle immediately — changes save automatically without needing a separate Save button.
+                Changes save automatically once confirmed — no separate Save button needed.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs shrink-0">
@@ -769,7 +784,9 @@ export function CeremonyTab({
                   </span>
                 }
                 description="Unlocks the “Our Code” tab with IDE workspace files, submitted solutions, .zip download, and 1-click import to PXL IDE."
-                onChange={(next) => void toggleCodeArchiveField("allowOwnTeamCode", next)}
+                onChange={(next) =>
+                  requestToggleConfirm("allowOwnTeamCode", next, () => void toggleCodeArchiveField("allowOwnTeamCode", next))
+                }
               />
             </div>
 
@@ -801,7 +818,11 @@ export function CeremonyTab({
                   </span>
                 }
                 description="Lets anyone browse Accepted submissions from non-disqualified teams. Unsubmitted IDE drafts and non-AC attempts remain private."
-                onChange={(next) => void toggleCodeArchiveField("allowPublicAccepted", next)}
+                onChange={(next) =>
+                  requestToggleConfirm("allowPublicAccepted", next, () =>
+                    void toggleCodeArchiveField("allowPublicAccepted", next),
+                  )
+                }
               />
             </div>
           </div>
@@ -823,6 +844,11 @@ export function CeremonyTab({
           </p>
         </Card>
       </div>
+      <PendingConfirmModal
+        pending={pendingToggleConfirm}
+        onClear={() => setPendingToggleConfirm(null)}
+        confirmDisabled={pending || codeSavingField !== null || upsolvingToggleSave === "saving"}
+      />
     </div>
   );
 }

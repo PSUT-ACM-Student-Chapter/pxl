@@ -9,8 +9,14 @@ import {
   verifyAllContestModelsAction,
 } from "@/app/icpc/actions";
 import { Badge, Button, type BadgeTone } from "@/components/ui";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import { Switch } from "@/components/ui/Switch";
 import type { ContestDayModeConfig } from "@/lib/contest-day-mode-core";
+import {
+  confirmIcpcContestDayMode,
+  confirmIcpcDayModeSubFlag,
+  type IcpcDayModeSubFlagKey,
+} from "@/lib/state-confirm";
 import {
   DEFAULT_CONTEST_DAY_MODE_SCHEDULE,
   type ContestDayModeSchedule,
@@ -122,18 +128,13 @@ export function ContestDayModePanel({
     if (prevProps.initialProtectionMode !== initialProtectionMode) setProtectionOn(initialProtectionMode);
   }
   const [showSubToggles, setShowSubToggles] = useState(false);
-  const [pendingConfirm, setPendingConfirm] = useState<"enable" | "disable" | null>(null);
   const [busyMode, setBusyMode] = useState(false);
-
-  // Escape-to-cancel inline master confirmation
-  useEffect(() => {
-    if (!pendingConfirm) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPendingConfirm(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingConfirm]);
+  const [pendingIntent, setPendingIntent] = useState<
+    | { kind: "master"; nextEnabled: boolean }
+    | { kind: "schedule"; nextEnabled: boolean }
+    | { kind: "subflag"; key: IcpcDayModeSubFlagKey; nextOn: boolean }
+    | null
+  >(null);
 
   // Pre-Warm & Model Verification state
   const [prewarming, setPrewarming] = useState(false);
@@ -174,7 +175,7 @@ export function ContestDayModePanel({
 
   const applyDayMode = (next: Parameters<typeof setContestDayModeAction>[1]) => {
     if (busyMode || !canManageGlobal) return;
-    setPendingConfirm(null);
+    setPendingIntent(null);
     setBusyMode(true);
     startTransition(async () => {
       try {
@@ -204,33 +205,6 @@ export function ContestDayModePanel({
       } finally {
         if (mountedRef.current) setBusyMode(false);
       }
-    });
-  };
-
-  // Explicit single sub-switch toggle that never clobbers unrelated sibling switches,
-  // even when flipping an individual switch while in Normal Mode (dayMode.enabled === false).
-  const toggleSingleDaySubFlag = (
-    key: "minimalContestChrome" | "pauseCrons" | "pausePostHog" | "pauseNonIcpcRoutes",
-  ) => {
-    const curMinimal = dayMode.enabled && dayMode.minimalContestChrome;
-    const curCrons = dayMode.enabled && dayMode.pauseCrons;
-    const curPostHog = dayMode.enabled && dayMode.pausePostHog;
-    const curRoutes = dayMode.enabled && dayMode.pauseNonIcpcRoutes;
-
-    const nextFlags = {
-      minimalContestChrome: key === "minimalContestChrome" ? !curMinimal : curMinimal,
-      pauseCrons: key === "pauseCrons" ? !curCrons : curCrons,
-      pausePostHog: key === "pausePostHog" ? !curPostHog : curPostHog,
-      pauseNonIcpcRoutes: key === "pauseNonIcpcRoutes" ? !curRoutes : curRoutes,
-    };
-    const anyOn = Object.values(nextFlags).some(Boolean);
-    applyDayMode({
-      enabled: anyOn,
-      ...nextFlags,
-      ...(canPauseProdDeploys ? { pauseProdDeploys: prodPaused } : {}),
-      contestLockdown: lockdownOn,
-      contestProtectionMode: protectionOn,
-      applyLargePreset: false,
     });
   };
 
@@ -424,8 +398,9 @@ export function ContestDayModePanel({
                 type="button"
                 variant="danger"
                 size="sm"
+                aria-haspopup="dialog"
                 disabled={busyMode || !canManageGlobal}
-                onClick={() => setPendingConfirm("disable")}
+                onClick={() => setPendingIntent({ kind: "master", nextEnabled: false })}
               >
                 {busyMode ? "Resuming…" : "End Contest Day Mode & Resume All"}
               </Button>
@@ -434,8 +409,9 @@ export function ContestDayModePanel({
                 type="button"
                 variant="primary"
                 size="sm"
+                aria-haspopup="dialog"
                 disabled={busyMode || !canManageGlobal}
-                onClick={() => setPendingConfirm("enable")}
+                onClick={() => setPendingIntent({ kind: "master", nextEnabled: true })}
               >
                 {busyMode ? "Activating…" : "Enable Contest Day Mode"}
               </Button>
@@ -452,66 +428,6 @@ export function ContestDayModePanel({
             </Button>
           </div>
         </div>
-
-        {/* Inline 2-step confirmation (Escape to cancel) */}
-        {pendingConfirm && (
-          <div
-            role="alertdialog"
-            aria-label={
-              pendingConfirm === "enable"
-                ? "Confirm enabling Contest Day Mode"
-                : "Confirm ending Contest Day Mode"
-            }
-            className="flex flex-wrap items-center justify-between gap-3 border-2 border-amber bg-amber/15 px-3.5 py-2.5 font-mono text-xs text-title"
-          >
-            <p className="min-w-0 flex-1">
-              {pendingConfirm === "enable"
-                ? "Enable Contest Day Mode across the site? This pauses non-ICPC routes, crons, PostHog, public IDE runs, switches contestants to minimal chrome, applies the 300-team preset" +
-                  (canPauseProdDeploys ? ", and pauses arena-prod deploys." : ".")
-                : "End Contest Day Mode and resume all community routes, crons, PostHog, public IDE" +
-                  (canPauseProdDeploys ? ", and arena-prod deploys?" : "?")}
-            </p>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={busyMode}
-                onClick={() => setPendingConfirm(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant={pendingConfirm === "enable" ? "primary" : "danger"}
-                size="sm"
-                disabled={busyMode}
-                onClick={() =>
-                  pendingConfirm === "enable"
-                    ? applyDayMode({
-                        enabled: true,
-                        pauseNonIcpcRoutes: true,
-                        pauseCrons: true,
-                        pausePostHog: true,
-                        minimalContestChrome: true,
-                        ...(canPauseProdDeploys ? { pauseProdDeploys: true } : {}),
-                        contestLockdown: true,
-                        contestProtectionMode: true,
-                        applyLargePreset: true,
-                      })
-                    : applyDayMode({
-                        enabled: false,
-                        ...(canPauseProdDeploys ? { pauseProdDeploys: false } : {}),
-                        contestLockdown: false,
-                        contestProtectionMode: false,
-                      })
-                }
-              >
-                {pendingConfirm === "enable" ? "Confirm Enable" : "Confirm Resume All"}
-              </Button>
-            </div>
-          </div>
-        )}
 
         {!canManageGlobal && (
           <p className="font-mono text-[11px] text-ink/65">
@@ -549,31 +465,7 @@ export function ContestDayModePanel({
             saving={savingSchedule}
             onChange={(nextEnabled) => {
               if (!canManageGlobal || savingSchedule) return;
-              const prev = schedule;
-              setSchedule({ ...prev, enabled: nextEnabled });
-              setSavingSchedule(true);
-              startTransition(async () => {
-                try {
-                  const res = await setContestDayModeScheduleAction(slug, {
-                    enabled: nextEnabled,
-                    leadMinutes: prev.leadMinutes,
-                    trailMinutes: prev.trailMinutes,
-                  });
-                  onNotify?.(res);
-                  if (mountedRef.current) {
-                    if (res.ok && res.data?.schedule) {
-                      setSchedule(res.data.schedule);
-                    } else {
-                      setSchedule(prev);
-                    }
-                  }
-                } catch {
-                  if (mountedRef.current) setSchedule(prev);
-                  onNotify?.({ ok: false, error: "Could not update Contest Day Mode auto-schedule." });
-                } finally {
-                  if (mountedRef.current) setSavingSchedule(false);
-                }
-              });
+              setPendingIntent({ kind: "schedule", nextEnabled });
             }}
             label={`Auto-enable ${schedule.leadMinutes}m before start & auto-disable ${schedule.trailMinutes}m after end`}
             description="Multi-contest safety guard: auto-disable is skipped automatically if another contest is running or starting within 30 minutes."
@@ -648,27 +540,10 @@ export function ContestDayModePanel({
                   disabled={busyMode || !canManageGlobal || item.disabled}
                   aria-label={item.label}
                   aria-pressed={item.value}
+                  aria-haspopup="dialog"
                   onClick={() => {
-                    if (item.key === "pauseProdDeploys") {
-                      applyDayMode({
-                        enabled: dayMode.enabled,
-                        pauseProdDeploys: !prodPaused,
-                        contestLockdown: lockdownOn,
-                        contestProtectionMode: protectionOn,
-                        applyLargePreset: false,
-                      });
-                    } else if (item.key === "contestProtectionMode") {
-                      const nextVal = !(protectionOn && lockdownOn);
-                      applyDayMode({
-                        enabled: dayMode.enabled,
-                        ...(canPauseProdDeploys ? { pauseProdDeploys: prodPaused } : {}),
-                        contestProtectionMode: nextVal,
-                        contestLockdown: nextVal,
-                        applyLargePreset: false,
-                      });
-                    } else {
-                      toggleSingleDaySubFlag(item.key);
-                    }
+                    if (busyMode || !canManageGlobal || item.disabled) return;
+                    setPendingIntent({ kind: "subflag", key: item.key, nextOn: !item.value });
                   }}
                 >
                   {item.value ? "ON" : "OFF"}
@@ -885,6 +760,130 @@ export function ContestDayModePanel({
           </div>
         </div>
       </div>
+      {pendingIntent && (() => {
+        const copy =
+          pendingIntent.kind === "master"
+            ? confirmIcpcContestDayMode(pendingIntent.nextEnabled)
+            : pendingIntent.kind === "schedule"
+              ? {
+                  title: pendingIntent.nextEnabled ? "ENABLE AUTO-SCHEDULE?" : "DISABLE AUTO-SCHEDULE?",
+                  message: pendingIntent.nextEnabled
+                    ? `Automatically enable Contest Day Mode ${schedule.leadMinutes} minutes before start and disable ${schedule.trailMinutes} minutes after end?`
+                    : "Turn off automatic Contest Day Mode scheduling for this contest? Staff will need to toggle Contest Day Mode manually.",
+                  confirmLabel: pendingIntent.nextEnabled ? "ENABLE AUTO-SCHEDULE" : "DISABLE AUTO-SCHEDULE",
+                  danger: !pendingIntent.nextEnabled,
+                }
+              : confirmIcpcDayModeSubFlag(pendingIntent.key, pendingIntent.nextOn);
+
+        const isConfirmBlocked =
+          !canManageGlobal ||
+          (pendingIntent.kind === "schedule" ? savingSchedule : busyMode) ||
+          (pendingIntent.kind === "subflag" && pendingIntent.key === "pauseProdDeploys" && !canPauseProdDeploys);
+
+        return (
+          <ConfirmModal
+            open
+            title={copy.title}
+            message={copy.message}
+            confirmLabel={copy.confirmLabel}
+            danger={copy.danger}
+            confirmDisabled={isConfirmBlocked}
+            onCancel={() => setPendingIntent(null)}
+            onConfirm={() => {
+              if (isConfirmBlocked) return;
+              const intent = pendingIntent;
+              setPendingIntent(null);
+              if (intent.kind === "master") {
+                if (intent.nextEnabled) {
+                  applyDayMode({
+                    enabled: true,
+                    pauseNonIcpcRoutes: true,
+                    pauseCrons: true,
+                    pausePostHog: true,
+                    minimalContestChrome: true,
+                    ...(canPauseProdDeploys ? { pauseProdDeploys: true } : {}),
+                    contestLockdown: true,
+                    contestProtectionMode: true,
+                    applyLargePreset: true,
+                  });
+                } else {
+                  applyDayMode({
+                    enabled: false,
+                    ...(canPauseProdDeploys ? { pauseProdDeploys: false } : {}),
+                    contestLockdown: false,
+                    contestProtectionMode: false,
+                  });
+                }
+                return;
+              }
+              if (intent.kind === "schedule") {
+                const prev = schedule;
+                setSchedule({ ...prev, enabled: intent.nextEnabled });
+                setSavingSchedule(true);
+                startTransition(async () => {
+                  try {
+                    const res = await setContestDayModeScheduleAction(slug, {
+                      enabled: intent.nextEnabled,
+                      leadMinutes: prev.leadMinutes,
+                      trailMinutes: prev.trailMinutes,
+                    });
+                    onNotify?.(res);
+                    if (mountedRef.current) {
+                      if (res.ok && res.data?.schedule) {
+                        setSchedule(res.data.schedule);
+                      } else {
+                        setSchedule(prev);
+                      }
+                    }
+                  } catch {
+                    if (mountedRef.current) setSchedule(prev);
+                    onNotify?.({ ok: false, error: "Could not update Contest Day Mode auto-schedule." });
+                  } finally {
+                    if (mountedRef.current) setSavingSchedule(false);
+                  }
+                });
+                return;
+              }
+              if (intent.key === "pauseProdDeploys") {
+                applyDayMode({
+                  enabled: dayMode.enabled,
+                  pauseProdDeploys: intent.nextOn,
+                  contestLockdown: lockdownOn,
+                  contestProtectionMode: protectionOn,
+                  applyLargePreset: false,
+                });
+              } else if (intent.key === "contestProtectionMode") {
+                applyDayMode({
+                  enabled: dayMode.enabled,
+                  ...(canPauseProdDeploys ? { pauseProdDeploys: prodPaused } : {}),
+                  contestProtectionMode: intent.nextOn,
+                  contestLockdown: intent.nextOn,
+                  applyLargePreset: false,
+                });
+              } else {
+                const curChrome = dayMode.enabled && dayMode.minimalContestChrome;
+                const curCrons = dayMode.enabled && dayMode.pauseCrons;
+                const curPostHog = dayMode.enabled && dayMode.pausePostHog;
+                const curRoutes = dayMode.enabled && dayMode.pauseNonIcpcRoutes;
+                const nextFlags = {
+                  minimalContestChrome: intent.key === "minimalContestChrome" ? intent.nextOn : curChrome,
+                  pauseCrons: intent.key === "pauseCrons" ? intent.nextOn : curCrons,
+                  pausePostHog: intent.key === "pausePostHog" ? intent.nextOn : curPostHog,
+                  pauseNonIcpcRoutes: intent.key === "pauseNonIcpcRoutes" ? intent.nextOn : curRoutes,
+                };
+                applyDayMode({
+                  enabled: Object.values(nextFlags).some(Boolean),
+                  ...nextFlags,
+                  ...(canPauseProdDeploys ? { pauseProdDeploys: prodPaused } : {}),
+                  contestLockdown: lockdownOn,
+                  contestProtectionMode: protectionOn,
+                  applyLargePreset: false,
+                });
+              }
+            }}
+          />
+        );
+      })()}
     </section>
   );
 }

@@ -240,7 +240,16 @@ export default async function TournamentDetailPage({
             {isManager && t.status === "registration" && view.players.length >= 2 && (
               <form action={lockBracketAction}>
                 <input type="hidden" name="tournamentId" value={t.id} />
-                <SubmitButton pendingText="SEEDING…">⚡ LOCK &amp; BUILD BRACKET</SubmitButton>
+                <ConfirmButton
+                  title="LOCK REGISTRATION & BUILD BRACKET?"
+                  message={`Lock registration for "${t.title}" with ${view.players.length} participants and seed the live bracket? Registration cannot be reopened once locked.`}
+                  confirmLabel="LOCK & BUILD BRACKET"
+                  danger={false}
+                  pendingText="SEEDING…"
+                  className="btn btn-primary"
+                >
+                  ⚡ LOCK &amp; BUILD BRACKET
+                </ConfirmButton>
               </form>
             )}
           </div>
@@ -369,7 +378,16 @@ export default async function TournamentDetailPage({
                 {t.status === "registration" && view.players.length >= 2 && (
                   <form action={lockBracketAction}>
                     <input type="hidden" name="tournamentId" value={t.id} />
-                    <SubmitButton pendingText="SEEDING…">⚡ LOCK &amp; BUILD BRACKET</SubmitButton>
+                    <ConfirmButton
+                      title="LOCK REGISTRATION & BUILD BRACKET?"
+                      message={`Lock registration for "${t.title}" with ${view.players.length} participants and seed the live bracket? Registration cannot be reopened once locked.`}
+                      confirmLabel="LOCK & BUILD BRACKET"
+                      danger={false}
+                      pendingText="SEEDING…"
+                      className="btn btn-primary"
+                    >
+                      ⚡ LOCK &amp; BUILD BRACKET
+                    </ConfirmButton>
                   </form>
                 )}
                 <Link href={`/tournaments/${t.id}?tab=bank`} className="btn btn-ghost text-xs">

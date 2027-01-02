@@ -274,9 +274,16 @@ export function ManagerRostersClient({
                     <input key={id} type="hidden" name="teamId" value={id} />
                   ))}
                   <input type="hidden" name="archived" value="false" />
-                  <button type="submit" disabled={bulkPending} className="chip">
+                  <ConfirmButton
+                    title="BULK RESTORE TEAMS?"
+                    message={`Restore ${activeSelected.length} selected team${activeSelected.length === 1 ? "" : "s"}? They will re-open for invites and IDE rooms.`}
+                    confirmLabel={`RESTORE ${activeSelected.length}`}
+                    danger={false}
+                    disabled={bulkPending}
+                    className="chip"
+                  >
                     {bulkPending ? "..." : `Restore (${activeSelected.length})`}
-                  </button>
+                  </ConfirmButton>
                 </form>
 
                 <button
