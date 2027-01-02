@@ -1001,7 +1001,7 @@ export function TopologyCanvasPanel({
 
   const handleWorkerAction = (workerId: string, action: "drain" | "online" | "quarantine") => {
     if (busyAction) return;
-    const workerName = snapshot?.workers.find((w) => w.id === workerId)?.name ?? workerId;
+    const workerName = snapshot?.fleet.workers.find((w) => w.id === workerId)?.name ?? workerId;
     const copy = confirmIcpcWorkerAction(action, workerName);
     setPendingConfirm({
       ...copy,

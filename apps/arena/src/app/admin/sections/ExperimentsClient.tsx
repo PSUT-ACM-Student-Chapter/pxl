@@ -197,7 +197,7 @@ export function ExperimentsClient({
 
   function handleToggleRunning(def: ExperimentDefinition, nextOn: boolean) {
     if (isPending || busyKey !== null) return;
-    const copy = confirmExperimentToggle({ name: def.name, key: def.key, nextRunning: nextOn });
+    const copy = confirmExperimentToggle({ name: def.label, key: def.key, nextRunning: nextOn });
     setPendingConfirm({
       ...copy,
       onConfirm: () => executeToggleRunning(def, nextOn),
@@ -236,8 +236,8 @@ export function ExperimentsClient({
   function handleRestore(def: ExperimentDefinition) {
     if (isPending || busyKey !== null) return;
     setPendingConfirm({
-      title: `RESTORE EXPERIMENT "${def.name}"?`,
-      message: `Restore "${def.name}" (${def.key}) from archived back to active experiments?`,
+      title: `RESTORE EXPERIMENT "${def.label}"?`,
+      message: `Restore "${def.label}" (${def.key}) from archived back to active experiments?`,
       confirmLabel: "RESTORE EXPERIMENT",
       danger: false,
       onConfirm: () => executeRestore(def),
