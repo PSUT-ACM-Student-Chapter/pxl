@@ -28,7 +28,7 @@ const PEER_HEALTH_BADGE: Record<ClusterPeerHealthStatus, { label: string; cls: s
     cls: "border-amber-600/60 bg-amber-500/15 text-amber-900 dark:text-amber-200",
   },
   offline: {
-    label: "OFFLINE",
+    label: "BLOCKED / OFFLINE",
     cls: "border-control/70 bg-panel text-ink/75",
   },
   revoked: {

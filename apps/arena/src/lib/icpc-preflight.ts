@@ -1,10 +1,12 @@
 import "server-only";
 import { readFile } from "node:fs/promises";
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import {
   clusterNodes,
   db,
+  getDatabasePoolMax,
   icpcContests,
+  icpcJudgements,
   icpcProblemRevisions,
   icpcProblemSolutions,
   icpcTeams,
@@ -25,7 +27,20 @@ import {
 } from "./icpc-control-plane";
 import { getOrBuildContestProblemsetPdf } from "./icpc-problemset-booklet";
 import { getIcpcScalingSettings } from "./icpc-scaling-settings";
-import { recommendedIdeGlobalRunsPerHour } from "./icpc-scaling-settings-core";
+import {
+  detectScalingPreset,
+  recommendedIdeGlobalRunsPerHour,
+} from "./icpc-scaling-settings-core";
+import {
+  buildContestReadinessSnapshot,
+  detectDbEngine,
+  evaluateDbReadiness,
+  evaluateNetworkReadiness,
+  evaluateVpsReadiness,
+  evaluateWorkerReadiness,
+  type ContestReadinessSnapshot,
+  type ReadinessCheckItem,
+} from "./icpc-readiness-rules";
 
 export type PreflightSeverity = "ok" | "warn" | "fail";
 
@@ -40,6 +55,7 @@ export type PreflightCheckItem = {
 export type ContestPreflightReport = {
   checkedAtIso: string;
   campusPublicIp: string | null;
+  campusLanUrl: string | null;
   ulimitNofile: number | null;
   somaxconn: number | null;
   heapUsedMb: number;
@@ -61,6 +77,7 @@ export type ContestPreflightReport = {
     emergency: { workers: number; slots: number };
   };
   checks: PreflightCheckItem[];
+  readiness: ContestReadinessSnapshot;
 };
 
 export type ContestPrewarmReport = {
@@ -221,14 +238,28 @@ export async function runContestPreflightCheck(
   const problems = await getIcpcContestProblemsCached(contest.id);
   const activeCutoff = new Date(Date.now() - 45_000);
 
-  const [ulimitNofile, somaxconn, casInfo, onlineWorkerRows, pdfSizes] = await Promise.all([
+  const [
+    ulimitNofile,
+    somaxconn,
+    casInfo,
+    onlineWorkerRows,
+    pdfSizes,
+    dbVerRows,
+    peerRows,
+    recentVerdictRows,
+    loadtestTeamRows,
+  ] = await Promise.all([
     readLinuxUlimitNofile(),
     readLinuxSomaxconn(),
     inspectContestCasAndCheckers(contest.id, problems),
     db
       .select({
+        id: judgeWorkers.id,
+        name: judgeWorkers.name,
         pool: judgeWorkers.pool,
         slots: judgeWorkers.slots,
+        isolationMode: judgeWorkers.isolationMode,
+        lastSeenAt: judgeWorkers.lastSeenAt,
         scopedContestId: clusterNodes.scopedContestId,
       })
       .from(judgeWorkers)
@@ -245,6 +276,42 @@ export async function runContestPreflightCheck(
     Promise.all(
       problems.map((p) => (p.statementPath ? statProblemStatementPdfBytes(contest.id, p.id) : 0)),
     ),
+    db
+      .execute(sql`SELECT version() AS ver`)
+      .catch(() => [] as Array<{ ver?: string }>),
+    db
+      .select({
+        nodeId: clusterNodes.nodeId,
+        name: clusterNodes.name,
+        status: clusterNodes.status,
+        lastSeenAt: clusterNodes.lastSeenAt,
+      })
+      .from(clusterNodes)
+      .where(
+        and(
+          eq(clusterNodes.role, "lan_contest"),
+          ne(clusterNodes.status, "revoked"),
+          or(isNull(clusterNodes.scopedContestId), eq(clusterNodes.scopedContestId, contest.id)),
+        ),
+      )
+      .catch(() => []),
+    db
+      .select({ verdict: icpcJudgements.verdict })
+      .from(icpcJudgements)
+      .where(eq(icpcJudgements.contestId, contest.id))
+      .orderBy(desc(icpcJudgements.createdAt))
+      .limit(50)
+      .catch(() => []),
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(icpcTeams)
+      .where(
+        and(
+          eq(icpcTeams.contestId, contest.id),
+          sql`lower(${icpcTeams.name}) LIKE 'loadtest-team%'`,
+        ),
+      )
+      .catch(() => [{ cnt: 0 }]),
   ]);
 
   const pools = {
@@ -274,15 +341,10 @@ export async function runContestPreflightCheck(
   const heapUsedMb = Math.round(mem.heapUsed / (1024 * 1024));
   const heapTotalMb = Math.round(mem.heapTotal / (1024 * 1024));
   const rssMb = Math.round(mem.rss / (1024 * 1024));
-  const rawPoolMax = Number.parseInt(process.env.DATABASE_POOL_MAX ?? "", 10);
-  const dbPoolMax =
-    Number.isFinite(rawPoolMax) && rawPoolMax > 0
-      ? rawPoolMax
-      : process.env.NODE_ENV === "production"
-        ? 35
-        : 1;
+  const dbPoolMax = getDatabasePoolMax();
   const singleNodeMode = process.env.PXL_SINGLE_NODE === "1" || process.env.PXL_SINGLE_NODE === "true";
   const campusPublicIp = extractPublicIp(requestHeaders);
+  const campusLanUrl = process.env.NEXT_PUBLIC_CAMPUS_LAN_URL?.trim() || null;
 
   const checks: PreflightCheckItem[] = [];
 
@@ -404,9 +466,103 @@ export async function runContestPreflightCheck(
         : "Sufficient IDE custom-run headroom for enrolled team count.",
   });
 
+  // 8. Unified ContestReadinessSnapshot (#832)
+  const verRow = (Array.isArray(dbVerRows) ? dbVerRows[0] : null) as { ver?: string } | null;
+  const detectedDb = detectDbEngine({
+    versionString: verRow?.ver ?? null,
+    databaseUrl: process.env.DATABASE_URL,
+    pgliteDataDir: process.env.PGLITE_DATA_DIR,
+  });
+  const prepareEnabled = process.env.DATABASE_PREPARE !== "false" && process.env.NODE_ENV === "production";
+  const nowMs = Date.now();
+  const recentJudgeErrorCount = recentVerdictRows.filter((r) => r.verdict === "JUDGE_ERROR").length;
+  const loadtestTeamCount = Number(loadtestTeamRows[0]?.cnt ?? 0);
+
+  const readinessChecks: ReadinessCheckItem[] = [
+    ...evaluateDbReadiness(
+      {
+        engine: detectedDb.engine,
+        versionLabel: detectedDb.label,
+        prepareEnabled,
+        dbPoolMax,
+      },
+      enrolledTeams,
+    ),
+    ...evaluateVpsReadiness({
+      enrolledTeams,
+      ulimitNofile,
+      somaxconn,
+      scalingPreset: detectScalingPreset(scaling),
+      ideGlobalRunsPerHour: scaling.ideGlobalRunsPerHour,
+      recommendedIdeRunsPerHour: recommendedRunsPerHour,
+    }),
+    ...evaluateNetworkReadiness({
+      peers: peerRows.map((p) => {
+        const ageSec = p.lastSeenAt ? Math.max(0, Math.round((nowMs - p.lastSeenAt.getTime()) / 1000)) : null;
+        const peerStatus: "online" | "lagging" | "offline" =
+          p.status !== "active" || ageSec === null || ageSec > 90
+            ? "offline"
+            : ageSec > 20
+              ? "lagging"
+              : "online";
+        return {
+          nodeId: p.nodeId,
+          label: p.name || p.nodeId,
+          status: peerStatus,
+          lagSec: ageSec,
+        };
+      }),
+    }),
+    ...evaluateWorkerReadiness({
+      enrolledTeams,
+      recentJudgeErrorCount,
+      recentTotalVerdicts: recentVerdictRows.length,
+      workers: onlineWorkerRows.map((w) => ({
+        id: w.id,
+        name: w.name,
+        pool: w.pool,
+        slots: w.slots,
+        online: true,
+        isolationMode: w.isolationMode,
+      })),
+    }),
+  ];
+
+  if (loadtestTeamCount > 0) {
+    readinessChecks.push({
+      id: "roster-loadtest-leftover",
+      pillar: "ide",
+      label: "Leftover Loadtest Teams",
+      status: "warn",
+      value: `${loadtestTeamCount} loadtest-team* found`,
+      detail: `Found ${loadtestTeamCount} synthetic loadtest team(s) still in this contest roster.`,
+      remediation: "Delete synthetic loadtest-team* rows before opening the official contest.",
+    });
+  }
+
+  const readiness = buildContestReadinessSnapshot({
+    dbEngine: detectedDb.engine,
+    dbEngineLabel: detectedDb.label,
+    checks: readinessChecks,
+  });
+
+  // Surface any hard DB/network/worker blockers into the legacy `checks` list too
+  for (const blocker of readiness.blockers) {
+    if (!checks.some((c) => c.id === blocker.id)) {
+      checks.push({
+        id: blocker.id,
+        label: blocker.label,
+        status: blocker.status === "blocked" ? "fail" : blocker.status,
+        value: blocker.value,
+        detail: blocker.remediation ? `${blocker.detail} ${blocker.remediation}` : blocker.detail,
+      });
+    }
+  }
+
   return {
     checkedAtIso: new Date().toISOString(),
     campusPublicIp,
+    campusLanUrl,
     ulimitNofile,
     somaxconn,
     heapUsedMb,
@@ -423,6 +579,7 @@ export async function runContestPreflightCheck(
     modelSolutionCount: casInfo.modelSolutionCount,
     pools,
     checks,
+    readiness,
   };
 }
 

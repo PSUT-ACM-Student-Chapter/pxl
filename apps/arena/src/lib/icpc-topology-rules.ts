@@ -131,6 +131,8 @@ export type TopologySnapshot = {
   };
   database: {
     ok: boolean;
+    engine?: "postgres" | "pglite" | "unknown";
+    engineLabel?: string;
     active: number;
     idle: number;
     waiting: number;

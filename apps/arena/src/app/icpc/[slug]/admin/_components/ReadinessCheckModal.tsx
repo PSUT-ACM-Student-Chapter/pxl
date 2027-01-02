@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, type BadgeTone } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
+import { DependencyHealthStrip } from "@/components/icpc/DependencyHealthStrip";
+import { useCampusLanProbe } from "@/lib/icpc-lan-probe";
 import type { ContestPreflightReport, PreflightSeverity } from "@/lib/icpc-preflight";
 import type { InfraSubTab, StudioFlowReport, StudioTab } from "@/lib/icpc-studio-flow";
 
@@ -24,9 +26,9 @@ const SEVERITY_TONE: Record<PreflightSeverity, BadgeTone> = {
 };
 
 /**
- * Unified 1-click Contest Readiness Check modal (#779):
- * Runs Studio Flow checks + live Pre-Flight API + SSE ping + fresh health check in one pass,
- * highlighting only items needing attention by default with inline Fix buttons.
+ * Unified 1-click Contest Readiness Check modal (#779, #832):
+ * Runs Studio Flow checks + live Pre-Flight API + SSE ping + fresh health check + Campus LAN probe
+ * in one pass, highlighting only items needing attention by default with inline Fix buttons.
  */
 export function ReadinessCheckModal({
   open,
@@ -52,6 +54,10 @@ export function ReadinessCheckModal({
   const [health, setHealth] = useState<HealthCheckState>({ status: "idle" });
   const [showPassed, setShowPassed] = useState(false);
   const [fixingId, setFixingId] = useState<string | null>(null);
+  const lanProbe = useCampusLanProbe(
+    preflight?.campusLanUrl ?? process.env.NEXT_PUBLIC_CAMPUS_LAN_URL,
+    { enabled: open },
+  );
 
   const mountedRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
@@ -369,6 +375,11 @@ export function ReadinessCheckModal({
       }
     >
       <div className="space-y-4">
+        <DependencyHealthStrip
+          readiness={preflight?.readiness ?? null}
+          lanProbe={lanProbe}
+        />
+
         <div
           role="status"
           aria-live="polite"

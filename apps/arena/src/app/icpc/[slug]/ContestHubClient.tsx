@@ -7,6 +7,8 @@ import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { TeamCodeArchivePanel } from "./_components/TeamCodeArchivePanel";
 import { PublicSolutionsPanel } from "./_components/PublicSolutionsPanel";
+import { Badge } from "@pxl/ui";
+import { useCampusLanProbe } from "@/lib/icpc-lan-probe";
 import { groupTeamClarifications } from "@/lib/icpc-clarifications";
 import {
   enqueueSubmissionOutbox,
@@ -477,6 +479,7 @@ export function ContestHubClient({
   }, [problems]);
 
   const [isLgViewport, setIsLgViewport] = useState(true);
+  const lanProbe = useCampusLanProbe(process.env.NEXT_PUBLIC_CAMPUS_LAN_URL);
 
   useEffect(() => {
     const timers = toastTimersRef.current;
@@ -2290,6 +2293,26 @@ export function ContestHubClient({
               ❄ STANDINGS FROZEN · AWAITING RESOLVER
             </span>
           )}
+        </div>
+      )}
+
+      {/* Campus LAN Browser-Side Fallback Status (#832 / #643) */}
+      {lanProbe.status === "blocked" && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-2 border-amber/60 bg-amber/15 px-3.5 py-2 font-mono text-xs text-ink"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone="warning" size="sm">CLOUD FALLBACK</Badge>
+            <span>{lanProbe.label}</span>
+          </div>
+          <button
+            type="button"
+            onClick={lanProbe.reprobe}
+            className="shrink-0 font-bold text-title underline hover:opacity-80"
+          >
+            Re-probe LAN
+          </button>
         </div>
       )}
 
