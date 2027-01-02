@@ -101,10 +101,35 @@ func ApplyEnv(cmd *exec.Cmd, toolPaths ...string) {
 		seen[key] = struct{}{}
 		extra = append(extra, dir)
 	}
+	baseEnv := allowlistedWindowsEnv()
 	if len(extra) == 0 {
+		cmd.Env = baseEnv
 		return
 	}
-	cmd.Env = prependPath(os.Environ(), extra)
+	cmd.Env = prependPath(baseEnv, extra)
+}
+
+func allowlistedWindowsEnv() []string {
+	allow := []string{
+		"PATH",
+		"SYSTEMROOT",
+		"WINDIR",
+		"COMSPEC",
+		"PATHEXT",
+		"TEMP",
+		"TMP",
+		"OS",
+		"NUMBER_OF_PROCESSORS",
+		"PROCESSOR_ARCHITECTURE",
+		"SYSTEMDRIVE",
+	}
+	env := make([]string, 0, len(allow))
+	for _, key := range allow {
+		if v := os.Getenv(key); v != "" {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
 }
 
 func prependPath(baseEnv []string, extraDirs []string) []string {

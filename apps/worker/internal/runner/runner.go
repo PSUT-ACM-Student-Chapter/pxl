@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/checker"
@@ -146,9 +147,18 @@ type Runner struct {
 	peerPool      *peercas.Pool
 	cpuScaleMilli int
 	slots         int
+	slotSem       chan struct{}
 
 	hookMu       sync.RWMutex
 	activityHook func(ActivityEvent)
+}
+
+// SetSlotSem attaches the worker's slot semaphore so intra-submission fan-out
+// acquires a real free slot instead of oversubscribing CPU cores.
+func (r *Runner) SetSlotSem(sem chan struct{}) {
+	if r != nil {
+		r.slotSem = sem
+	}
 }
 
 // SetPeerPool attaches an optional LAN P2P CAS peer pool tried before Arena/cas-proxy (#591).
@@ -234,29 +244,81 @@ func (r *Runner) FlushSpool(ctx context.Context) int {
 		return 0
 	}
 	flushed := 0
+	consecutiveErrors := 0
 	for _, req := range pending {
 		if ctx.Err() != nil {
 			break
 		}
+		sanitizeResultRequest(&req)
 		postCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		status, err := r.cli.PostResult(postCtx, req)
 		cancel()
 		if err == nil {
+			consecutiveErrors = 0
 			r.spool.Delete(req.JobID, req.AttemptEpoch)
 			flushed++
 			log.Printf("[spool] flushed spooled result job=%s verdict=%s status=%s", req.JobID, req.Verdict, status)
 			continue
 		}
 		if errors.Is(err, client.ErrStaleEpoch) || errors.Is(err, client.ErrPermanentReject) {
+			consecutiveErrors = 0
 			r.spool.Delete(req.JobID, req.AttemptEpoch)
 			flushed++
 			log.Printf("[spool] discarded non-retryable spooled result job=%s epoch=%d: %v", req.JobID, req.AttemptEpoch, err)
 			continue
 		}
-		// Arena still unreachable; stop early this pass and retry on next background tick.
-		break
+		// Avoid head-of-line blocking newer spooled verdicts behind a single 500/403;
+		// only abort the pass after 3 consecutive transient errors (Arena likely down).
+		consecutiveErrors++
+		log.Printf("[spool] transient error posting spooled result job=%s (%d/3): %v", req.JobID, consecutiveErrors, err)
+		if consecutiveErrors >= 3 {
+			break
+		}
 	}
 	return flushed
+}
+
+// truncateUTF8 caps s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
+}
+
+// sanitizeResultRequest enforces Arena's Zod payload limits in one place so a worker
+// can never trigger a 400 ErrPermanentReject poison-pill loop.
+func sanitizeResultRequest(req *client.ResultRequest) {
+	if req == nil {
+		return
+	}
+	req.ToolchainHash = truncateUTF8(req.ToolchainHash, 64)
+	req.CompileOutput = truncateUTF8(req.CompileOutput, 20_000)
+	req.InternalError = truncateUTF8(req.InternalError, 480)
+	if len(req.Runs) > 256 {
+		req.Runs = req.Runs[:256]
+	}
+	for i := range req.Runs {
+		req.Runs[i].Name = truncateUTF8(req.Runs[i].Name, 64)
+		req.Runs[i].CheckerMessage = truncateUTF8(req.Runs[i].CheckerMessage, 300)
+	}
+	if req.IdeResult != nil {
+		req.IdeResult.Error = truncateUTF8(req.IdeResult.Error, 500)
+		req.IdeResult.CompileOutput = truncateUTF8(req.IdeResult.CompileOutput, 20_000)
+		if len(req.IdeResult.Runs) > 20 {
+			req.IdeResult.Runs = req.IdeResult.Runs[:20]
+		}
+		for i := range req.IdeResult.Runs {
+			req.IdeResult.Runs[i].Stdout = truncateUTF8(req.IdeResult.Runs[i].Stdout, 65_536)
+			req.IdeResult.Runs[i].Stderr = truncateUTF8(req.IdeResult.Runs[i].Stderr, 16_384)
+		}
+	}
+	if req.PreviewResult != nil {
+		req.PreviewResult.CheckerMessage = truncateUTF8(req.PreviewResult.CheckerMessage, 300)
+	}
 }
 
 // Execute runs a single claimed job with automatic progress-coupled heartbeats,
@@ -284,13 +346,24 @@ func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 		})
 	}()
 
-	var jobCtx context.Context
-	var cancel context.CancelFunc
-	if dl, err := time.Parse(time.RFC3339, job.HardDeadlineAt); err == nil && time.Until(dl) > 0 {
-		jobCtx, cancel = context.WithDeadline(parentCtx, dl)
-	} else {
-		jobCtx, cancel = context.WithTimeout(parentCtx, 3*time.Minute)
+	// Clamp HardDeadlineAt into [15s, 3m] so lab PC RTC clock skew (e.g. Windows UTC+3 dual-boot)
+	// neither immediately aborts valid jobs as JUDGE_ERROR (rem <= 0 falls back to 3m) nor disables the 3m cap.
+	const (
+		minHardTimeout = 15 * time.Second
+		maxHardTimeout = 3 * time.Minute
+	)
+	hardTimeout := maxHardTimeout
+	if dl, err := time.Parse(time.RFC3339, job.HardDeadlineAt); err == nil {
+		rem := time.Until(dl)
+		if rem > 0 && rem <= maxHardTimeout {
+			if rem < minHardTimeout {
+				hardTimeout = minHardTimeout
+			} else {
+				hardTimeout = rem
+			}
+		}
 	}
+	jobCtx, cancel := context.WithTimeout(parentCtx, hardTimeout)
 	defer cancel()
 
 	var stageVal atomic.Value
@@ -360,12 +433,7 @@ func (r *Runner) Execute(parentCtx context.Context, job *client.ClaimedJob) {
 		return
 	}
 
-	if len(resReq.Runs) > 256 {
-		resReq.Runs = resReq.Runs[:256]
-	}
-	if len(resReq.InternalError) > 480 {
-		resReq.InternalError = resReq.InternalError[:480]
-	}
+	sanitizeResultRequest(&resReq)
 
 	// Mark in-flight BEFORE saving so background FlushSpool never races Execute's active upload loop.
 	if r.spool != nil {
@@ -785,10 +853,23 @@ func (r *Runner) runSubmissionJob(
 	stageVal.Store("running")
 
 	// Adaptive intra-submission fan-out on secret cases only when queue depth is 0, not canonical-order,
-	// and never on `reference` pool tie-breakers (so canonical timings stay noise-free).
+	// never on `reference` pool tie-breakers, and only if a real spare slot can be acquired from slotSem.
 	fanOut := 1
+	acquiredExtraSlot := false
 	if !canonicalOrder && job.RequiredPool != "reference" && job.QueuedDepth == 0 && r.slots >= 2 && len(secrets) >= 4 {
-		fanOut = 2
+		if r.slotSem != nil {
+			select {
+			case r.slotSem <- struct{}{}:
+				fanOut = 2
+				acquiredExtraSlot = true
+			default:
+			}
+		} else {
+			fanOut = 2
+		}
+	}
+	if acquiredExtraSlot {
+		defer func() { <-r.slotSem }()
 	}
 
 	runs, finalVerdict, secCpu, secMem, runErr := r.executeCases(

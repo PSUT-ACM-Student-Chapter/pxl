@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/cas"
 	"github.com/PSUT-ACM-Student-Chapter/pxl/apps/worker/internal/toolchain"
@@ -598,6 +599,10 @@ func (e *Engine) RunCustomChecker(
 			Message: "custom checker failed to compile",
 		}, nil
 	}
+	if e.casStore != nil && chk.Dir != "" {
+		e.casStore.AcquireCompileDir(chk.Dir)
+		defer e.casStore.ReleaseCompileDir(chk.Dir)
+	}
 	if e.mode == "linux_isolate" {
 		return e.runCustomCheckerIsolate(ctx, chk, inPath, outPath, ansPath)
 	}
@@ -852,8 +857,12 @@ func interpretCheckerExit(protocol string, exitCode int, feedbackMsg, stderrMsg,
 	if msg == "" {
 		msg = strings.TrimSpace(stdoutMsg)
 	}
-	if len(msg) > 500 {
-		msg = msg[:500]
+	if len(msg) > 300 {
+		cut := 300
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
 	}
 
 	if protocol == "testlib" {

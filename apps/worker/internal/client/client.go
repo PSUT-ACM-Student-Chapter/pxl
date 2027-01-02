@@ -48,11 +48,26 @@ func New(endpoints []string, token string) (*MultiArenaClient, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("worker bearer token is required")
 	}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   3 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: 25 * time.Second,
+	}
 	return &MultiArenaClient{
 		endpoints: clean,
 		token:     strings.TrimSpace(token),
 		http: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout:   30 * time.Second,
+			Transport: transport,
 		},
 	}, nil
 }

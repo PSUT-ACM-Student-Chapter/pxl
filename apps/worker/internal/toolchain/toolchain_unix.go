@@ -3,6 +3,7 @@
 package toolchain
 
 import (
+	"os"
 	"os/exec"
 )
 
@@ -50,5 +51,22 @@ func Find(name string) (string, bool) {
 	return "", false
 }
 
-// ApplyEnv is a no-op on Unix where dynamic libraries resolve via standard system paths.
-func ApplyEnv(_ *exec.Cmd, _ ...string) {}
+// ApplyEnv sets a strict allowlisted environment on untrusted compile/run/checker
+// commands so host secrets such as PXL_WORKER_TOKEN can never leak in process_dev mode.
+func ApplyEnv(cmd *exec.Cmd, _ ...string) {
+	pathVal := os.Getenv("PATH")
+	if pathVal == "" {
+		pathVal = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	}
+	env := []string{
+		"PATH=" + pathVal,
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+	}
+	for _, key := range []string{"TMPDIR", "HOME"} {
+		if v := os.Getenv(key); v != "" {
+			env = append(env, key+"="+v)
+		}
+	}
+	cmd.Env = env
+}

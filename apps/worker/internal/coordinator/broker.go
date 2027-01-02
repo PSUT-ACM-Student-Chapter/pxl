@@ -352,8 +352,10 @@ func workerEligibleForJob(workerPool string, eligiblePools map[string]struct{}, 
 		return t.RequiredPool == "reference" || t.RequiredPool == "official" || t.RequiredPool == "ide" || t.RequiredPool == "emergency" || t.RequiredPool == "any"
 	case "official":
 		return t.RequiredPool == "official" || t.RequiredPool == "ide" || t.RequiredPool == "emergency" || t.RequiredPool == "any"
-	case "ide", "emergency":
+	case "ide":
 		return t.RequiredPool == "ide" || t.RequiredPool == "any"
+	case "emergency":
+		return t.RequiredPool == "emergency" || t.RequiredPool == "ide" || t.RequiredPool == "any"
 	default:
 		return false
 	}
@@ -651,7 +653,35 @@ func (b *Broker) pickNextJobLocked(
 		if nTeams == 0 {
 			continue
 		}
-		minServed := lane.minServed()
+		// Compute minServed only across buckets that have at least one job eligible for this worker,
+		// so ineligible reference-only jobs at served==0 never disable warm/HRW routing for official workers.
+		minServed := -1
+		for _, teamKey := range lane.order {
+			bucket := lane.buckets[teamKey]
+			if bucket == nil || len(bucket.jobIDs) == 0 {
+				continue
+			}
+			if minServed >= 0 && bucket.served >= minServed {
+				continue
+			}
+			hasEligible := false
+			for _, jid := range bucket.jobIDs {
+				if e := b.jobs[jid]; e != nil && e.state == stateQueued && workerEligibleForJob(workerPool, eligiblePools, scopedContest, e.ticket) {
+					hasEligible = true
+					break
+				}
+			}
+			if !hasEligible {
+				continue
+			}
+			minServed = bucket.served
+			if minServed == 0 {
+				break
+			}
+		}
+		if minServed < 0 {
+			continue
+		}
 
 		for pass := 0; pass < 3; pass++ {
 			if pass == 0 && len(warmSet) == 0 {
