@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
+import { Dialog } from "@pxl/ui/Dialog";
 import { dateTimeFmt } from "@/components/format";
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import {
@@ -126,18 +127,6 @@ export function JudgeInviteCard({
     setFullscreen(false);
     setTimeout(() => bigCodeBtnRef.current?.focus(), 0);
   }
-
-  useEffect(() => {
-    if (!fullscreen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setFullscreen(false);
-        setTimeout(() => bigCodeBtnRef.current?.focus(), 0);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fullscreen]);
 
   const active = isJudgeInviteActive(invite, serverNowMs);
   const expired = Boolean(invite?.enabled && invite.expiresAt && !active);
@@ -758,28 +747,30 @@ export function JudgeInviteCard({
       )}
 
       {/* Fullscreen Judge Room Code Modal (for Judge Room projector / whiteboard screen) */}
-      {fullscreen && active && invite && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Judge Room Onboarding Code"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          onClick={closeFullscreen}
-        >
-          <div
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto border-2 border-line bg-panel p-6 sm:p-8 text-center shadow-pixel space-y-5"
-            onClick={(e) => e.stopPropagation()}
+      <Dialog
+        open={Boolean(fullscreen && active && invite)}
+        onClose={closeFullscreen}
+        size="md"
+        title="ICPC Judge Room Entry"
+        icon="⚖️"
+        footer={
+          <button
+            type="button"
+            autoFocus
+            onClick={closeFullscreen}
+            className="inline-flex min-h-9 items-center justify-center border-2 border-line bg-acm px-5 py-2 font-mono text-xs font-bold uppercase text-white"
           >
-            <div className="space-y-1">
-              <p className="font-mono text-xs font-bold uppercase tracking-wider text-acm-dark">
-                ⚖️ ICPC JUDGE ROOM ENTRY
-              </p>
-              <h4 className="font-pixel text-base text-title">{contestTitle}</h4>
-            </div>
+            CLOSE (ESC) ✕
+          </button>
+        }
+      >
+        {invite && (
+          <div className="space-y-5 text-center">
+            <h4 className="font-pixel text-base text-title">{contestTitle}</h4>
 
             <div className="space-y-2 border-2 border-line/35 bg-surface p-5">
               <p className="font-mono text-xs font-bold uppercase text-ink/70">1. Open in any browser</p>
-              <p className="font-mono text-2xl sm:text-3xl font-bold text-acm-dark break-all">{displayHubHost}</p>
+              <p className="font-mono text-2xl sm:text-3xl font-bold text-title break-all">{displayHubHost}</p>
             </div>
 
             <div className="space-y-2">
@@ -794,18 +785,9 @@ export function JudgeInviteCard({
                 ? "Enter the spoken passcode from the organizer, then read your 4-character verification code for approval."
                 : "Sign in with Google or request a Lab PC Pass, then read your 4-character verification code for approval."}
             </p>
-
-            <button
-              type="button"
-              autoFocus
-              onClick={closeFullscreen}
-              className="inline-flex min-h-9 items-center justify-center border-2 border-line bg-acm px-5 py-2 font-mono text-xs font-bold uppercase text-white"
-            >
-              CLOSE (ESC) ✕
-            </button>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
   submitManualVerdictAction,
   type TestcaseRunOutput,
 } from "../../judge/actions";
+import { VerdictBadge } from "@/components/icpc";
 import { judgeVerdictBadgeClass, manualVerdictButtonClass } from "@/lib/icpc-judge-alerts";
 import { formatDeskLabel } from "@/lib/icpc-ops-alerts";
 import { MANUAL_VERDICTS, type IcpcManualVerdict } from "@/lib/icpc-rules";
@@ -358,11 +359,15 @@ export function SubmissionDetailClient({
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="border-2 border-line/40 bg-panel px-4 py-3">
           <p className="font-mono text-[10px] uppercase text-ink/65">Final Verdict</p>
-          <p className="mt-1 font-mono text-lg font-black text-title">
-            {data.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : data.verdict}
-          </p>
+          <div className="mt-1.5">
+            <VerdictBadge
+              verdict={data.verdict}
+              label={data.verdict === "AWAITING_REVIEW" ? "AWAITING REVIEW" : data.verdict}
+              size="md"
+            />
+          </div>
           {isStaff && isHybrid && data.autoVerdict && (
-            <p className="font-mono text-[11px] text-ink/70">DOMjudge auto: {data.autoVerdict}</p>
+            <p className="mt-1 font-mono text-[11px] text-ink/70">Auto verdict: {data.autoVerdict}</p>
           )}
         </div>
 
@@ -609,7 +614,7 @@ export function SubmissionDetailClient({
                         type="button"
                         disabled={runningOrdinal === selectedRun.ordinal}
                         onClick={() => void handleRunSandbox(selectedRun.ordinal)}
-                        className="btn btn-primary text-[11px] py-1 px-2.5"
+                        className="btn text-[11px] py-1 px-2.5"
                       >
                         {runningOrdinal === selectedRun.ordinal ? "RUNNING…" : "▶ RUN IN SANDBOX"}
                       </button>
@@ -846,7 +851,7 @@ export function SubmissionTokenLoader({
         <p className="font-pixel text-sm text-signal">SUBMISSION UNAVAILABLE</p>
         <p className="font-term text-base text-ink/80">{state.message}</p>
         <div className="flex flex-wrap justify-center gap-2">
-          <Link href={`/icpc/${slug}`} className="btn btn-primary text-xs">
+          <Link href={`/icpc/${slug}`} className="btn text-xs">
             ← CONTEST HUB
           </Link>
         </div>
@@ -861,7 +866,7 @@ export function SubmissionTokenLoader({
         Sign in with your team credentials or Arena judge account to inspect submission #{submissionId}.
       </p>
       <div className="flex flex-wrap justify-center gap-2">
-        <Link href={`/c/${shortCode}`} className="btn btn-primary text-xs">
+        <Link href={`/c/${shortCode}`} className="btn text-xs">
           TEAM LOGIN
         </Link>
         <Link href={`/icpc/${slug}`} className="btn btn-ghost text-xs">

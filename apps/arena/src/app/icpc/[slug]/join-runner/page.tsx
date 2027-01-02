@@ -100,7 +100,7 @@ export default async function JoinBalloonRunnerPage({
           <p className="font-term text-base text-ink/80">
             Your account is registered on a competing team for this contest, so volunteer Balloon Runner self-onboarding is disabled. If you are helping organize instead, ask an admin to assign your role directly.
           </p>
-          <Link href={`/icpc/${encodeURIComponent(contest.slug)}`} className="btn btn-primary inline-flex">
+          <Link href={`/icpc/${encodeURIComponent(contest.slug)}`} className="btn inline-flex">
             OPEN CONTEST HUB →
           </Link>
         </div>

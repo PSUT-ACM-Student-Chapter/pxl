@@ -794,7 +794,7 @@ export function RolesAndNotificationsPanel({
               <button
                 type="submit"
                 disabled={pending || !searchQuery.trim()}
-                className="btn btn-primary w-full text-xs py-2.5"
+                className="btn w-full text-xs py-2.5"
               >
                 {pending ? "SAVING…" : "+ ASSIGN"}
               </button>
@@ -983,7 +983,7 @@ export function RolesAndNotificationsPanel({
                   ].join("\n");
                   void copyText("briefing", briefing);
                 }}
-                className="btn btn-primary text-xs shrink-0"
+                className="btn text-xs shrink-0"
               >
                 {copiedKey === "briefing" ? "✓ COPIED BRIEFING!" : "📋 COPY VOLUNTEER BRIEFING"}
               </button>
@@ -1323,7 +1323,7 @@ export function RolesAndNotificationsPanel({
               type="button"
               disabled={pending || !isDirty}
               onClick={handleSavePolicy}
-              className="btn btn-primary text-xs"
+              className="btn text-xs"
             >
               {pending ? "SAVING…" : "SAVE ROLES & NOTIFICATION POLICY"}
             </button>

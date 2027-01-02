@@ -21,16 +21,26 @@ export function ClientTabs({
   label,
   panels,
   defaultId,
+  activeId,
+  onChange,
   className = "",
 }: {
   label: string;
   panels: readonly ClientTabItem[];
   defaultId?: string;
+  activeId?: string;
+  onChange?: (id: string) => void;
   className?: string;
 }) {
   const baseId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [active, setActive] = useState(() => defaultId ?? panels[0]?.id ?? "");
+  const [uncontrolledActive, setUncontrolledActive] = useState(() => defaultId ?? panels[0]?.id ?? "");
+  const active = activeId ?? uncontrolledActive;
+
+  function selectTab(id: string) {
+    if (activeId === undefined) setUncontrolledActive(id);
+    onChange?.(id);
+  }
 
   if (panels.length === 0) return null;
   if (panels.length === 1) return <div data-tour={panels[0]!.tour}>{panels[0]!.content}</div>;
@@ -48,12 +58,14 @@ export function ClientTabs({
     e.preventDefault();
     const target = panels[nextIdx];
     if (!target) return;
-    setActive(target.id);
+    selectTab(target.id);
     tabRefs.current[nextIdx]?.focus();
   }
 
+  const hasPanelContent = current.content != null;
+
   return (
-    <div className={`space-y-4 ${className}`.trim()}>
+    <div className={`${hasPanelContent ? "space-y-4 " : ""}${className}`.trim()}>
       <div className="overflow-x-auto">
         <div
           className="flex min-w-max gap-1 border-b-2 border-line-soft"
@@ -75,9 +87,9 @@ export function ClientTabs({
                 role="tab"
                 tabIndex={selected ? 0 : -1}
                 aria-selected={selected}
-                aria-controls={panelId}
+                aria-controls={p.content != null ? panelId : undefined}
                 data-tour={p.tour}
-                onClick={() => setActive(p.id)}
+                onClick={() => selectTab(p.id)}
                 onKeyDown={(e) => onTabKeyDown(e, idx)}
                 className={tabItemClasses(selected)}
               >
@@ -93,13 +105,15 @@ export function ClientTabs({
           })}
         </div>
       </div>
-      <div
-        id={`${baseId}-panel-${current.id}`}
-        role="tabpanel"
-        aria-labelledby={`${baseId}-tab-${current.id}`}
-      >
-        {current.content}
-      </div>
+      {hasPanelContent && (
+        <div
+          id={`${baseId}-panel-${current.id}`}
+          role="tabpanel"
+          aria-labelledby={`${baseId}-tab-${current.id}`}
+        >
+          {current.content}
+        </div>
+      )}
     </div>
   );
 }

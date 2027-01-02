@@ -128,11 +128,11 @@ export default async function IcpcSubmissionDetailPage({
         <p className="font-term text-base text-ink/80">{result.error}</p>
         <div className="flex flex-wrap justify-center gap-2">
           {actor?.isStaff ? (
-            <Link href={`/icpc/${contest.slug}/judge`} className="btn btn-primary text-xs">
+            <Link href={`/icpc/${contest.slug}/judge`} className="btn text-xs">
               ← JUDGE CONSOLE
             </Link>
           ) : (
-            <Link href={`/icpc/${contest.slug}`} className="btn btn-primary text-xs">
+            <Link href={`/icpc/${contest.slug}`} className="btn text-xs">
               ← CONTEST HUB
             </Link>
           )}

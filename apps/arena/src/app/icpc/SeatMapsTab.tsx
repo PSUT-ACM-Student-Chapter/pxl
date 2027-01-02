@@ -88,7 +88,7 @@ export function SeatMapsTab({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-2 border-line bg-panel p-5 shadow-hard">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-2 border-line bg-panel p-5 shadow-pixel">
         <div className="space-y-1">
           <h2 className="font-pixel text-sm text-title">REUSABLE LAB SEAT MAPS</h2>
           <p className="font-term text-base text-ink/75">
@@ -103,7 +103,7 @@ export function SeatMapsTab({
               setFlash(null);
               setCreating(true);
             }}
-            className="btn btn-primary disabled:opacity-50"
+            className="btn disabled:opacity-50"
           >
             + NEW SEAT MAP
           </button>
@@ -128,7 +128,7 @@ export function SeatMapsTab({
       {creating && (
         <form
           onSubmit={handleCreate}
-          className="border-2 border-line bg-panel p-5 shadow-hard space-y-4"
+          className="border-2 border-line bg-panel p-5 shadow-pixel space-y-4"
         >
           <div className="flex items-center justify-between gap-2 border-b border-line/30 pb-2.5">
             <h3 className="font-pixel text-xs text-title">CREATE REUSABLE SEAT MAP</h3>
@@ -172,7 +172,7 @@ export function SeatMapsTab({
             </div>
           </div>
           <div className="flex justify-end">
-            <button type="submit" disabled={pending} className="btn btn-primary">
+            <button type="submit" disabled={pending} className="btn">
               {pending ? "CREATING…" : "CREATE & OPEN EDITOR →"}
             </button>
           </div>
@@ -193,7 +193,7 @@ export function SeatMapsTab({
             return (
               <div
                 key={tpl.id}
-                className="border-2 border-line bg-panel p-5 shadow-hard flex flex-col justify-between gap-4"
+                className="border-2 border-line bg-panel p-5 shadow-pixel flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-start justify-between gap-2">
@@ -216,7 +216,7 @@ export function SeatMapsTab({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/20 pt-3">
                   <Link
                     href={`/icpc/seat-maps/${encodeURIComponent(tpl.id)}`}
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     🛠 CONFIGURE MAP →
                   </Link>

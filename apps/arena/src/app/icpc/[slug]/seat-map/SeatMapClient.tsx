@@ -1691,7 +1691,7 @@ export function SeatMapClient({
             type="button"
             disabled={saveBusy}
             onClick={handleRestoreDraft}
-            className="btn btn-primary whitespace-nowrap px-2.5 py-1 text-[11px]"
+            className="btn whitespace-nowrap px-2.5 py-1 text-[11px]"
           >
             RESTORE DRAFT
           </button>
@@ -1837,7 +1837,7 @@ export function SeatMapClient({
                   setSelectedIds(new Set([participantSeatInfo.seatId]));
                   setFocusRequest({ seatId: participantSeatInfo.seatId, seq: Date.now() });
                 }}
-                className="btn btn-primary px-2.5 py-1 text-[11px]"
+                className="btn px-2.5 py-1 text-[11px]"
                 title={`Center map on ${participantSeatInfo.labName} · ${participantSeatInfo.seatLabel}`}
               >
                 🎯 {participantSeatInfo.seatLabel}
@@ -1979,7 +1979,7 @@ export function SeatMapClient({
                 onClick={handleSave}
                 disabled={saveBusy}
                 title={saveBtnTitle}
-                className={`btn h-7 w-[118px] shrink-0 justify-center whitespace-nowrap px-2 py-0 font-mono text-[11px] font-bold leading-none ${dirty ? "btn-primary" : "btn-ghost"}`}
+                className={`btn h-7 w-[118px] shrink-0 justify-center whitespace-nowrap px-2 py-0 font-mono text-[11px] font-bold leading-none ${dirty ? "btn" : "btn-ghost"}`}
               >
                 {saveBtnLabel}
               </button>
@@ -2078,7 +2078,7 @@ export function SeatMapClient({
                   onClick={handleSave}
                   disabled={saveBusy}
                   title={saveBtnTitle}
-                  className={`btn h-11 w-[192px] shrink-0 justify-center whitespace-nowrap px-3 py-0 text-xs leading-none ${dirty ? "btn-primary" : "btn-ghost"}`}
+                  className={`btn h-11 w-[192px] shrink-0 justify-center whitespace-nowrap px-3 py-0 text-xs leading-none ${dirty ? "btn" : "btn-ghost"}`}
                 >
                   {saveBtnLabel}
                 </button>
@@ -2199,7 +2199,7 @@ export function SeatMapClient({
                     setSelectedIds(new Set([participantSeatInfo.seatId]));
                     setFocusRequest({ seatId: participantSeatInfo.seatId, seq: Date.now() });
                   }}
-                  className="btn btn-primary text-xs"
+                  className="btn text-xs"
                 >
                   🎯 CENTER ON MY SEAT
                 </button>
@@ -2748,7 +2748,7 @@ export function SeatMapClient({
                       setConfirmPreset(true);
                     }
                   }}
-                  className="btn btn-primary py-1 text-xs"
+                  className="btn py-1 text-xs"
                 >
                   GENERATE STARTER
                 </button>
@@ -2829,7 +2829,7 @@ export function SeatMapClient({
               <button
                 type="button"
                 onClick={() => handleRenumber(false)}
-                className="btn btn-primary py-1 text-xs"
+                className="btn py-1 text-xs"
               >
                 RENUMBER ALL
               </button>
@@ -3203,7 +3203,7 @@ export function SeatMapClient({
                               }
                             });
                           }}
-                          className="btn btn-primary py-1 text-xs"
+                          className="btn py-1 text-xs"
                         >
                           CONFIRM OVERWRITE
                         </button>
@@ -3293,7 +3293,7 @@ export function SeatMapClient({
                     setFlash({ kind: "ok", text: res.message });
                   });
                 }}
-                className="btn btn-primary py-1 text-xs"
+                className="btn py-1 text-xs"
               >
                 SAVE TEMPLATE
               </button>
@@ -4220,7 +4220,7 @@ export function SeatMapClient({
                   type="button"
                   disabled={pending || unseatedTeams.length === 0}
                   onClick={handleAutoFill}
-                  className="btn btn-primary py-1 text-xs"
+                  className="btn py-1 text-xs"
                 >
                   ⚡ AUTO-FILL LAB
                 </button>
@@ -4385,7 +4385,7 @@ export function SeatMapClient({
                                     await fetchLive();
                                   });
                                 }}
-                                className="btn btn-primary px-2 py-0.5 text-[10px]"
+                                className="btn px-2 py-0.5 text-[10px]"
                               >
                                 DELIVERED ✓
                               </button>

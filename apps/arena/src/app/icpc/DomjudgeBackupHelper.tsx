@@ -171,7 +171,7 @@ export function DomjudgeBackupHelper({
             </div>
             <Link
               href={`/icpc/${encodeURIComponent(selected.slug)}/admin`}
-              className="btn btn-primary min-h-8 text-xs"
+              className="btn min-h-8 text-xs"
             >
               CONFIGURE ENGINE IN ADMIN STUDIO →
             </Link>

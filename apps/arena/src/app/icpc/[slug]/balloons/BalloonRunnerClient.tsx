@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { ClientTabs } from "@pxl/ui/ClientTabs";
 import { PushToggle } from "@/components/PushToggle";
 import { RunnerInviteQrCard } from "@/components/RunnerInviteQrCard";
 import { Badge, Button } from "@/components/ui";
@@ -255,6 +256,8 @@ export function BalloonRunnerClient({
   const [connState, setConnState] = useState<ConnectionState>("reconnecting");
   const [offlineQueueCount, setOfflineQueueCount] = useState<number>(0);
   const [tab, setTab] = useState<"queue" | "mine" | "done">("queue");
+  const [doneSearch, setDoneSearch] = useState("");
+  const [donePage, setDonePage] = useState(1);
   const [claimedMineOnly, setClaimedMineOnly] = useState(false);
   const [selectedLab, setSelectedLab] = useState<string>(initialLab || "ALL");
   const [activeDeskTeam, setActiveDeskTeam] = useState(initialDeskTeam);
@@ -904,7 +907,23 @@ export function BalloonRunnerClient({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmDeliverId, confirmReplaceId]);
 
-  const visible = tab === "queue" ? queueItems : tab === "mine" ? visibleClaimedItems : doneItems;
+  const DONE_PAGE_SIZE = 25;
+  const filteredDoneItems = useMemo(() => {
+    const q = doneSearch.trim().toLowerCase();
+    if (!q) return doneItems;
+    return doneItems.filter((b) => {
+      const hay = `${b.teamName} ${b.lab ?? ""} ${b.seat ?? ""} ${b.problemLetter ?? ""} ${b.balloonLabel}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [doneItems, doneSearch]);
+  const donePageCount = Math.max(1, Math.ceil(filteredDoneItems.length / DONE_PAGE_SIZE));
+  const safeDonePage = Math.min(Math.max(1, donePage), donePageCount);
+  const pagedDoneItems = useMemo(() => {
+    const start = (safeDonePage - 1) * DONE_PAGE_SIZE;
+    return filteredDoneItems.slice(start, start + DONE_PAGE_SIZE);
+  }, [filteredDoneItems, safeDonePage]);
+
+  const visible = tab === "queue" ? queueItems : tab === "mine" ? visibleClaimedItems : pagedDoneItems;
 
   function notify(res: { ok: boolean; message?: string; error?: string }) {
     setFlash({ ok: res.ok, text: res.ok ? (res.message ?? "Done.") : (res.error ?? "Failed.") });
@@ -1595,7 +1614,7 @@ export function BalloonRunnerClient({
             <button type="button" onClick={() => setShowManualForm(false)} className="btn btn-ghost text-xs">
               CANCEL
             </button>
-            <button type="submit" disabled={pendingGlobal} className="btn btn-primary text-xs">
+            <button type="submit" disabled={pendingGlobal} className="btn text-xs">
               ADD TO QUEUE
             </button>
           </div>
@@ -1647,34 +1666,62 @@ export function BalloonRunnerClient({
         </div>
       )}
 
-      {/* 3 Big Thumb-Friendly Mobile Tabs */}
-      <div className="grid grid-cols-3 gap-2">
-        {(
-          [
-            ["queue", `QUEUE (${queueItems.length})`],
-            ["mine", `CLAIMED (${claimedItems.length})`],
-            ["done", `DONE (${doneItems.length})`],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => {
-              setTab(id);
-              setConfirmDeliverId(null);
+      {/* WAI-ARIA Tabs via @pxl/ui ClientTabs */}
+      <ClientTabs
+        label="Balloon runner queue views"
+        activeId={tab}
+        onChange={(id) => {
+          setTab(id as typeof tab);
+          setConfirmDeliverId(null);
+        }}
+        panels={[
+          { id: "queue", label: "QUEUE", count: queueItems.length, content: null },
+          { id: "mine", label: "CLAIMED", count: claimedItems.length, content: null },
+          { id: "done", label: "DONE", count: doneItems.length, content: null },
+        ]}
+      />
+
+      {/* Search + Pagination Controls on DONE Tab (300-team mobile ergonomics) */}
+      {tab === "done" && doneItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-2 border-line/40 bg-surface px-3 py-2">
+          <input
+            type="search"
+            value={doneSearch}
+            onChange={(e) => {
+              setDoneSearch(e.target.value);
+              setDonePage(1);
             }}
-            className={`min-h-12 border-2 py-3 font-mono text-xs font-bold sm:text-sm ${
-              tab === id
-                ? "border-line bg-acm text-white shadow-pixel"
-                : id === "queue" && queueItems.length > 0
-                  ? "border-amber-500 bg-amber-500/20 text-title animate-pulse motion-reduce:animate-none"
-                  : "border-line/40 bg-panel text-ink hover:bg-surface"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+            placeholder="Search delivered by team, seat, lab, or problem…"
+            aria-label="Search delivered balloons"
+            className="min-w-48 flex-1 border border-line/50 bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
+          />
+          <div className="flex items-center gap-2 font-mono text-xs text-ink/80">
+            <span>
+              {filteredDoneItems.length} delivered · Page {safeDonePage}/{donePageCount}
+            </span>
+            {donePageCount > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safeDonePage <= 1}
+                  onClick={() => setDonePage((p) => Math.max(1, p - 1))}
+                  className="min-h-9 border border-line/50 bg-panel px-2.5 py-1 font-bold disabled:opacity-40"
+                >
+                  ◂ Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={safeDonePage >= donePageCount}
+                  onClick={() => setDonePage((p) => Math.min(donePageCount, p + 1))}
+                  className="min-h-9 border border-line/50 bg-panel px-2.5 py-1 font-bold disabled:opacity-40"
+                >
+                  Next ▸
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Batch Claim Bar on Queue Tab */}
       {tab === "queue" && queueItems.length > 1 && (
@@ -1970,7 +2017,7 @@ export function BalloonRunnerClient({
                         },
                       )
                     }
-                    className="btn btn-primary min-h-12 w-full py-3 text-base"
+                    className="btn min-h-12 w-full py-3 text-base"
                   >
                     TAKE BALLOON (×{b.balloonCount} {b.balloonLabel.toUpperCase()})
                   </button>
@@ -2065,7 +2112,7 @@ export function BalloonRunnerClient({
                             type="button"
                             disabled={pendingCardIds.has(b.id)}
                             onClick={() => setConfirmDeliverId(b.id)}
-                            className="btn btn-primary min-h-12 py-2.5 text-sm"
+                            className="btn min-h-12 py-2.5 text-sm"
                           >
                             ✓ DELIVERED
                           </button>
@@ -2178,7 +2225,7 @@ export function BalloonRunnerClient({
                       placeholder="Runner note"
                       className="border border-line bg-surface px-2.5 py-1.5 font-term text-sm sm:col-span-2"
                     />
-                    <button type="submit" disabled={pendingCardIds.has(b.id)} className="btn btn-primary text-xs sm:col-span-2">
+                    <button type="submit" disabled={pendingCardIds.has(b.id)} className="btn text-xs sm:col-span-2">
                       SAVE OVERRIDE
                     </button>
                   </form>

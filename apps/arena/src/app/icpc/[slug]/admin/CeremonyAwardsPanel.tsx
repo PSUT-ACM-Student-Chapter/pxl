@@ -179,7 +179,7 @@ export function CeremonyAwardsPanel({
   return (
     <section
       id="studio-ceremony-awards"
-      className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-6 shadow-hard"
+      className="scroll-mt-6 border-2 border-line bg-panel p-6 space-y-6 shadow-pixel"
     >
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line/25 pb-4">
         <div className="space-y-1">
@@ -192,7 +192,7 @@ export function CeremonyAwardsPanel({
         <div className="flex flex-wrap items-center gap-2">
           <Link
             href={`/icpc/${encodeURIComponent(slug)}/resolver`}
-            className="btn btn-primary text-xs"
+            className="btn text-xs"
           >
             🎬 LAUNCH RESOLVER →
           </Link>
@@ -552,7 +552,7 @@ export function CeremonyAwardsPanel({
           type="button"
           disabled={pending}
           onClick={handleSave}
-          className="btn btn-primary text-xs"
+          className="btn text-xs"
         >
           {pending ? "SAVING…" : "SAVE CEREMONY AWARDS"}
         </button>

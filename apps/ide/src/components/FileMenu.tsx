@@ -534,6 +534,9 @@ export function PrefsMenu({
 
 export function ContestMoreMenu({
   // Optional ICPC contest utilities
+  hubUrl,
+  scoreboardUrl,
+  problemsetPdfUrl,
   onPrintCode,
   canPrint = false,
   printing = false,
@@ -544,6 +547,10 @@ export function ContestMoreMenu({
   onRequestNotif,
   upsolveUrl,
   onLeaveContest,
+  // Offline C++ caching
+  onWarmOfflineCpp,
+  offlineCppCached = false,
+  offlineCppWarmingLabel = null,
   // File & workspace utilities
   onNewFile,
   onOpenHistory,
@@ -553,6 +560,9 @@ export function ContestMoreMenu({
   downloadDisabled = false,
   onSyncNow,
 }: {
+  hubUrl?: string | null;
+  scoreboardUrl?: string | null;
+  problemsetPdfUrl?: string | null;
   onPrintCode?: () => void;
   canPrint?: boolean;
   printing?: boolean;
@@ -563,6 +573,9 @@ export function ContestMoreMenu({
   onRequestNotif?: () => void;
   upsolveUrl?: string | null;
   onLeaveContest?: () => void;
+  onWarmOfflineCpp?: () => void;
+  offlineCppCached?: boolean;
+  offlineCppWarmingLabel?: string | null;
   onNewFile?: () => void;
   onOpenHistory?: () => void;
   historyCount?: number;
@@ -573,7 +586,10 @@ export function ContestMoreMenu({
 }) {
   const [vimMode, , toggleVim] = useVimMode();
   const hasContestSection = Boolean(
-    onPrintCode ||
+    hubUrl ||
+      scoreboardUrl ||
+      problemsetPdfUrl ||
+      onPrintCode ||
       onToggleSound ||
       (notifPerm && notifPerm !== "unsupported" && notifPerm !== "denied" && onRequestNotif) ||
       upsolveUrl,
@@ -604,6 +620,48 @@ export function ContestMoreMenu({
             {hasContestSection && (
               <>
                 <p className="px-3 pt-1.5 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">CONTEST</p>
+                {hubUrl && (
+                  <a
+                    href={hubUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    onClick={close}
+                    className={ITEM}
+                  >
+                    <span aria-hidden="true" className="w-3.5 shrink-0 text-center">🏆</span>
+                    <span>Contest Hub</span>
+                    <span className={KBD}>↗</span>
+                  </a>
+                )}
+                {scoreboardUrl && (
+                  <a
+                    href={scoreboardUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    onClick={close}
+                    className={ITEM}
+                  >
+                    <span aria-hidden="true" className="w-3.5 shrink-0 text-center">📊</span>
+                    <span>Live Scoreboard</span>
+                    <span className={KBD}>↗</span>
+                  </a>
+                )}
+                {problemsetPdfUrl && (
+                  <a
+                    href={problemsetPdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    onClick={close}
+                    className={ITEM}
+                  >
+                    <span aria-hidden="true" className="w-3.5 shrink-0 text-center">📄</span>
+                    <span>Full Problemset PDF</span>
+                    <span className={KBD}>↗</span>
+                  </a>
+                )}
                 {onPrintCode && (
                   <button
                     type="button"
@@ -729,6 +787,32 @@ export function ContestMoreMenu({
               <span>Vim motions</span>
               <span className={KBD}>VIM</span>
             </button>
+
+            {onWarmOfflineCpp && (
+              <>
+                <div className="my-1 border-t-2 border-line/30" />
+                <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">OFFLINE C++ (CLANG 22)</p>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={Boolean(offlineCppWarmingLabel)}
+                  onClick={onWarmOfflineCpp}
+                  className={`${ITEM} disabled:cursor-wait disabled:opacity-65`}
+                  title="Download Clang 22 (~28 MB) and prepare <bits/stdc++.h> in this browser so C++ works completely offline"
+                >
+                  <span aria-hidden="true" className="w-3.5 shrink-0 text-center font-bold">
+                    {offlineCppWarmingLabel ? "⟳" : offlineCppCached ? "✓" : "⤓"}
+                  </span>
+                  <span className="truncate">
+                    {offlineCppWarmingLabel
+                      ? offlineCppWarmingLabel
+                      : offlineCppCached
+                        ? "Offline C++ cached"
+                        : "Cache offline C++ (~28 MB)"}
+                  </span>
+                </button>
+              </>
+            )}
 
             <div className="my-1 border-t-2 border-line/30" />
             <p className="px-3 pt-1 pb-1 font-pixel text-[8px] tracking-widest text-ink/70">SHORTCUTS</p>

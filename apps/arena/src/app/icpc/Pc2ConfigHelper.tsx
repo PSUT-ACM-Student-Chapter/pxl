@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { Dialog } from "@pxl/ui/Dialog";
 import {
   buildPc2Ini,
   DEFAULT_PC2_INI_FIELDS,
@@ -14,6 +15,7 @@ const INPUT_CLASS =
 
 export function Pc2ConfigHelper({ filesUrl }: { filesUrl: string | null }) {
   const [target, setTarget] = useState<Pc2IniTarget>("wti");
+  const [pendingTarget, setPendingTarget] = useState<Pc2IniTarget | null>(null);
   const [fields, setFields] = useState<Pc2IniFields>(DEFAULT_PC2_INI_FIELDS);
   const [customText, setCustomText] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
@@ -33,15 +35,21 @@ export function Pc2ConfigHelper({ filesUrl }: { filesUrl: string | null }) {
     setError(null);
   }
 
-  function switchTarget(next: Pc2IniTarget) {
-    if (next === target) return;
-    if (isCustomEdited && !window.confirm("Discard your manual edits in the editor and switch config target?")) {
-      return;
-    }
+  function applyTargetSwitch(next: Pc2IniTarget) {
     setTarget(next);
     setCustomText(null);
+    setPendingTarget(null);
     setCopied(false);
     setError(null);
+  }
+
+  function switchTarget(next: Pc2IniTarget) {
+    if (next === target) return;
+    if (isCustomEdited) {
+      setPendingTarget(next);
+      return;
+    }
+    applyTargetSwitch(next);
   }
 
   async function handleCopy() {
@@ -87,13 +95,41 @@ export function Pc2ConfigHelper({ filesUrl }: { filesUrl: string | null }) {
 
   return (
     <div className="space-y-4">
+      <Dialog
+        open={pendingTarget !== null}
+        onClose={() => setPendingTarget(null)}
+        size="sm"
+        title="Discard manual edits?"
+        description="Switching the PC² config target will replace your manual edits in the editor."
+        footer={
+          <>
+            <button type="button" onClick={() => setPendingTarget(null)} className="btn btn-ghost text-xs">
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (pendingTarget) applyTargetSwitch(pendingTarget);
+              }}
+              className="btn text-xs"
+            >
+              Discard &amp; Switch
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-ink/80">
+          Target: <code className="font-mono text-xs">{pendingTarget ? pc2IniFilename(pendingTarget) : ""}</code>
+        </p>
+      </Dialog>
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2" role="group" aria-label="PC² config target">
           <button
             type="button"
             aria-pressed={target === "wti"}
             onClick={() => switchTarget("wti")}
-            className={target === "wti" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+            className={target === "wti" ? "btn text-xs" : "btn btn-ghost text-xs"}
           >
             WTI (wti.pc2v9.ini)
           </button>
@@ -101,7 +137,7 @@ export function Pc2ConfigHelper({ filesUrl }: { filesUrl: string | null }) {
             type="button"
             aria-pressed={target === "server"}
             onClick={() => switchTarget("server")}
-            className={target === "server" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+            className={target === "server" ? "btn text-xs" : "btn btn-ghost text-xs"}
           >
             SERVER (server.pc2v9.ini)
           </button>
@@ -275,7 +311,7 @@ export function Pc2ConfigHelper({ filesUrl }: { filesUrl: string | null }) {
             <button type="button" onClick={handleCopy} className="btn btn-ghost text-xs">
               {copied ? "COPIED ✓" : "COPY INI"}
             </button>
-            <button type="button" onClick={handleDownload} className="btn btn-primary text-xs">
+            <button type="button" onClick={handleDownload} className="btn text-xs">
               DOWNLOAD {filename}
             </button>
           </div>

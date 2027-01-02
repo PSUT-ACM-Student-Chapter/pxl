@@ -209,12 +209,12 @@ const ScoreboardRowItem = memo(function ScoreboardRowItem({
       }
     >
       <td
-        className={`text-center tabular-nums ${
+        className={`sticky left-0 z-10 text-center tabular-nums ${
           compactStage
-            ? `px-1.5 py-2 text-sm font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
+            ? `w-10 min-w-10 max-w-10 bg-slate-900 px-1.5 py-2 text-sm font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
             : stage
-              ? `px-3 py-3 text-base font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
-              : `py-2 pr-2 ${isUnofficial || r.rank <= 0 ? "text-ink/55" : ""}`
+              ? `w-14 min-w-14 max-w-14 bg-slate-900 px-3 py-3 text-base font-bold ${isUnofficial || r.rank <= 0 ? "text-slate-400" : "text-slate-300"}`
+              : `w-10 min-w-10 max-w-10 ${pinned || isMyTeam ? "border-l-4 border-l-acm bg-surface" : "bg-panel"} py-2 pr-2 ${isUnofficial || r.rank <= 0 ? "text-ink/55" : ""}`
         }`}
         title={isUnofficial ? "Out of competition (unranked)" : undefined}
       >
@@ -224,7 +224,15 @@ const ScoreboardRowItem = memo(function ScoreboardRowItem({
           r.rank
         )}
       </td>
-      <td className={compactStage ? "max-w-[220px] px-2 py-2" : stage ? "px-3 py-3" : "py-2 pr-3"}>
+      <td
+        className={`sticky z-10 border-r ${
+          compactStage
+            ? "left-10 max-w-[220px] border-slate-800 bg-slate-900 px-2 py-2"
+            : stage
+              ? "left-14 border-slate-800 bg-slate-900 px-3 py-3"
+              : `left-10 border-line/20 ${pinned || isMyTeam ? "bg-surface" : "bg-panel"} py-2 pr-3`
+        }`}
+      >
         <div
           className="flex min-w-0 items-baseline gap-1.5"
           title={categorySuffix ? `${r.teamName} ${categorySuffix}` : r.teamName}
@@ -590,7 +598,7 @@ export function IcpcScoreboardTable({
           </button>
         </div>
       ) : (
-        <div className={`relative z-10 ${stage ? "max-xl:overflow-x-auto xl:overflow-x-clip" : "overflow-x-auto"}`}>
+        <div className={`relative z-10 overflow-auto ${stage ? "max-h-[calc(100dvh-12rem)]" : "max-h-[75vh]"}`}>
           <table
             className={`w-full border-collapse text-left font-mono ${
               compactStage ? "text-xs" : stage ? "text-sm" : "text-xs"
@@ -605,20 +613,24 @@ export function IcpcScoreboardTable({
                 }
               >
                 <th
-                  className={`${
-                    compactStage ? "w-10 px-1.5 py-2.5" : stage ? "w-14 px-3 py-3" : "py-2 pr-2"
+                  className={`sticky left-0 z-30 ${
+                    compactStage
+                      ? "w-10 min-w-10 max-w-10 bg-slate-900 px-1.5 py-2.5"
+                      : stage
+                        ? "w-14 min-w-14 max-w-14 bg-slate-900 px-3 py-3"
+                        : "w-10 min-w-10 max-w-10 bg-panel py-2 pr-2"
                   } text-center`}
                 >
                   #
                 </th>
                 <th
-                  className={
+                  className={`sticky z-30 border-r ${
                     compactStage
-                      ? "min-w-[155px] max-w-[220px] px-2 py-2.5"
+                      ? "left-10 min-w-[155px] max-w-[220px] border-slate-800 bg-slate-900 px-2 py-2.5"
                       : stage
-                        ? "min-w-[200px] px-3 py-3"
-                        : "py-2 pr-3"
-                  }
+                        ? "left-14 min-w-[200px] border-slate-800 bg-slate-900 px-3 py-3"
+                        : "left-10 border-line/20 bg-panel py-2 pr-3"
+                  }`}
                 >
                   Team
                 </th>

@@ -146,7 +146,7 @@ export function Pc2ExportHelper({
                 setSource("contest");
                 setError(null);
               }}
-              className={source === "contest" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+              className={source === "contest" ? "btn text-xs" : "btn btn-ghost text-xs"}
             >
               FROM ARENA CONTEST (accounts.tsv + CDP .zip)
             </button>
@@ -157,7 +157,7 @@ export function Pc2ExportHelper({
                 setSource("standalone");
                 setError(null);
               }}
-              className={source === "standalone" ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+              className={source === "standalone" ? "btn text-xs" : "btn btn-ghost text-xs"}
             >
               STANDALONE ROSTER (accounts.tsv)
             </button>
@@ -316,7 +316,7 @@ export function Pc2ExportHelper({
             type="button"
             disabled={busy !== null}
             onClick={() => void handleArenaExport("cdp")}
-            className="btn btn-primary text-xs"
+            className="btn text-xs"
           >
             {busy === "cdp" ? "PACKAGING…" : "DOWNLOAD PC² CDP (.zip)"}
           </button>
@@ -324,7 +324,7 @@ export function Pc2ExportHelper({
       ) : (
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => generateStandalone(true)} className="btn btn-primary text-xs">
+            <button type="button" onClick={() => generateStandalone(true)} className="btn text-xs">
               GENERATE WITH RANDOM PASSWORDS
             </button>
             <button type="button" onClick={() => generateStandalone(false)} className="btn btn-ghost text-xs">
@@ -347,7 +347,7 @@ export function Pc2ExportHelper({
                     onClick={() =>
                       downloadBlob(new Blob([standaloneTsv], { type: "text/tab-separated-values;charset=utf-8" }), "accounts.tsv")
                     }
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     DOWNLOAD accounts.tsv
                   </button>

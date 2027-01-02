@@ -321,6 +321,19 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   // Run state
   const [running, setRunning] = useState(false);
+  const [runCooldownSec, setRunCooldownSec] = useState(0);
+  const runCooldownRef = useRef(0);
+  useEffect(() => {
+    runCooldownRef.current = runCooldownSec;
+  }, [runCooldownSec]);
+  const isRunCoolingDown = runCooldownSec > 0;
+  useEffect(() => {
+    if (!isRunCoolingDown) return;
+    const id = setInterval(() => {
+      setRunCooldownSec((s) => (s <= 1 ? 0 : s - 1));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [isRunCoolingDown]);
   const [result, setResult] = useState<{ language: Language; data: RunResult } | null>(null);
 
   // UI state
@@ -3367,7 +3380,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const runningRef = useRef(false);
 
   const run = useCallback(async (override?: unknown) => {
-    if (runningRef.current || running || !file) return;
+    if (runningRef.current || running || runCooldownRef.current > 0 || !file) return;
     const runGate = idePolicyRef.current.features["ide.public_run"];
     if (!runGate.visible) {
       setNote({ text: ideFeatureMessage(runGate, "Code execution is temporarily paused.") });
@@ -3520,7 +3533,11 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           setNote({ text: "Ran on backup runner — Arena is currently unreachable." });
         }
       }
-      if (outcome.data.ok) lastRunRef.current = { key: cacheKey, data: outcome.data };
+      if (outcome.data.ok) {
+        lastRunRef.current = { key: cacheKey, data: outcome.data };
+      } else if (typeof outcome.data.retryAfterSec === "number" && outcome.data.retryAfterSec > 0) {
+        setRunCooldownSec(Math.ceil(outcome.data.retryAfterSec));
+      }
       setResult({ language: file.language, data: outcome.data });
       trackRunComplete(outcome.usedFallback ? "fallback_runner" : "native_worker", outcome.data);
     } catch {
@@ -4286,6 +4303,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     language: currentLang,
     hasFile: Boolean(file),
     running,
+    runCooldownSec,
     runPaused,
     runPausedMessage,
     onRun: () => void run(),
@@ -4297,6 +4315,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     onDownload: download,
     downloadDisabled: ideRestrictions.disableDownload,
     onSyncNow: arenaUser ? () => void syncNow({ announce: true }) : undefined,
+    onWarmOfflineCpp: () => void warmOfflineCpp(),
+    offlineCppCached,
+    offlineCppWarmingLabel,
     isOffline: netOffline,
     isReconnecting: reconnecting || syncStatus === "offline",
     lastLocalSavedAt,
@@ -4399,16 +4420,22 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => void run()}
-                disabled={running || !file || runPaused}
+                disabled={running || !file || runPaused || runCooldownSec > 0}
                 aria-busy={running}
-                title={runPaused ? runPausedMessage : "Compile & run code (Ctrl/⌘+Enter)"}
+                title={
+                  runPaused
+                    ? runPausedMessage
+                    : runCooldownSec > 0
+                      ? `Rate limited — wait ${runCooldownSec}s before running again`
+                      : "Compile & run code (Ctrl/⌘+Enter)"
+                }
                 className={`inline-flex h-8 shrink-0 items-center gap-1.5 border px-3 font-mono text-xs font-bold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                   runPaused
                     ? "cursor-not-allowed border-amber/70 bg-amber/20 text-amber"
                     : "border-phosphor/70 bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
                 }`}
               >
-                <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : "▶"}</span>
+                <span aria-hidden="true">{running ? "⟳" : runPaused ? "⏸" : runCooldownSec > 0 ? "⏳" : "▶"}</span>
                 <span>
                   {running ? (
                     "Running…"
@@ -4417,6 +4444,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
                       <span className="sm:hidden">Paused</span>
                       <span className="hidden sm:inline">Run Paused</span>
                     </>
+                  ) : runCooldownSec > 0 ? (
+                    `Wait ${runCooldownSec}s`
                   ) : (
                     "Run"
                   )}
@@ -4436,6 +4465,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               </select>
               <ThemeMenu compact align="right" />
               <ContestMoreMenu
+                onWarmOfflineCpp={() => void warmOfflineCpp()}
+                offlineCppCached={offlineCppCached}
+                offlineCppWarmingLabel={offlineCppWarmingLabel}
                 onNewFile={() => addFile()}
                 onOpenHistory={file ? () => setShowHistory(true) : undefined}
                 historyCount={file?.history?.length ?? 0}

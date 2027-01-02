@@ -1643,27 +1643,61 @@ export function AdminContestStudio({
     ? selectedFormId
     : (availableForms[0]?.id ?? "");
   const [teamQuery, setTeamQuery] = useState("");
+  const [teamLabFilter, setTeamLabFilter] = useState<string>("ALL");
+  const [teamCategoryFilter, setTeamCategoryFilter] = useState<string>("ALL");
+  const [teamCheckinFilter, setTeamCheckinFilter] = useState<"all" | "checked_in" | "missing">("all");
+  const [teamPage, setTeamPage] = useState(1);
   const [revealPasscodes, setRevealPasscodes] = useState(false);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
 
   const selectedForm = availableForms.find((f) => f.id === effectiveSelectedFormId);
-  const filteredTeams = teamQuery.trim()
-    ? teams.filter((t) => {
-        const q = teamQuery.toLowerCase();
-        return (
-          t.name.toLowerCase().includes(q) ||
-          t.loginUsername.toLowerCase().includes(q) ||
-          (t.lab ?? "").toLowerCase().includes(q) ||
-          (t.seat ?? "").toLowerCase().includes(q) ||
-          (t.affiliation ?? "").toLowerCase().includes(q) ||
-          t.members.some(
-            (m) =>
-              m.displayName.toLowerCase().includes(q) ||
-              (m.email ?? "").toLowerCase().includes(q),
-          )
-        );
-      })
-    : teams;
+  const rosterLabs = useMemo(
+    () =>
+      Array.from(new Set(teams.map((t) => t.lab?.trim()).filter((v): v is string => Boolean(v)))).sort(
+        (a, b) => a.localeCompare(b, undefined, { numeric: true }),
+      ),
+    [teams],
+  );
+  const rosterCategories = useMemo(
+    () =>
+      Array.from(new Set(teams.map((t) => t.category?.trim()).filter((v): v is string => Boolean(v)))).sort(),
+    [teams],
+  );
+  const filteredTeams = useMemo(() => {
+    const q = teamQuery.trim().toLowerCase();
+    return teams.filter((t) => {
+      if (teamLabFilter === "__UNASSIGNED__") {
+        if (t.lab?.trim()) return false;
+      } else if (teamLabFilter !== "ALL" && (t.lab?.trim() ?? "") !== teamLabFilter) {
+        return false;
+      }
+      if (teamCategoryFilter !== "ALL" && (t.category?.trim() ?? "") !== teamCategoryFilter) {
+        return false;
+      }
+      if (teamCheckinFilter === "checked_in" && !t.lastSeenAt) return false;
+      if (teamCheckinFilter === "missing" && Boolean(t.lastSeenAt)) return false;
+      if (!q) return true;
+      return (
+        t.name.toLowerCase().includes(q) ||
+        t.loginUsername.toLowerCase().includes(q) ||
+        (t.lab ?? "").toLowerCase().includes(q) ||
+        (t.seat ?? "").toLowerCase().includes(q) ||
+        (t.affiliation ?? "").toLowerCase().includes(q) ||
+        t.members.some(
+          (m) =>
+            m.displayName.toLowerCase().includes(q) ||
+            (m.email ?? "").toLowerCase().includes(q),
+        )
+      );
+    });
+  }, [teams, teamQuery, teamLabFilter, teamCategoryFilter, teamCheckinFilter]);
+  const ROSTER_PAGE_SIZE = 30;
+  const rosterPageCount = Math.max(1, Math.ceil(filteredTeams.length / ROSTER_PAGE_SIZE));
+  const safeRosterPage = Math.min(Math.max(1, teamPage), rosterPageCount);
+  const pagedTeams = useMemo(() => {
+    const start = (safeRosterPage - 1) * ROSTER_PAGE_SIZE;
+    return filteredTeams.slice(start, start + ROSTER_PAGE_SIZE);
+  }, [filteredTeams, safeRosterPage]);
 
   function notify(
     res: { ok: boolean; message?: string; error?: string },
@@ -3114,7 +3148,7 @@ export function AdminContestStudio({
         return (
           <div className={workspace.prefs.compactDensity ? "space-y-3" : "space-y-5"}>
             {/* Hero Live Status & Clock Control Center */}
-            <section id="studio-live-controls" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5 shadow-hard">
+            <section id="studio-live-controls" className="scroll-mt-24 border-2 border-line bg-panel p-6 space-y-5 shadow-pixel">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
@@ -3783,7 +3817,7 @@ export function AdminContestStudio({
                         }
                       })
                     }
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     PIN
                   </button>
@@ -3859,7 +3893,7 @@ export function AdminContestStudio({
                         }
                       })
                     }
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     {projectorKey ? "ROTATE PROJECTOR KEY" : "GENERATE PROJECTOR LINK"}
                   </button>
@@ -4109,7 +4143,7 @@ export function AdminContestStudio({
                 <button
                   type="submit"
                   disabled={actionsDisabled || !polyContestId.trim()}
-                  className="btn btn-primary h-10 w-full whitespace-nowrap"
+                  className="btn h-10 w-full whitespace-nowrap"
                 >
                   {polyBusy && !polyProgress ? "FETCHING…" : "FETCH CONTEST"}
                 </button>
@@ -4198,7 +4232,7 @@ export function AdminContestStudio({
                     type="button"
                     disabled={actionsDisabled || selectedCount === 0}
                     onClick={() => void handlePolygonPullSelected()}
-                    className="btn btn-primary"
+                    className="btn"
                   >
                     {polyBusy && polyProgress
                       ? `PULLING ${polyProgress.current}/${polyProgress.total} FROM POLYGON…`
@@ -4342,7 +4376,7 @@ export function AdminContestStudio({
               type="button"
               disabled={importBusy || runningAllModels || uploadFiles.length === 0}
               onClick={() => void handleUploadBatch()}
-              className="btn btn-primary"
+              className="btn"
             >
               {uploading
                 ? runningAllModels
@@ -4856,7 +4890,7 @@ export function AdminContestStudio({
                         type="button"
                         onClick={() => openColorEditor(p)}
                         aria-expanded={isColorOpen}
-                        className={isColorOpen ? "btn btn-primary text-xs" : "btn btn-ghost text-xs"}
+                        className={isColorOpen ? "btn text-xs" : "btn btn-ghost text-xs"}
                       >
                         <span
                           className="inline-block h-2.5 w-2.5 shrink-0 border border-line/60"
@@ -4887,7 +4921,7 @@ export function AdminContestStudio({
                       <button
                         type="button"
                         onClick={() => setEditingProblemId(isOpen ? null : p.id)}
-                        className="btn btn-primary text-xs"
+                        className="btn text-xs"
                       >
                         {isOpen ? "CLOSE TWEAKS" : "QUICK TWEAKS & TL CHECK"}
                       </button>
@@ -5025,7 +5059,7 @@ export function AdminContestStudio({
                           <button
                             type="submit"
                             disabled={isSavingColor || !draftColorValid}
-                            className="btn btn-primary h-10 whitespace-nowrap text-xs"
+                            className="btn h-10 whitespace-nowrap text-xs"
                           >
                             {isSavingColor ? "SAVING…" : "SAVE COLOR"}
                           </button>
@@ -5209,7 +5243,7 @@ export function AdminContestStudio({
                           </div>
                         )}
 
-                        <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                        <button type="submit" disabled={pending} className="btn text-xs">
                           SAVE &amp; PUSH TWEAKS
                         </button>
                       </form>
@@ -5235,7 +5269,7 @@ export function AdminContestStudio({
                                   }
                                 });
                               }}
-                              className="btn btn-primary text-xs"
+                              className="btn text-xs"
                             >
                               {runningModelProblemId === p.id
                                 ? "RUNNING ON DOMJUDGE…"
@@ -5790,7 +5824,7 @@ export function AdminContestStudio({
                     placeholder={"Auto-assign labs if omitted in CSV (optional):\nLab 301: 20\nLab 302: 25"}
                     className="w-full border border-line bg-surface p-2 font-mono text-xs"
                   />
-                  <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                  <button type="submit" disabled={pending} className="btn text-xs">
                     {pending ? "GENERATING…" : "GENERATE TEAMS & PASSCODES"}
                   </button>
                 </form>
@@ -5877,7 +5911,7 @@ export function AdminContestStudio({
                     </div>
                   </details>
 
-                  <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                  <button type="submit" disabled={pending} className="btn text-xs">
                     {pending ? "REGISTERING…" : "REGISTER & ADD TEAM"}
                   </button>
                 </form>
@@ -5956,10 +5990,63 @@ export function AdminContestStudio({
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   value={teamQuery}
-                  onChange={(e) => setTeamQuery(e.target.value)}
+                  onChange={(e) => {
+                    setTeamQuery(e.target.value);
+                    setTeamPage(1);
+                  }}
                   placeholder="Search team, member name, email, username, lab, seat…"
                   className="min-w-56 border-2 border-line bg-surface px-3 py-1.5 font-term text-base"
                 />
+                {rosterLabs.length > 0 && (
+                  <select
+                    aria-label="Filter roster by lab"
+                    value={teamLabFilter}
+                    onChange={(e) => {
+                      setTeamLabFilter(e.target.value);
+                      setTeamPage(1);
+                    }}
+                    className="border-2 border-line/60 bg-surface px-2 py-1.5 font-mono text-xs"
+                  >
+                    <option value="ALL">All Labs</option>
+                    <option value="__UNASSIGNED__">Unassigned Lab</option>
+                    {rosterLabs.map((lab) => (
+                      <option key={lab} value={lab}>
+                        {lab}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {rosterCategories.length > 1 && (
+                  <select
+                    aria-label="Filter roster by category"
+                    value={teamCategoryFilter}
+                    onChange={(e) => {
+                      setTeamCategoryFilter(e.target.value);
+                      setTeamPage(1);
+                    }}
+                    className="border-2 border-line/60 bg-surface px-2 py-1.5 font-mono text-xs"
+                  >
+                    <option value="ALL">All Categories</option>
+                    {rosterCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  aria-label="Filter roster by check-in status"
+                  value={teamCheckinFilter}
+                  onChange={(e) => {
+                    setTeamCheckinFilter(e.target.value as typeof teamCheckinFilter);
+                    setTeamPage(1);
+                  }}
+                  className="border-2 border-line/60 bg-surface px-2 py-1.5 font-mono text-xs"
+                >
+                  <option value="all">All Check-in</option>
+                  <option value="checked_in">Checked In</option>
+                  <option value="missing">Not Checked In</option>
+                </select>
                 <button
                   type="button"
                   onClick={() => setRevealPasscodes((v) => !v)}
@@ -5998,11 +6085,42 @@ export function AdminContestStudio({
                     {pending ? "SYNCING…" : "SYNC TO DOMJUDGE"}
                   </button>
                 )}
-                <Link href={`/icpc/${contest.slug}/print`} className="btn btn-primary text-xs">
+                <Link href={`/icpc/${contest.slug}/print`} className="btn text-xs">
                   BULK PRINT / DOWNLOAD ALL
                 </Link>
               </div>
             </div>
+
+            {filteredTeams.length > ROSTER_PAGE_SIZE && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border border-line/35 bg-surface px-3 py-1.5 font-mono text-xs text-ink/80">
+                <span>
+                  Showing {(safeRosterPage - 1) * ROSTER_PAGE_SIZE + 1}–
+                  {Math.min(safeRosterPage * ROSTER_PAGE_SIZE, filteredTeams.length)} of {filteredTeams.length} teams
+                  {filteredTeams.length !== teams.length ? ` (${teams.length} total)` : ""}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeRosterPage <= 1}
+                    onClick={() => setTeamPage((p) => Math.max(1, p - 1))}
+                    className="border border-line/50 bg-panel px-2 py-0.5 font-bold disabled:opacity-40"
+                  >
+                    ◂ Prev
+                  </button>
+                  <span>
+                    Page {safeRosterPage}/{rosterPageCount}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={safeRosterPage >= rosterPageCount}
+                    onClick={() => setTeamPage((p) => Math.min(rosterPageCount, p + 1))}
+                    className="border border-line/50 bg-panel px-2 py-0.5 font-bold disabled:opacity-40"
+                  >
+                    Next ▸
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left font-term text-base">
@@ -6016,7 +6134,7 @@ export function AdminContestStudio({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredTeams.map((t) => (
+                  {pagedTeams.map((t) => (
                     <tr key={t.id} className="border-b border-line/20">
                       <td className="py-2.5 pr-3">
                         <button
@@ -6917,7 +7035,7 @@ export function AdminContestStudio({
                 </span>
               </div>
 
-              <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+              <button type="submit" disabled={pending} className="btn text-xs">
                 {pending ? "SAVING..." : "SAVE CONTEST DETAILS"}
               </button>
             </form>
@@ -7140,7 +7258,7 @@ export function AdminContestStudio({
                       }
                       submitTeamAdjustment();
                     }}
-                    className="btn btn-primary text-xs"
+                    className="btn text-xs"
                   >
                     {pending ? "SAVING..." : "SAVE TEAM ADJUSTMENT"}
                   </button>
@@ -7294,7 +7412,7 @@ export function AdminContestStudio({
                           return res;
                         });
                       }}
-                      className="btn btn-primary text-xs"
+                      className="btn text-xs"
                     >
                       SAVE ID
                     </button>
@@ -7374,7 +7492,7 @@ export function AdminContestStudio({
                           return res;
                         });
                       }}
-                      className="btn btn-primary text-xs"
+                      className="btn text-xs"
                     >
                       {pending ? "CREATING..." : "CONFIRM CREATE IN DOMJUDGE"}
                     </button>
@@ -7640,7 +7758,7 @@ export function AdminContestStudio({
                   onClick={() =>
                     runAction(() => updateIcpcContestSettingsAction(contest.slug, { ideRestrictions }))
                   }
-                  className="btn btn-primary text-xs"
+                  className="btn text-xs"
                 >
                   {pending ? "SAVING…" : "SAVE RESTRICTIONS"}
                 </button>
@@ -7704,7 +7822,7 @@ export function AdminContestStudio({
                       }),
                     )
                   }
-                  className="btn btn-primary text-xs"
+                  className="btn text-xs"
                 >
                   SAVE COOLDOWN
                 </button>
