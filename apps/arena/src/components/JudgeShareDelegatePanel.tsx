@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { Dialog } from "@pxl/ui/Dialog";
 import { dateTimeFmt } from "@/components/format";
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
 import { QrCode } from "@/components/QrCode";
@@ -192,18 +193,6 @@ export function JudgeShareDelegatePanel({
       return () => clearTimeout(t);
     }
   }, [open, canDelegateJudges, projectorOpen]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (projectorOpen) setProjectorOpen(false);
-        else onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, projectorOpen, onClose]);
 
   const minSearchChars = canManage ? 2 : 3;
 
@@ -421,42 +410,22 @@ export function JudgeShareDelegatePanel({
   const assignedJudgeIds = new Set(judgeStaff.map((j) => j.userId));
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Share and delegate judge access"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-6"
-      onClick={onClose}
+    <Dialog
+      open={open}
+      onClose={() => {
+        if (projectorOpen) setProjectorOpen(false);
+        else onClose();
+      }}
+      size="lg"
+      title="Share & Delegate Judges"
+      description={`${contestTitle} · Invite judges via link, QR, or Room Code, or manage Policy Engine delegation.`}
     >
-      <div
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col border-2 border-line bg-panel text-ink shadow-pixel"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b-2 border-line bg-surface px-4 py-3">
-          <div className="min-w-0">
-            <h2 className="font-pixel text-xs text-title tracking-wider uppercase">
-              Share &amp; Delegate Judges
-            </h2>
-            <p className="mt-0.5 font-mono text-[11px] text-ink/70 truncate">
-              {contestTitle} · Invite judges via link, QR, or Room Code, or manage Policy Engine delegation.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Share and Delegate panel"
-            className="h-8 shrink-0 border-2 border-line/50 bg-panel px-2.5 font-mono text-xs font-bold hover:border-line"
-          >
-            ✕ Close
-          </button>
-        </div>
-
+      <div className="space-y-4">
         {/* Navigation tabs */}
         <div
           role="tablist"
           aria-label="Share and delegate sections"
-          className="flex flex-wrap items-center gap-1 border-b border-line/25 bg-surface/60 px-4 py-2 font-mono text-xs"
+          className="flex flex-wrap items-center gap-1 border-b border-line/25 pb-2 font-mono text-xs"
         >
           {canDelegateJudges && (
             <button
@@ -1138,6 +1107,6 @@ export function JudgeShareDelegatePanel({
           </button>
         </div>
       )}
-    </div>
+    </Dialog>
   );
 }

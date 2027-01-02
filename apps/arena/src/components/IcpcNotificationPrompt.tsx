@@ -397,7 +397,7 @@ export function IcpcNotificationPrompt({
             type="button"
             disabled={busy}
             onClick={() => void handleEnable()}
-            className="btn btn-primary w-full sm:w-auto py-3 sm:py-2 text-sm sm:text-xs font-bold"
+            className="btn w-full sm:w-auto py-3 sm:py-2 text-sm sm:text-xs font-bold"
           >
             {busy ? "ENABLING…" : `🔔 ${copy.cta}`}
           </button>

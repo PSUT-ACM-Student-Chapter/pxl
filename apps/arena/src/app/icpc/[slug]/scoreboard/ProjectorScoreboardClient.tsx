@@ -300,16 +300,25 @@ export function ProjectorScoreboardClient({
 
     const timers = freshTimersRef.current;
     schedule(0);
-    return () => {
-      active = false;
-      stopped = true;
-      unsubSync();
-      tabSync.close();
-      controller?.abort();
-      if (timerId !== undefined) clearTimeout(timerId);
-      for (const t of timers.values()) clearTimeout(t);
-      timers.clear();
-    };
+      const onVisibilityChange = () => {
+        if (!document.hidden && !stopped) {
+          lastSharedAt = 0;
+          void load();
+        }
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
+
+      return () => {
+        active = false;
+        stopped = true;
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        unsubSync();
+        tabSync.close();
+        controller?.abort();
+        if (timerId !== undefined) clearTimeout(timerId);
+        for (const t of timers.values()) clearTimeout(t);
+        timers.clear();
+      };
   }, [slug, projectorKey, isStaffViewer, previewFrozen, scope]);
 
   const tickerItems = useMemo(
@@ -743,7 +752,7 @@ export function ProjectorScoreboardClient({
             ? "Access revoked."
             : scope === "official" && hasUnofficialTeams
               ? "No official teams on the scoreboard yet."
-              : "Waiting for standings from DOMjudge…"
+              : "Waiting for live standings…"
         }
         scope={scope}
         onScopeChange={(nextScope) => {

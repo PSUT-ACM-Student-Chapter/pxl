@@ -7,7 +7,8 @@ import { teamLogoutAction } from "@/app/c/[shortCode]/actions";
 import { ContestClassBadge } from "@/components/ArenaRatingUi";
 import { ArenaRatingChangesView } from "@/components/ArenaRatingWidgets";
 import { dateTimeFmt } from "@/components/format";
-import { Badge, ButtonLink, Card, PageHeader, type BadgeTone } from "@/components/ui";
+import { Badge, ButtonLink, Card } from "@/components/ui";
+import { IcpcWorkspaceHeader } from "@/components/icpc";
 import { Window } from "@pxl/ui/window";
 import { db, forms, icpcProblems, icpcTeams } from "@/db";
 import { getArenaRatingConfig, getPublishedSourceRatingChanges } from "@/lib/arena-rating";
@@ -43,14 +44,6 @@ import { PublicSolutionsPanel } from "./_components/PublicSolutionsPanel";
 import { ContestHubClient } from "./ContestHubClient";
 
 export const metadata: Metadata = { title: "ICPC Contest · PXL Arena" };
-
-const HUB_STATUS_TONE: Record<string, BadgeTone> = {
-  draft: "neutral",
-  scheduled: "info",
-  running: "live",
-  ended: "warning",
-  archived: "neutral",
-};
 
 export default async function IcpcContestHubPage({
   params,
@@ -185,14 +178,17 @@ export default async function IcpcContestHubPage({
     problems.length > 0
       ? Promise.all(problems.map((p) => hasProblemStatement(contest.id, p.id, p.statementVersion)))
       : Promise.resolve([] as boolean[]),
-    contestStarted && canSeeSolveCounts && contest.domjudgeContestId && problems.length > 0
+    contestStarted &&
+    canSeeSolveCounts &&
+    (contest.judgeBackend === "native" || contest.judgeBackend === "shadow" || Boolean(contest.domjudgeContestId)) &&
+    problems.length > 0
       ? computeCachedContestScoreboard(contest, effective, {
           publicOnly: !effectiveStaff,
           actorTeamId: null,
           scope: effective.standingsPolicy.hubDefaultScope,
         })
           .then((board): Record<string, ProblemSolveStats> | null =>
-            board.domjudgeConnected ? board.solveStatsByProblemId : null,
+            board.domjudgeConnected || contest.judgeBackend === "native" ? board.solveStatsByProblemId : null,
           )
           .catch(() => null)
       : Promise.resolve(null as Record<string, ProblemSolveStats> | null),
@@ -214,20 +210,18 @@ export default async function IcpcContestHubPage({
 
   return (
     <div className="space-y-4">
-      <PageHeader
+      <IcpcWorkspaceHeader
         title={contest.title}
-        badge={
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={HUB_STATUS_TONE[effective.status] ?? "neutral"} className="uppercase">
-              {effective.status === "running" ? "● LIVE" : effective.status}
-            </Badge>
+        status={effective.status}
+        isFrozen={effective.isEffectivelyFrozen}
+        upsolvingActive={initialUpsolving.active}
+        extraBadges={
+          <>
             <Badge tone="neutral">{formatParticipantModeLabel(participantMode)}</Badge>
             {participantMode === "solo" && (
               <ContestClassBadge contestClass={contest.contestClass ?? "bo"} rated={showArenaRated} />
             )}
-            {effective.isEffectivelyFrozen && <Badge tone="info">❄ Frozen</Badge>}
-            {initialUpsolving.active && <Badge tone="success">🎓 Upsolving</Badge>}
-          </div>
+          </>
         }
         subtitle={
           <span className="font-mono text-xs text-ink/70">

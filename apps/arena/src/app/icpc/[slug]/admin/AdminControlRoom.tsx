@@ -232,17 +232,24 @@ export function LiveOpsTelemetrySection({
           type="button"
           onClick={onOpenAuditLog}
           className={`block w-full text-left border-2 bg-panel ${cardPad} shadow-pixel-sm transition-transform hover:-translate-y-0.5 ${
-            lockoutAlerts > 0 || hostsCritical ? "border-signal" : "border-line"
+            lockoutAlerts > 0 || (contest.judgeBackend !== "native" && hostsCritical) ? "border-signal" : "border-line"
           }`}
         >
           <div className="flex items-center justify-between font-mono text-xs font-bold uppercase text-ink/70">
-            <span>🛡 Hosts &amp; Lockouts</span>
-            <span className="text-acm-dark">Audit →</span>
+            <span>{contest.judgeBackend === "native" ? "🛡 Security & Lockouts" : "🛡 Hosts & Lockouts"}</span>
+            <span className="text-title">Audit →</span>
           </div>
-          <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
-            {activeHosts}/{totalHosts}
-            <span className="ml-1.5 text-xs font-semibold text-ink/65">hosts</span>
-          </p>
+          {contest.judgeBackend === "native" ? (
+            <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
+              {lockoutAlerts}
+              <span className="ml-1.5 text-xs font-semibold text-ink/65">alerts (30m)</span>
+            </p>
+          ) : (
+            <p className="mt-2 font-mono text-2xl font-black text-title tabular-nums">
+              {activeHosts}/{totalHosts}
+              <span className="ml-1.5 text-xs font-semibold text-ink/65">hosts</span>
+            </p>
+          )}
           <p className="mt-1 font-mono text-[11px] text-ink/70">
             {lockoutAlerts > 0 ? (
               <strong className="text-signal">

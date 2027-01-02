@@ -2799,7 +2799,7 @@ export const icpcContests = pgTable(
       .notNull()
       .default(DEFAULT_IDE_CONTEST_RESTRICTIONS),
     judgingMode: text("judging_mode", { enum: ["auto", "auto_manual", "manual"] }).notNull().default("auto"),
-    judgeBackend: text("judge_backend", { enum: ["domjudge", "native", "shadow"] }).notNull().default("domjudge"),
+    judgeBackend: text("judge_backend", { enum: ["domjudge", "native", "shadow"] }).notNull().default("native"),
     shadowDomjudgeEnabled: boolean("shadow_domjudge_enabled").notNull().default(false),
     activeSnapshotHash: text("active_snapshot_hash"),
     configVersion: integer("config_version").notNull().default(1),

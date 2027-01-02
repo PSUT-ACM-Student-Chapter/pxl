@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
+import { Dialog } from "@pxl/ui/Dialog";
 import type { TeamDetailsPayload } from "@/app/api/icpc/[slug]/teams/[teamId]/route";
 import { updateTeamAdjustmentAction, updateTeamSeatAction } from "@/app/icpc/actions";
 import {
@@ -87,14 +88,6 @@ export function IcpcTeamDetailsModal({
     };
   }, [loadDetails]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
   async function copyText(key: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -143,82 +136,65 @@ export function IcpcTeamDetailsModal({
         : "seen";
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-label={team ? `Team details: ${team.name}` : "Team details"}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open
+      onClose={onClose}
+      size="xl"
+      title={team ? team.name : loading ? "Loading team…" : "Team Details"}
+      description={team?.affiliation ?? undefined}
     >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col border-2 border-line bg-panel shadow-hard">
-        {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-line/40 bg-panel px-5 py-4">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="font-mono text-[11px] font-bold uppercase text-acm-dark">TEAM INSPECTOR</p>
-              {team && (
-                <>
-                  <span
-                    className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
-                      presenceState === "online"
-                        ? "border-phosphor/60 bg-phosphor/15 text-ink"
-                        : presenceState === "seen"
-                          ? "border-amber/60 bg-amber/15 text-ink"
-                          : "border-line/40 bg-surface text-ink/70"
-                    }`}
-                  >
-                    {presenceState === "online"
-                      ? "● ONLINE"
+      <div className="space-y-5">
+        {/* Status strip + refresh */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/25 pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[11px] font-bold uppercase text-title">TEAM INSPECTOR</span>
+            {team && (
+              <>
+                <span
+                  className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                    presenceState === "online"
+                      ? "border-phosphor/60 bg-phosphor/15 text-ink"
                       : presenceState === "seen"
-                        ? "● SEEN EARLIER"
-                        : "○ NOT CHECKED IN"}
+                        ? "border-amber/60 bg-amber/15 text-ink"
+                        : "border-line/40 bg-surface text-ink/70"
+                  }`}
+                >
+                  {presenceState === "online"
+                    ? "● ONLINE"
+                    : presenceState === "seen"
+                      ? "● SEEN EARLIER"
+                      : "○ NOT CHECKED IN"}
+                </span>
+                {desk && (
+                  <span className="border border-line/50 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                    📍 {desk}
                   </span>
-                  {desk && (
-                    <span className="border border-line/50 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
-                      📍 {desk}
-                    </span>
-                  )}
-                  <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink/80">
-                    {team.category}
+                )}
+                <span className="border border-line/40 bg-surface px-1.5 py-0.5 font-mono text-[10px] uppercase text-ink/80">
+                  {team.category}
+                </span>
+                {team.isDisqualified && (
+                  <span className="border border-signal bg-signal/15 px-1.5 py-0.5 font-mono text-[10px] font-black text-signal">
+                    DISQUALIFIED
                   </span>
-                  {team.isDisqualified && (
-                    <span className="border border-signal bg-signal/15 px-1.5 py-0.5 font-mono text-[10px] font-black text-signal">
-                      DISQUALIFIED
-                    </span>
-                  )}
-                  {team.penaltyAdjustmentMin !== 0 && (
-                    <span className="border border-amber bg-amber/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
-                      {team.penaltyAdjustmentMin > 0 ? `+${team.penaltyAdjustmentMin}` : team.penaltyAdjustmentMin}m PENALTY
-                    </span>
-                  )}
-                </>
-              )}
-            </div>
-            <h2 className="truncate font-pixel text-base text-title sm:text-lg">
-              {team ? team.name : loading ? "Loading team…" : "Team Details"}
-            </h2>
-            {team?.affiliation && <p className="font-term text-sm text-ink/70">{team.affiliation}</p>}
+                )}
+                {team.penaltyAdjustmentMin !== 0 && (
+                  <span className="border border-amber bg-amber/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-ink">
+                    {team.penaltyAdjustmentMin > 0 ? `+${team.penaltyAdjustmentMin}` : team.penaltyAdjustmentMin}m PENALTY
+                  </span>
+                )}
+              </>
+            )}
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadDetails()}
-              className="btn btn-ghost text-xs"
-            >
-              ⟳ REFRESH
-            </button>
-            <button type="button" onClick={onClose} className="btn btn-ghost text-xs">
-              ✕ CLOSE
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadDetails()}
+            className="btn btn-ghost text-xs"
+          >
+            ⟳ REFRESH
+          </button>
         </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {flash && (
             <div
               className={`flex items-center justify-between border-2 px-3 py-2 font-term text-sm ${
@@ -414,7 +390,7 @@ export function IcpcTeamDetailsModal({
                             placeholder="Seat (e.g. PC-04)"
                             className="w-28 border border-line bg-surface px-2.5 py-1 font-mono text-xs"
                           />
-                          <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                          <button type="submit" disabled={pending} className="btn text-xs">
                             SAVE
                           </button>
                         </div>
@@ -590,7 +566,7 @@ export function IcpcTeamDetailsModal({
                           />
                           <span className="text-signal font-semibold">Disqualified</span>
                         </label>
-                        <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                        <button type="submit" disabled={pending} className="btn text-xs">
                           SAVE ADJUSTMENT
                         </button>
                       </div>
@@ -780,7 +756,7 @@ export function IcpcTeamDetailsModal({
                         />
                       </div>
                       <div className="flex justify-end">
-                        <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                        <button type="submit" disabled={pending} className="btn text-xs">
                           {pending ? "SENDING…" : "SEND DIRECT MESSAGE"}
                         </button>
                       </div>
@@ -915,7 +891,7 @@ export function IcpcTeamDetailsModal({
                                         <input type="checkbox" name="broadcast" value="1" />
                                         <span>Broadcast to ALL teams</span>
                                       </label>
-                                      <button type="submit" disabled={pending} className="btn btn-primary text-xs">
+                                      <button type="submit" disabled={pending} className="btn text-xs">
                                         SEND REPLY
                                       </button>
                                     </div>
@@ -932,8 +908,7 @@ export function IcpcTeamDetailsModal({
               )}
             </>
           )}
-        </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, useTransition } from "react";
+import { Dialog } from "@pxl/ui/Dialog";
 import { QrCode } from "@/components/QrCode";
 import {
   buildRunnerJoinUrl,
@@ -150,18 +151,6 @@ export function RunnerInviteQrCard({
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
-
-  useEffect(() => {
-    if (!isFullscreenOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setFullscreenCode(null);
-        requestAnimationFrame(() => bigQrButtonRef.current?.focus());
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isFullscreenOpen]);
 
   if (!caps.canViewCard) return null;
 
@@ -557,22 +546,26 @@ export function RunnerInviteQrCard({
       )}
 
       {/* Fullscreen QR Overlay for scanning from across a room / phone screen */}
-      {isFullscreenOpen && joinUrl && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Volunteer Balloon Runner QR Code"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          onClick={closeFullscreen}
-        >
-          <div
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto border-2 border-line bg-panel p-4 text-center shadow-pixel space-y-4 sm:p-6"
-            onClick={(e) => e.stopPropagation()}
+      <Dialog
+        open={Boolean(isFullscreenOpen && joinUrl)}
+        onClose={closeFullscreen}
+        size="sm"
+        title="Volunteer Balloon Runner Invite"
+        icon="🎈"
+        footer={
+          <button
+            type="button"
+            autoFocus
+            onClick={closeFullscreen}
+            className={`inline-flex items-center justify-center border-2 border-control bg-acm px-5 py-2 font-mono text-xs font-bold uppercase text-white [@media(pointer:coarse)]:min-h-11 ${FOCUS_RING}`}
           >
+            CLOSE ✕
+          </button>
+        }
+      >
+        {joinUrl && (
+          <div className="space-y-4 text-center">
             <div className="space-y-1.5">
-              <p className="font-mono text-xs font-bold uppercase tracking-wider text-acm-dark">
-                🎈 VOLUNTEER BALLOON RUNNER INVITE
-              </p>
               <h4 className="font-pixel text-base text-title">{contestTitle}</h4>
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {effectiveLab !== "ALL" && (
@@ -601,18 +594,9 @@ export function RunnerInviteQrCard({
             <p className="font-term text-sm text-ink/80">
               Scan with your phone camera → sign in to Arena → tap <strong>Join as Balloon Runner</strong> → enable Push Alerts.
             </p>
-
-            <button
-              type="button"
-              autoFocus
-              onClick={closeFullscreen}
-              className={`inline-flex items-center justify-center border-2 border-control bg-acm px-5 py-2 font-mono text-xs font-bold uppercase text-white [@media(pointer:coarse)]:min-h-11 ${FOCUS_RING}`}
-            >
-              CLOSE ✕
-            </button>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 }

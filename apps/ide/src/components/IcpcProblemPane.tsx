@@ -731,7 +731,7 @@ export const IcpcProblemPane = memo(function IcpcProblemPane({
                           target="_blank"
                           rel="noreferrer"
                           title="Open PDF in a new browser tab"
-                          className="border border-line/45 bg-panel px-2 py-1 font-semibold text-ink/85 hover:border-acm hover:text-acm-dark"
+                          className="border border-line/45 bg-panel px-2 py-1 font-semibold text-ink/85 hover:border-acm hover:text-title"
                         >
                           Tab ↗
                         </a>
@@ -740,7 +740,7 @@ export const IcpcProblemPane = memo(function IcpcProblemPane({
                             href={pdfUrl}
                             download={`Problem-${activeProblem.letter}.pdf`}
                             title={`Download Problem ${activeProblem.letter} PDF`}
-                            className="border border-line/45 bg-panel px-2 py-1 font-semibold text-ink/85 hover:border-acm hover:text-acm-dark"
+                            className="border border-line/45 bg-panel px-2 py-1 font-semibold text-ink/85 hover:border-acm hover:text-title"
                           >
                             Save
                           </a>
@@ -820,7 +820,7 @@ export const IcpcProblemPane = memo(function IcpcProblemPane({
                           <button
                             type="button"
                             onClick={() => onTabChange("samples")}
-                            className="font-mono text-[11px] font-semibold text-acm-dark hover:underline"
+                            className="font-mono text-[11px] font-semibold text-title hover:underline"
                           >
                             Open Sample Runner →
                           </button>
@@ -1351,7 +1351,7 @@ export const IcpcProblemPane = memo(function IcpcProblemPane({
                       <div className="space-y-1.5 border-l-3 border-acm bg-acm/10 py-1.5 pr-2 pl-2.5">
                         {t.replies.map((r) => (
                           <div key={r.id}>
-                            <div className="flex justify-between gap-2 text-[10px] text-acm-dark">
+                            <div className="flex justify-between gap-2 text-[10px] text-title">
                               <span className="font-bold">
                                 {r.isBroadcast ? "JUDGE ANSWER (BROADCAST)" : "JUDGE ANSWER"}
                               </span>

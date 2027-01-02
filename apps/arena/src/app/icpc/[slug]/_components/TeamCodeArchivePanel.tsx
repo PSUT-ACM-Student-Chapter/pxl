@@ -269,7 +269,7 @@ export function TeamCodeArchivePanel({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <a
               href={`/api/icpc/${encodeURIComponent(slug)}/team-code/download`}
-              className="btn btn-primary text-xs px-4 py-2 min-h-9"
+              className="btn text-xs px-4 py-2 min-h-9"
             >
               ⬇ DOWNLOAD ALL (.ZIP)
             </a>

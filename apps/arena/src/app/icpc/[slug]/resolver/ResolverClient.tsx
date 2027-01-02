@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Dialog } from "@pxl/ui/Dialog";
 import { Pxl } from "@pxl/ui/pxl";
 import { ScoreboardColorLegend } from "@/components/IcpcScoreboardTable";
 import { launchHubConfetti } from "@/lib/icpc-hub-alerts";
@@ -247,11 +248,159 @@ function buildStartRows(
   return { frozenRows: effectiveFrozen, finalRows: filteredFinal };
 }
 
+type ResolverUndoEntry =
+  | { kind: "step" }
+  | { kind: "reveal_all"; prevStepCount: number };
+
 type ResolverTimeline = {
   state: ResolverState;
-  history: ResolverState[];
+  history: ResolverUndoEntry[];
   effectSeq: number;
 };
+
+function replayResolverSteps(
+  frozenRows: ResolverRowInput[],
+  finalRows: ResolverRowInput[],
+  steps: number,
+): ResolverState {
+  let state = createResolverState(frozenRows);
+  for (let i = 0; i < steps; i++) {
+    if (state.phase === "done") break;
+    state = stepResolver(state, finalRows);
+  }
+  return state;
+}
+
+const ResolverTableRow = memo(function ResolverTableRow({
+  row,
+  isFocused,
+  rankDelta,
+  medal,
+  compact,
+  onRowRef,
+}: {
+  row: ResolverState["rows"][number];
+  isFocused: boolean;
+  rankDelta: number | null;
+  medal: "gold" | "silver" | "bronze" | null;
+  compact: boolean;
+  onRowRef: (teamId: string, el: HTMLTableRowElement | null) => void;
+}) {
+  const justClimbed = rankDelta !== null && rankDelta > 0;
+  const isUnofficial = isUnofficialCategory(row.category);
+  const categorySuffix = formatTeamCategorySuffix(row.category);
+
+  let rowCls = "transition-colors";
+  if (isFocused) {
+    rowCls = "bg-amber-500/15 ring-2 ring-inset ring-amber-400/80";
+  } else if (justClimbed) {
+    rowCls = "bg-emerald-500/15 ring-1 ring-inset ring-emerald-400/60";
+  } else if (medal === "gold") {
+    rowCls = "bg-amber-400/10";
+  } else if (medal === "silver") {
+    rowCls = "bg-slate-300/10";
+  } else if (medal === "bronze") {
+    rowCls = "bg-orange-400/10";
+  } else if (row.finalized) {
+    rowCls = "bg-slate-900/30";
+  }
+
+  return (
+    <tr
+      ref={(el) => onRowRef(row.teamId, el)}
+      className={rowCls}
+    >
+      <td className={`${compact ? "px-1.5 py-2" : "px-3 py-3"} text-center`}>
+        <div className="flex items-center justify-center gap-1">
+          {medal === "gold" && <span title="Gold Medal">🥇</span>}
+          {medal === "silver" && <span title="Silver Medal">🥈</span>}
+          {medal === "bronze" && <span title="Bronze Medal">🥉</span>}
+          <span
+            className={`${compact ? "text-sm" : "text-base"} font-bold ${
+              isUnofficial || row.rank <= 0 ? "text-slate-400" : "text-slate-200"
+            }`}
+            title={isUnofficial ? "Out of competition (unranked)" : undefined}
+            aria-label={isUnofficial || row.rank <= 0 ? "Out of competition (unranked)" : undefined}
+          >
+            {isUnofficial || row.rank <= 0 ? "*" : row.rank}
+          </span>
+          {justClimbed && (
+            <span className="rounded bg-emerald-500/30 px-1 py-0.5 text-[10px] font-bold text-emerald-200">
+              ▲+{rankDelta}
+            </span>
+          )}
+        </div>
+      </td>
+      <td className={compact ? "max-w-[205px] px-2 py-2" : "px-3 py-3"}>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isFocused && (
+            <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400 animate-ping motion-reduce:animate-none" />
+          )}
+          <div className="min-w-0">
+            <div
+              className="flex min-w-0 items-baseline gap-1.5"
+              title={categorySuffix ? `${row.teamName} ${categorySuffix}` : row.teamName}
+            >
+              <span className={`min-w-0 truncate font-sans ${compact ? "text-sm" : "text-base"} font-semibold text-white`}>
+                {row.teamName}
+              </span>
+              {categorySuffix && (
+                <span className="shrink-0 font-mono text-xs font-normal text-cyan-300/90">
+                  {categorySuffix}
+                </span>
+              )}
+            </div>
+            {row.affiliation && (
+              <p className="truncate font-sans text-xs text-slate-400" title={row.affiliation}>{row.affiliation}</p>
+            )}
+          </div>
+        </div>
+      </td>
+      <td className={`${compact ? "px-1 py-2 text-base" : "px-3 py-3 text-lg"} text-center font-bold text-emerald-300`}>
+        {row.solved}
+      </td>
+      <td className={`${compact ? "px-1 py-2 text-xs" : "px-3 py-3 text-sm"} text-center text-slate-300`}>{row.penalty}</td>
+      {row.problems.map((cell) => {
+        let cls = "text-slate-600";
+        let top = "·";
+        let sub = "";
+        if (cell.revealState === "highlighting") {
+          cls =
+            "bg-amber-400/35 text-amber-100 border-2 border-amber-300 ring-2 ring-amber-300/60 animate-pulse motion-reduce:animate-none";
+          top = `?${cell.pending}`;
+          sub = compact ? "…" : "JUDGING";
+        } else if (cell.solved) {
+          const flashRing =
+            cell.revealState === "revealed_ac" ? " ring-2 ring-emerald-300/70" : "";
+          cls = cell.firstToSolve
+            ? `border border-emerald-500 bg-emerald-700 text-white shadow-sm${flashRing}`
+            : `border border-emerald-400/50 bg-emerald-500/25 text-emerald-100${flashRing}`;
+          top = cell.firstToSolve
+            ? `${compact ? "★+" : "★ +"}${cell.attempts > 1 ? cell.attempts - 1 : ""}`
+            : `+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
+          sub = cell.time !== null ? `${cell.time}m` : "";
+        } else if (cell.pending > 0) {
+          cls = "border border-violet-400/50 bg-violet-500/25 text-violet-100";
+          top = `?${cell.pending}`;
+          sub = cell.attempts > 0 ? `(${cell.attempts})` : "";
+        } else if (cell.attempts > 0) {
+          const waRing =
+            cell.revealState === "revealed_wa" ? " ring-2 ring-rose-400/60" : "";
+          cls = `border border-rose-400/40 bg-rose-500/20 text-rose-200${waRing}`;
+          top = `-${cell.attempts}`;
+        }
+        return (
+          <td key={cell.letter} className={`${compact ? "px-0.5 py-1.5" : "px-1.5 py-2"} text-center`}>
+            <div className={`rounded ${compact ? "px-1 py-1" : "px-1.5 py-1.5"} transition-all ${cls}`}>
+              <div className={`${compact ? "text-xs" : "text-sm"} font-bold leading-tight`}>{top}</div>
+              {sub && <div className={`${compact ? "text-[10px]" : "text-[11px]"} opacity-85 leading-tight`}>{sub}</div>}
+            </div>
+          </td>
+        );
+      })}
+    </tr>
+  );
+});
 
 export function ResolverClient({
   slug,
@@ -329,6 +478,10 @@ export function ResolverClient({
 
   const { state, history } = timeline;
   const rowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
+  const handleRowRef = useCallback((teamId: string, el: HTMLTableRowElement | null) => {
+    if (el) rowRefs.current.set(teamId, el);
+    else rowRefs.current.delete(teamId);
+  }, []);
   const confettiCleanupsRef = useRef<Array<() => void>>([]);
   const loadControllerRef = useRef<AbortController | null>(null);
   const soundOnRef = useRef(soundOn);
@@ -549,7 +702,7 @@ export function ResolverClient({
     suppressDoneEffectRef.current = next.phase === "done" && liveSlides.length > 0;
     setTimeline((prev) => ({
       state: next,
-      history: [...prev.history.slice(-299), current],
+      history: [...prev.history, { kind: "step" }],
       effectSeq: prev.effectSeq + 1,
     }));
 
@@ -569,15 +722,25 @@ export function ResolverClient({
     }
     setTimeline((prev) => {
       if (prev.history.length === 0) return prev;
-      const restored = prev.history[prev.history.length - 1];
+      const lastEntry = prev.history[prev.history.length - 1]!;
+      const nextHistory = prev.history.slice(0, -1);
+      const targetSteps =
+        lastEntry.kind === "reveal_all"
+          ? lastEntry.prevStepCount
+          : nextHistory.filter((h) => h.kind === "step").length;
+      const restored = replayResolverSteps(
+        activeDataset.frozenRows,
+        activeDataset.finalRows,
+        targetSteps,
+      );
       stateRef.current = restored;
       return {
         state: restored,
-        history: prev.history.slice(0, -1),
+        history: nextHistory,
         effectSeq: 0,
       };
     });
-  }, [slideOverlay]);
+  }, [slideOverlay, activeDataset.frozenRows, activeDataset.finalRows]);
 
   const [confirmAction, setConfirmAction] = useState<"reset" | "reveal_all" | null>(null);
 
@@ -596,11 +759,16 @@ export function ResolverClient({
     setConfirmAction(null);
     suppressDoneEffectRef.current = false;
     const revealed = revealAllResolver(activeDataset.finalRows);
-    const current = stateRef.current;
     stateRef.current = revealed;
     setTimeline((prev) => ({
       state: revealed,
-      history: [...prev.history.slice(-299), current],
+      history: [
+        ...prev.history,
+        {
+          kind: "reveal_all",
+          prevStepCount: prev.history.filter((h) => h.kind === "step").length,
+        },
+      ],
       effectSeq: prev.effectSeq + 1,
     }));
   }, [activeDataset.finalRows]);
@@ -1083,8 +1251,8 @@ export function ResolverClient({
         </section>
       )}
 
-      {/* Main Resolver Scoreboard Table */}
-      <div className="max-xl:overflow-x-auto xl:overflow-x-clip rounded border border-slate-700/80 bg-slate-900/60">
+      {/* Main Resolver Scoreboard Table (bounded scroll container keeps sticky thead below header) */}
+      <div className="max-h-[calc(100dvh-11rem)] overflow-auto rounded border border-slate-700/80 bg-slate-900/60">
         <table className="w-full border-collapse text-left">
           <thead className="sticky top-0 z-10 bg-slate-900 shadow-sm">
             <tr className="border-b border-slate-700 bg-slate-900 font-mono text-xs uppercase text-slate-300">
@@ -1119,128 +1287,26 @@ export function ResolverClient({
           <tbody className="divide-y divide-slate-800/90 font-mono text-sm">
             {state.rows.map((row, idx) => {
               const isFocused = idx === state.focusIndex && state.phase !== "done";
-              const justClimbed =
-                lastReveal && lastReveal.teamId === row.teamId && lastReveal.rankDelta > 0;
+              const rankDelta =
+                lastReveal && lastReveal.teamId === row.teamId && lastReveal.rankDelta > 0
+                  ? lastReveal.rankDelta
+                  : null;
               const isUnofficial = isUnofficialCategory(row.category);
-              const categorySuffix = formatTeamCategorySuffix(row.category);
               const medal =
                 row.finalized && !isUnofficial && row.rank > 0
                   ? medalForRank(row.rank, ceremony.medals)
                   : null;
 
-              let rowCls = "transition-colors";
-              if (isFocused) {
-                rowCls = "bg-amber-500/15 ring-2 ring-inset ring-amber-400/80";
-              } else if (justClimbed) {
-                rowCls = "bg-emerald-500/15 ring-1 ring-inset ring-emerald-400/60";
-              } else if (medal === "gold") {
-                rowCls = "bg-amber-400/10";
-              } else if (medal === "silver") {
-                rowCls = "bg-slate-300/10";
-              } else if (medal === "bronze") {
-                rowCls = "bg-orange-400/10";
-              } else if (row.finalized) {
-                rowCls = "bg-slate-900/30";
-              }
-
               return (
-                <tr
+                <ResolverTableRow
                   key={row.teamId}
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(row.teamId, el);
-                    else rowRefs.current.delete(row.teamId);
-                  }}
-                  className={rowCls}
-                >
-                  <td className={`${compact ? "px-1.5 py-2" : "px-3 py-3"} text-center`}>
-                    <div className="flex items-center justify-center gap-1">
-                      {medal === "gold" && <span title="Gold Medal">🥇</span>}
-                      {medal === "silver" && <span title="Silver Medal">🥈</span>}
-                      {medal === "bronze" && <span title="Bronze Medal">🥉</span>}
-                      <span
-                        className={`${compact ? "text-sm" : "text-base"} font-bold ${
-                          isUnofficial || row.rank <= 0 ? "text-slate-400" : "text-slate-200"
-                        }`}
-                        title={isUnofficial ? "Out of competition (unranked)" : undefined}
-                        aria-label={isUnofficial || row.rank <= 0 ? "Out of competition (unranked)" : undefined}
-                      >
-                        {isUnofficial || row.rank <= 0 ? "*" : row.rank}
-                      </span>
-                      {justClimbed && (
-                        <span className="rounded bg-emerald-500/30 px-1 py-0.5 text-[10px] font-bold text-emerald-200">
-                          ▲+{lastReveal.rankDelta}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className={compact ? "max-w-[205px] px-2 py-2" : "px-3 py-3"}>
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      {isFocused && (
-                        <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-amber-400 animate-ping motion-reduce:animate-none" />
-                      )}
-                      <div className="min-w-0">
-                        <div
-                          className="flex min-w-0 items-baseline gap-1.5"
-                          title={categorySuffix ? `${row.teamName} ${categorySuffix}` : row.teamName}
-                        >
-                          <span className={`min-w-0 truncate font-sans ${compact ? "text-sm" : "text-base"} font-semibold text-white`}>
-                            {row.teamName}
-                          </span>
-                          {categorySuffix && (
-                            <span className="shrink-0 font-mono text-xs font-normal text-cyan-300/90">
-                              {categorySuffix}
-                            </span>
-                          )}
-                        </div>
-                        {row.affiliation && (
-                          <p className="truncate font-sans text-xs text-slate-400" title={row.affiliation}>{row.affiliation}</p>
-                        )}
-                      </div>
-                    </div>
-                  </td>
-                  <td className={`${compact ? "px-1 py-2 text-base" : "px-3 py-3 text-lg"} text-center font-bold text-emerald-300`}>
-                    {row.solved}
-                  </td>
-                  <td className={`${compact ? "px-1 py-2 text-xs" : "px-3 py-3 text-sm"} text-center text-slate-300`}>{row.penalty}</td>
-                  {row.problems.map((cell) => {
-                    let cls = "text-slate-600";
-                    let top = "·";
-                    let sub = "";
-                    if (cell.revealState === "highlighting") {
-                      cls =
-                        "bg-amber-400/35 text-amber-100 border-2 border-amber-300 ring-2 ring-amber-300/60 animate-pulse motion-reduce:animate-none";
-                      top = `?${cell.pending}`;
-                      sub = compact ? "…" : "JUDGING";
-                    } else if (cell.solved) {
-                      const flashRing =
-                        cell.revealState === "revealed_ac" ? " ring-2 ring-emerald-300/70" : "";
-                      cls = cell.firstToSolve
-                        ? `border border-emerald-500 bg-emerald-700 text-white shadow-sm${flashRing}`
-                        : `border border-emerald-400/50 bg-emerald-500/25 text-emerald-100${flashRing}`;
-                      top = cell.firstToSolve
-                        ? `${compact ? "★+" : "★ +"}${cell.attempts > 1 ? cell.attempts - 1 : ""}`
-                        : `+${cell.attempts > 1 ? cell.attempts - 1 : ""}`;
-                      sub = cell.time !== null ? `${cell.time}m` : "";
-                    } else if (cell.pending > 0) {
-                      cls = "border border-violet-400/50 bg-violet-500/25 text-violet-100";
-                      top = `?${cell.pending}`;
-                      sub = cell.attempts > 0 ? `(${cell.attempts})` : "";
-                    } else if (cell.attempts > 0) {
-                      const waRing =
-                        cell.revealState === "revealed_wa" ? " ring-2 ring-rose-400/60" : "";
-                      cls = `border border-rose-400/40 bg-rose-500/20 text-rose-200${waRing}`;
-                      top = `-${cell.attempts}`;
-                    }
-                    return (
-                      <td key={cell.letter} className={`${compact ? "px-0.5 py-1.5" : "px-1.5 py-2"} text-center`}>
-                        <div className={`rounded ${compact ? "px-1 py-1" : "px-1.5 py-1.5"} transition-all ${cls}`}>
-                          <div className={`${compact ? "text-xs" : "text-sm"} font-bold leading-tight`}>{top}</div>
-                          {sub && <div className={`${compact ? "text-[10px]" : "text-[11px]"} opacity-85 leading-tight`}>{sub}</div>}
-                        </div>
-                      </td>
-                    );
-                  })}
-                </tr>
+                  row={row}
+                  isFocused={isFocused}
+                  rankDelta={rankDelta}
+                  medal={medal}
+                  compact={compact}
+                  onRowRef={handleRowRef}
+                />
               );
             })}
 
@@ -1282,38 +1348,24 @@ export function ResolverClient({
         <ScoreboardColorLegend stage />
       </div>
 
-      {/* Full-Screen Ceremony Award Slideshow Overlay (live during resolution + full-deck replay) */}
-      {activeSlide && slideOverlay && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Closing ceremony award slide"
-          className="fixed inset-0 z-50 flex flex-col justify-between gap-3 overflow-y-auto bg-[#070b17]/96 px-6 py-4 backdrop-blur-md"
-        >
-          {/* Top Slide Header with PXL Branding */}
-          <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-4 font-mono text-xs text-slate-400">
-            <div className="flex items-center gap-3">
-              <Pxl mood="happy" size={34} className="shrink-0" />
-              <span className="uppercase tracking-widest text-slate-200">
-                PXL · {title} · {slideOverlay.mode === "live" ? "LIVE AWARD REVEAL" : "AWARDS CEREMONY"}
-              </span>
-            </div>
-            <div className="flex items-center gap-3">
-              {slideOverlay.slides.length > 1 && (
-                <span>
-                  SLIDE {slideOverlay.index + 1} / {slideOverlay.slides.length}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setSlideOverlay(null)}
-                className="rounded border border-slate-600 bg-slate-800/80 px-2.5 py-1 text-slate-200 hover:bg-slate-700"
-              >
-                ESC · SCOREBOARD
-              </button>
-            </div>
-          </div>
-
+      {/* Ceremony Award Slideshow Dialog (live during resolution + full-deck replay) */}
+      <Dialog
+        open={Boolean(activeSlide && slideOverlay)}
+        onClose={() => setSlideOverlay(null)}
+        size="xl"
+        title={
+          slideOverlay
+            ? `${title} · ${slideOverlay.mode === "live" ? "LIVE AWARD REVEAL" : "AWARDS CEREMONY"}${
+                slideOverlay.slides.length > 1
+                  ? ` (${slideOverlay.index + 1}/${slideOverlay.slides.length})`
+                  : ""
+              }`
+            : "Awards Ceremony"
+        }
+        icon={<Pxl mood="happy" size={22} className="shrink-0" />}
+      >
+        {activeSlide && slideOverlay && (
+          <div className="flex flex-col justify-between gap-4 rounded bg-[#070b17] px-4 py-5 text-slate-100 sm:px-6">
           {/* Center Stage Spotlight Card + PXL & Cheering Cats */}
           <div className="mx-auto my-auto flex w-full max-w-4xl flex-col items-center text-center">
             {activeSlide.kind === "special_prize" ? (
@@ -1479,7 +1531,8 @@ export function ResolverClient({
             </button>
           </div>
         </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 }

@@ -5,7 +5,6 @@ import Link from "next/link";
 import { DomjudgeOpsAlertsBanner } from "@/components/DomjudgeOpsAlertsBanner";
 import { IcpcNotificationPrompt } from "@/components/IcpcNotificationPrompt";
 import { PendingJudgeRequestRow } from "@/components/PendingJudgeRequestRow";
-import { PushToggle } from "@/components/PushToggle";
 import { decideJudgeRequestAction } from "./role-actions";
 import { playHubChime, sendStaffOsNotification, triggerHubVisualFlash } from "@/lib/icpc-hub-alerts";
 import type { IcpcHealthReport } from "@/lib/icpc-health";
@@ -883,7 +882,9 @@ export function AdminLiveBar({
                 aria-live="polite"
                 className="border border-sky-600/50 bg-sky-500/10 px-3 py-2 text-[11px] text-ink"
               >
-                ⏳ Running live end-to-end integration test: compiling &amp; executing C++/Python on Piston and submitting a hidden-jury probe to DOMjudge judgehosts (never touches scoreboard, balloons, or judge queue)…
+                {judgeBackend === "native"
+                  ? "⏳ Running live end-to-end integration test: compiling & executing C++/Python on Piston and running a hidden native PXL worker canary (never touches scoreboard, balloons, or judge queue)…"
+                  : "⏳ Running live end-to-end integration test: compiling & executing C++/Python on Piston and submitting a hidden-jury probe to DOMjudge judgehosts (never touches scoreboard, balloons, or judge queue)…"}
               </p>
             )}
 
@@ -915,18 +916,32 @@ export function AdminLiveBar({
                   </p>
                 </div>
 
-                <div className="border border-line/35 bg-panel p-2.5">
-                  <p className="text-[10px] uppercase text-ink/75">DOMjudge Backend</p>
-                  <p className="mt-1 font-bold">
-                    {healthReport.checks.domjudge.status.toUpperCase()} ({healthReport.checks.domjudge.activeJudgehosts}/
-                    {healthReport.checks.domjudge.totalJudgehosts} hosts)
-                  </p>
-                  <p className="text-[10px] text-ink/75">
-                    {healthReport.checks.domjudge.version
-                      ? `v${healthReport.checks.domjudge.version}`
-                      : "Version unknown"}
-                  </p>
-                </div>
+                {judgeBackend === "native" ? (
+                  <div className="border border-line/35 bg-panel p-2.5">
+                    <p className="text-[10px] uppercase text-ink/75">Native PXL Judge Fleet</p>
+                    <p className="mt-1 font-bold">
+                      {workerOnlineCount !== null && workerTotalCount !== null
+                        ? `${workerOnlineCount}/${workerTotalCount} workers online`
+                        : "Native Engine Active"}
+                    </p>
+                    <p className="text-[10px] text-ink/75">
+                      Zero external DOMjudge dependency
+                    </p>
+                  </div>
+                ) : (
+                  <div className="border border-line/35 bg-panel p-2.5">
+                    <p className="text-[10px] uppercase text-ink/75">DOMjudge Backend</p>
+                    <p className="mt-1 font-bold">
+                      {healthReport.checks.domjudge.status.toUpperCase()} ({healthReport.checks.domjudge.activeJudgehosts}/
+                      {healthReport.checks.domjudge.totalJudgehosts} hosts)
+                    </p>
+                    <p className="text-[10px] text-ink/75">
+                      {healthReport.checks.domjudge.version
+                        ? `v${healthReport.checks.domjudge.version}`
+                        : "Version unknown"}
+                    </p>
+                  </div>
+                )}
 
                 {(healthReport.resources || live?.runtime) && (
                   <div className="border border-line/35 bg-panel p-2.5">
@@ -957,7 +972,7 @@ export function AdminLiveBar({
               </div>
             )}
 
-            {healthReport && healthReport.checks.domjudge.judgehosts.length > 0 && (
+            {judgeBackend !== "native" && healthReport && healthReport.checks.domjudge.judgehosts.length > 0 && (
               <div className="space-y-1">
                 <p className="text-[10px] font-bold uppercase text-ink/75">Per-Judgehost Breakdown</p>
                 <div className="flex flex-wrap gap-1.5">
@@ -1030,7 +1045,6 @@ export function AdminLiveBar({
                 contestSlug={slug}
                 pushPublicKey={pushPublicKey}
               />
-              <PushToggle publicKey={pushPublicKey} />
             </div>
           )}
         </section>

@@ -105,6 +105,7 @@ export type IcpcHeaderBridge = {
   language: Language;
   hasFile: boolean;
   running: boolean;
+  runCooldownSec?: number;
   runPaused?: boolean;
   runPausedMessage?: string | null;
   onRun: () => void;
@@ -116,6 +117,9 @@ export type IcpcHeaderBridge = {
   onDownload: () => void;
   downloadDisabled: boolean;
   onSyncNow?: () => void;
+  onWarmOfflineCpp?: () => void;
+  offlineCppCached?: boolean;
+  offlineCppWarmingLabel?: string | null;
   isOffline: boolean;
   isReconnecting: boolean;
   lastLocalSavedAt: number | null;
@@ -272,8 +276,19 @@ export function IcpcCockpit({
         if (Number.isFinite(savedFont) && savedFont >= 12 && savedFont <= 20) {
           setStmtFontSize(Math.round(savedFont));
         }
-        if (localStorage.getItem(PDF_DIM_PREF_KEY) === "1") {
+        const savedPdfDim = localStorage.getItem(PDF_DIM_PREF_KEY);
+        if (savedPdfDim === "1") {
           setPdfDim(true);
+        } else if (savedPdfDim === null) {
+          const themeAttr = document.documentElement.dataset.theme ?? "";
+          const isExplicitLight = themeAttr === "light" || themeAttr === "paper";
+          const isDarkTheme =
+            !isExplicitLight &&
+            (document.documentElement.classList.contains("dark") ||
+              (themeAttr !== "" && themeAttr !== "system") ||
+              ((themeAttr === "" || themeAttr === "system") &&
+                window.matchMedia?.("(prefers-color-scheme: dark)").matches));
+          if (isDarkTheme) setPdfDim(true);
         }
       } catch {
         // ignore storage errors
@@ -1955,12 +1970,19 @@ export function IcpcCockpit({
       <button
         type="button"
         onClick={headerBridge.onRun}
-        disabled={headerBridge.running || !headerBridge.hasFile || Boolean(headerBridge.runPaused)}
+        disabled={
+          headerBridge.running ||
+          !headerBridge.hasFile ||
+          Boolean(headerBridge.runPaused) ||
+          (headerBridge.runCooldownSec ?? 0) > 0
+        }
         aria-busy={headerBridge.running}
         title={
           headerBridge.runPaused
             ? headerBridge.runPausedMessage || "Code execution is temporarily paused."
-            : "Compile & run code (Ctrl/⌘+Enter)"
+            : (headerBridge.runCooldownSec ?? 0) > 0
+              ? `Rate limited — wait ${headerBridge.runCooldownSec}s before running again`
+              : "Compile & run code (Ctrl/⌘+Enter)"
         }
         className={`inline-flex h-8 shrink-0 items-center gap-1.5 border px-3 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
           headerBridge.runPaused
@@ -1968,7 +1990,9 @@ export function IcpcCockpit({
             : "border-line bg-phosphor text-navy enabled:hover:brightness-105 disabled:opacity-50"
         }`}
       >
-        <span aria-hidden="true">{headerBridge.running ? "⟳" : headerBridge.runPaused ? "⏸" : "▶"}</span>
+        <span aria-hidden="true">
+          {headerBridge.running ? "⟳" : headerBridge.runPaused ? "⏸" : (headerBridge.runCooldownSec ?? 0) > 0 ? "⏳" : "▶"}
+        </span>
         <span>
           {headerBridge.running ? (
             "Running…"
@@ -1977,6 +2001,8 @@ export function IcpcCockpit({
               <span className="sm:hidden">Paused</span>
               <span className="hidden sm:inline">Run Paused</span>
             </>
+          ) : (headerBridge.runCooldownSec ?? 0) > 0 ? (
+            `Wait ${headerBridge.runCooldownSec}s`
           ) : (
             "Run"
           )}
@@ -2000,6 +2026,21 @@ export function IcpcCockpit({
       </select>
       <ThemeMenu compact align="right" />
       <ContestMoreMenu
+        hubUrl={arenaOrigin && creds.slug ? `${arenaOrigin.replace(/\/+$/, "")}/icpc/${encodeURIComponent(creds.slug)}` : null}
+        scoreboardUrl={
+          arenaOrigin && creds.slug && (state?.actor.isStaff || state?.contest.allowScoreboard !== false)
+            ? `${arenaOrigin.replace(/\/+$/, "")}/icpc/${encodeURIComponent(creds.slug)}/scoreboard`
+            : null
+        }
+        problemsetPdfUrl={
+          arenaOrigin && state?.contest.problemsetPdfUrl
+            ? /^https?:\/\//i.test(state.contest.problemsetPdfUrl)
+              ? state.contest.problemsetPdfUrl
+              : state.contest.problemsetPdfUrl.startsWith("/")
+                ? `${arenaOrigin.replace(/\/+$/, "")}${state.contest.problemsetPdfUrl}`
+                : null
+            : null
+        }
         onPrintCode={opts?.canPrint !== undefined ? () => setConfirmCockpitAction("print") : undefined}
         canPrint={opts?.canPrint}
         printing={printing}
@@ -2010,6 +2051,9 @@ export function IcpcCockpit({
         onRequestNotif={state ? requestDesktopNotifs : undefined}
         upsolveUrl={opts?.upsolveUrl}
         onLeaveContest={opts?.canLeave ? () => setConfirmCockpitAction("disconnect") : undefined}
+        onWarmOfflineCpp={headerBridge.onWarmOfflineCpp}
+        offlineCppCached={headerBridge.offlineCppCached}
+        offlineCppWarmingLabel={headerBridge.offlineCppWarmingLabel}
         onNewFile={headerBridge.onNewFile}
         onOpenHistory={headerBridge.hasFile ? headerBridge.onOpenHistory : undefined}
         historyCount={headerBridge.historyCount}
@@ -2481,7 +2525,7 @@ export function IcpcCockpit({
                   aria-pressed={probSort === "solves_desc"}
                   className={`inline-flex h-7 items-center border px-2 font-mono text-[11px] font-semibold transition-colors ${
                     probSort === "solves_desc"
-                      ? "border-acm bg-acm/15 text-acm-dark"
+                      ? "border-acm bg-acm/15 text-title"
                       : "border-line/35 bg-surface text-ink/70 hover:border-line"
                   }`}
                 >
@@ -2490,6 +2534,7 @@ export function IcpcCockpit({
               )}
               {orderedProblems.map((p) => {
                 const v = verdicts.get(p.id);
+                const balloonStatus = state.balloonStatuses?.[p.id];
                 const isActive = activeProblem?.id === p.id;
                 const statusRing =
                   v === "AC"
@@ -2503,13 +2548,21 @@ export function IcpcCockpit({
                   canShowSolveCounts && typeof p.solvedCount === "number"
                     ? ` · ${p.solvedCount} solved${isFrozenCounts ? " (frozen)" : ""}`
                     : "";
+                const balloonSuffix =
+                  balloonStatus === "delivered"
+                    ? " · Balloon delivered"
+                    : balloonStatus === "claimed"
+                      ? " · Balloon on the way"
+                      : balloonStatus === "unclaimed"
+                        ? " · Balloon queued"
+                        : "";
                 return (
                   <button
                     key={p.id}
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => selectProblem(p)}
-                    title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}${solveSuffix}`}
+                    title={`${p.letter}: ${p.title} (${(p.timeLimitMs / 1000).toFixed(1)}s)${v ? ` · ${v}` : ""}${solveSuffix}${balloonSuffix}`}
                     className={`inline-flex h-7 items-center gap-1.5 border-2 px-2 font-mono text-xs font-bold transition-colors ${statusRing} ${
                       isActive ? "ring-2 ring-acm ring-offset-1 ring-offset-panel" : "opacity-85 hover:opacity-100"
                     }`}
@@ -2523,6 +2576,14 @@ export function IcpcCockpit({
                       <span className="text-[10px] font-semibold opacity-70 tabular-nums">{p.solvedCount}</span>
                     )}
                     {v === "AC" && <span aria-label="Accepted">✓</span>}
+                    {balloonStatus && (
+                      <span
+                        aria-label={balloonSuffix.slice(3)}
+                        className="text-[10px] leading-none"
+                      >
+                        {balloonStatus === "delivered" ? "🎈" : "🎈…"}
+                      </span>
+                    )}
                     {v === "PENDING" && <span aria-label="Pending">{state.contest.isFrozen ? "?" : "…"}</span>}
                   </button>
                 );
@@ -2530,7 +2591,7 @@ export function IcpcCockpit({
             </div>
           )}
 
-          {activeProblem && (
+          {activeProblem && sideView !== "problem" && (
             <span className="hidden truncate font-mono text-xs text-ink/75 xl:inline">
               <strong className="text-ink">
                 {activeProblem.letter}. {activeProblem.title}
