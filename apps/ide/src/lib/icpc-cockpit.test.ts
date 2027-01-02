@@ -62,11 +62,20 @@ describe("parseIcpcHash", () => {
 });
 
 describe("extractIcpcProblemLetterFromFolder", () => {
-  it("extracts problem letter from icpc/<slug>/<letter> virtual folders", () => {
+  it("extracts problem letter from both <cleanRoot>/<letter> and legacy icpc/<slug>/<letter> virtual folders", async () => {
+    const { icpcProblemFolderPath } = await import("./icpc-drafts");
+    // Modern Compiler.tsx folder format produced by icpcProblemFolderPath
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", icpcProblemFolderPath("psut-2026", "A")), "A");
+    assert.equal(extractIcpcProblemLetterFromFolder("Winter 2026!", icpcProblemFolderPath("Winter 2026!", "c")), "C");
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "psut-2026/B/helpers"), "B");
+    // Legacy icpc/<slug>/<letter> format
     assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "icpc/psut-2026/B"), "B");
     assert.equal(extractIcpcProblemLetterFromFolder("PSUT-2026", "/ICPC/PSUT-2026/a/helpers/"), "A");
+    // Non-matching / invalid
     assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "icpc/other-contest/B"), null);
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "other-contest/B"), null);
     assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "icpc/psut-2026/"), null);
+    assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", "psut-2026/"), null);
     assert.equal(extractIcpcProblemLetterFromFolder("psut-2026", null), null);
   });
 });

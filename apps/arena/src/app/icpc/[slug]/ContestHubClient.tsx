@@ -1346,15 +1346,16 @@ export function ContestHubClient({
   // and keep queuedOutbox synced across tabs via storage events.
   useEffect(() => {
     let cancelled = false;
+    const scopeId = myTeamId;
     const syncLocalOutbox = () => {
-      if (!cancelled) setQueuedOutbox(readSubmissionOutbox(slug));
+      if (!cancelled) setQueuedOutbox(readSubmissionOutbox(slug, scopeId));
     };
     const initTimer = window.setTimeout(syncLocalOutbox, 0);
 
     const flushOutbox = async () => {
-      if (cancelled || !canSubmit || readSubmissionOutbox(slug).length === 0) return;
-      await withCrossTabLock(`outbox:${slug}`, 20_000, async () => {
-        const queued = readSubmissionOutbox(slug);
+      if (cancelled || !canSubmit || readSubmissionOutbox(slug, scopeId).length === 0) return;
+      await withCrossTabLock(`outbox:${slug}:${scopeId ?? "anon"}`, 20_000, async () => {
+        const queued = readSubmissionOutbox(slug, scopeId);
         if (queued.length === 0 || cancelled) return;
         for (const item of queued) {
           if (cancelled) break;
@@ -1371,8 +1372,8 @@ export function ContestHubClient({
                 clientDedupKey: item.clientDedupKey,
               }),
             });
-            // Server cooldown or gateway/5xx outage: stop flushing and retry later.
-            if (res.status === 429 || res.status >= 500) {
+            // Server cooldown, auth expiry, timeout, or gateway/5xx outage: stop flushing and retry later.
+            if (res.status === 401 || res.status === 408 || res.status === 429 || res.status >= 500) {
               break;
             }
             const data = (await res.json().catch(() => ({ ok: false, error: `Server returned ${res.status}.` }))) as {
@@ -1381,7 +1382,7 @@ export function ContestHubClient({
               submission?: { id: string; problemLetter: string };
             };
             if (data.ok) {
-              const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey);
+              const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey, scopeId);
               if (cancelled) break;
               setQueuedOutbox(remaining);
               setLastSubmittedByProb((prev) => ({
@@ -1403,7 +1404,7 @@ export function ContestHubClient({
               sseControlRef.current?.reconnectNow();
               kickStatePollRef.current?.(800, true);
             } else if (res.status >= 400 && res.status < 500) {
-              const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey);
+              const remaining = removeSubmissionOutboxItem(slug, item.clientDedupKey, scopeId);
               if (cancelled) break;
               setQueuedOutbox(remaining);
               setSubBanner({
@@ -1425,7 +1426,7 @@ export function ContestHubClient({
       void flushOutbox();
     };
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === outboxStorageKey(slug)) syncLocalOutbox();
+      if (ev.key === outboxStorageKey(slug, scopeId)) syncLocalOutbox();
     };
     window.addEventListener("online", onOnline);
     window.addEventListener("storage", onStorage);
@@ -1442,7 +1443,7 @@ export function ContestHubClient({
       window.removeEventListener("storage", onStorage);
       window.clearInterval(retryTimer);
     };
-  }, [slug, canSubmit]);
+  }, [slug, canSubmit, myTeamId]);
 
   useEffect(() => {
     if (!canSubmit) return;
@@ -1506,7 +1507,7 @@ export function ContestHubClient({
     setSubLang(item.language);
     setSubCode(item.code);
     setSubFileName(item.filename ?? null);
-    setQueuedOutbox(removeSubmissionOutboxItem(slug, item.clientDedupKey));
+    setQueuedOutbox(removeSubmissionOutboxItem(slug, item.clientDedupKey, myTeamId));
     setSubBanner({
       ok: true,
       tone: "pending",
@@ -1515,7 +1516,7 @@ export function ContestHubClient({
   }
 
   function handleCancelQueued(item: OfflineQueuedSubmission) {
-    setQueuedOutbox(removeSubmissionOutboxItem(slug, item.clientDedupKey));
+    setQueuedOutbox(removeSubmissionOutboxItem(slug, item.clientDedupKey, myTeamId));
     setSubBanner({
       ok: true,
       tone: "pending",
@@ -1535,17 +1536,20 @@ export function ContestHubClient({
     setSubBanner(null);
 
     const queueOffline = (reasonText: string) => {
-      const saved = enqueueSubmissionOutbox({
-        clientDedupKey,
-        slug,
-        problemId: submittedProbId,
-        problemLetter: probLetterFallback,
-        language: submittedLang,
-        code: submittedCode,
-        filename: subFileName ?? undefined,
-        allowDuplicate: opts?.allowDuplicate,
-        queuedAtMs: Date.now(),
-      });
+      const saved = enqueueSubmissionOutbox(
+        {
+          clientDedupKey,
+          slug,
+          problemId: submittedProbId,
+          problemLetter: probLetterFallback,
+          language: submittedLang,
+          code: submittedCode,
+          filename: subFileName ?? undefined,
+          allowDuplicate: opts?.allowDuplicate,
+          queuedAtMs: Date.now(),
+        },
+        myTeamId,
+      );
       if (saved.ok) {
         setQueuedOutbox(saved.items);
         clearSubmissionFile();

@@ -76,4 +76,50 @@ describe("icpc-drafts", () => {
     assert.equal(loadIcpcDraft("c", "p", "cpp", broken), null);
     clearIcpcDraft("c", "p", "cpp", broken);
   });
+
+  it("isolates drafts across teams on shared lab PCs via non-reversible scopeToken hash", () => {
+    const store = memoryStorage();
+    const tokA = "secret-team-alpha-token-12345";
+    const tokB = "secret-team-beta-token-67890";
+    const keyA = icpcDraftKey("psut-2026", "prob-a", "cpp", tokA);
+    const keyB = icpcDraftKey("psut-2026", "prob-a", "cpp", tokB);
+
+    assert.notEqual(keyA, keyB);
+    assert.equal(keyA.includes(tokA), false);
+    assert.equal(keyB.includes(tokB), false);
+
+    assert.equal(saveIcpcDraft("psut-2026", "prob-a", "cpp", "// alpha", 1000, store, tokA), true);
+    assert.equal(saveIcpcDraft("psut-2026", "prob-a", "cpp", "// beta", 2000, store, tokB), true);
+
+    assert.equal(loadIcpcDraft("psut-2026", "prob-a", "cpp", store, tokA)?.code, "// alpha");
+    assert.equal(loadIcpcDraft("psut-2026", "prob-a", "cpp", store, tokB)?.code, "// beta");
+  });
+
+  it("migrates saved drafts when a session token refreshes or resolves to a stable team scope", async () => {
+    const { migrateIcpcDrafts } = await import("./icpc-drafts");
+    const map = new Map<string, string>();
+    const store = {
+      get length() {
+        return map.size;
+      },
+      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+    };
+    saveIcpcDraft("psut-2026", "prob-a", "cpp", "// draft A", 1000, store, "old-tok");
+    saveIcpcDraft("psut-2026", "prob-b", "python", "# draft B", 2000, store, "old-tok");
+    saveIcpcDraft("psut-2026", "prob-a", "cpp", "// other team", 3000, store, "other-tok");
+
+    const moved = migrateIcpcDrafts("psut-2026", "old-tok", "team:t1", store);
+    assert.equal(moved, 2);
+    assert.equal(loadIcpcDraft("psut-2026", "prob-a", "cpp", store, "old-tok"), null);
+    assert.equal(loadIcpcDraft("psut-2026", "prob-a", "cpp", store, "team:t1")?.code, "// draft A");
+    assert.equal(loadIcpcDraft("psut-2026", "prob-b", "python", store, "team:t1")?.code, "# draft B");
+    assert.equal(loadIcpcDraft("psut-2026", "prob-a", "cpp", store, "other-tok")?.code, "// other team");
+  });
 });
