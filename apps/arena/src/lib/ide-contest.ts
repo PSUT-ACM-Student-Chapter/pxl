@@ -23,7 +23,7 @@ import {
 import type { User } from "./auth";
 import { bustTag, cached } from "./cache";
 import { hmac, safeEqual } from "./crypto";
-import { getGlobalTtlCache, getIcpcConfigGen } from "./icpc-runtime-cache";
+import { bumpIcpcCacheGen, getGlobalTtlCache, getIcpcConfigGen } from "./icpc-runtime-cache";
 import { upsertIcpcTeamFiles } from "./icpc-code-archive";
 import { sanitizeTeamFilesBatch } from "./icpc-code-policy";
 import {
@@ -153,6 +153,33 @@ export function mintIdeToken(
   return mintIdeTokenWithExpiry(user, claims).token;
 }
 
+type IdeTokenUser = Pick<
+  User,
+  | "id"
+  | "name"
+  | "email"
+  | "cfHandle"
+  | "kind"
+  | "batch"
+  | "isAdmin"
+  | "isDeveloper"
+  | "isCommittee"
+  | "banned"
+  | "sessionVersion"
+  | "testExpiresAt"
+>;
+
+const IDE_TOKEN_USER_CACHE_TTL_MS = 20_000;
+const ideTokenUserCache = getGlobalTtlCache<IdeTokenUser | null>("ide:token-user", 4_000);
+
+export function invalidateIdeTokenUserCache(userId?: string): void {
+  if (userId) {
+    ideTokenUserCache.delete(userId);
+  } else {
+    ideTokenUserCache.clear();
+  }
+}
+
 export async function verifyIdeToken(token: string | null | undefined) {
   if (!token) return null;
   const dot = token.indexOf(".");
@@ -167,23 +194,27 @@ export async function verifyIdeToken(token: string | null | undefined) {
     return null;
   }
   if (!parsed?.uid || !Number.isFinite(parsed.exp) || parsed.exp < Date.now()) return null;
-  const [user] = await db
-    .select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      cfHandle: users.cfHandle,
-      kind: users.kind,
-      batch: users.batch,
-      isAdmin: users.isAdmin,
-      isDeveloper: users.isDeveloper,
-      isCommittee: users.isCommittee,
-      banned: users.banned,
-      sessionVersion: users.sessionVersion,
-      testExpiresAt: users.testExpiresAt,
-    })
-    .from(users)
-    .where(eq(users.id, parsed.uid));
+  const user = await ideTokenUserCache.getOrLoad(parsed.uid, IDE_TOKEN_USER_CACHE_TTL_MS, async () => {
+    const [row] = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        cfHandle: users.cfHandle,
+        kind: users.kind,
+        batch: users.batch,
+        isAdmin: users.isAdmin,
+        isDeveloper: users.isDeveloper,
+        isCommittee: users.isCommittee,
+        banned: users.banned,
+        sessionVersion: users.sessionVersion,
+        testExpiresAt: users.testExpiresAt,
+      })
+      .from(users)
+      .where(eq(users.id, parsed.uid))
+      .limit(1);
+    return row ?? null;
+  });
   if (!user || user.banned || user.sessionVersion !== parsed.v) return null;
   if (user.testExpiresAt && user.testExpiresAt <= new Date()) return null;
   return user;
@@ -855,7 +886,7 @@ export async function recordContestEvents(input: {
     }
   }
 
-  await db.transaction(async (tx) => {
+  const auditWork = await db.transaction(async (tx) => {
     await tx
       .insert(ideContestParticipants)
       .values({
@@ -881,7 +912,7 @@ export async function recordContestEvents(input: {
     const locked = lockedRows[0] as
       | { id: string; client_instance_ids: string[]; ip_hashes: string[]; has_real_contest_file: boolean }
       | undefined;
-    if (!locked) return;
+    if (!locked) return null;
 
     const prevClients = locked.client_instance_ids ?? [];
     const prevIps = locked.ip_hashes ?? [];
@@ -941,7 +972,7 @@ export async function recordContestEvents(input: {
       hasRealFile === Boolean(locked.has_real_contest_file)
     ) {
       await tx.update(ideContestParticipants).set({ lastSeenAt: now }).where(eq(ideContestParticipants.id, locked.id));
-      return;
+      return null;
     }
 
     if (input.events.length > 0) {
@@ -979,19 +1010,6 @@ export async function recordContestEvents(input: {
       await tx.insert(ideContestEvents).values(toInsert);
     }
 
-    // Bounded scan of most recent 500 events for this participant to recompute score.
-    const recentEvents = await tx
-      .select({ type: ideContestEvents.type, meta: ideContestEvents.meta, createdAt: ideContestEvents.createdAt })
-      .from(ideContestEvents)
-      .where(eq(ideContestEvents.participantId, locked.id))
-      .orderBy(desc(ideContestEvents.createdAt))
-      .limit(500);
-
-    const summary = evaluateParticipantAudit(
-      recentEvents.map((e) => ({ type: e.type as IdeContestEventType, meta: e.meta ?? {}, at: e.createdAt.toISOString() })),
-      { deviceCount },
-    );
-
     await tx
       .update(ideContestParticipants)
       .set({
@@ -1000,12 +1018,43 @@ export async function recordContestEvents(input: {
         deviceCount,
         hasRealContestFile: hasRealFile,
         lastSeenAt: now,
-        suspicionScore: summary.score,
-        verdict: summary.verdict,
-        summary,
       })
       .where(eq(ideContestParticipants.id, locked.id));
+
+    return { participantId: locked.id, deviceCount };
   });
+
+  // Recompute suspicion score outside the row-locked ingestion transaction so DB pool
+  // connections are released immediately after event writes.
+  if (auditWork) {
+    try {
+      const recentEvents = await db
+        .select({ type: ideContestEvents.type, meta: ideContestEvents.meta, createdAt: ideContestEvents.createdAt })
+        .from(ideContestEvents)
+        .where(eq(ideContestEvents.participantId, auditWork.participantId))
+        .orderBy(desc(ideContestEvents.createdAt))
+        .limit(500);
+
+      const summary = evaluateParticipantAudit(
+        recentEvents.map((e) => ({ type: e.type as IdeContestEventType, meta: e.meta ?? {}, at: e.createdAt.toISOString() })),
+        { deviceCount: auditWork.deviceCount },
+      );
+
+      await db
+        .update(ideContestParticipants)
+        .set({
+          suspicionScore: summary.score,
+          verdict: summary.verdict,
+          summary,
+        })
+        .where(eq(ideContestParticipants.id, auditWork.participantId));
+    } catch (err) {
+      console.warn(
+        "[ide-contest] post-tx audit recompute failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
 
   // Also upsert latest ICPC workspace files in place so final team code survives past MAX_SNAPSHOTS_PER_PARTICIPANT.
   if (cachedSession.scope === "icpc" && cachedSession.targetIcpcContestId && incomingSnapshots.length > 0) {
@@ -1720,6 +1769,7 @@ export async function syncDueIcpcContests(): Promise<{ started: number; ended: n
   }
 
   if (started > 0 || ended > 0) {
+    bumpIcpcCacheGen();
     bustTag("icpc");
   }
 

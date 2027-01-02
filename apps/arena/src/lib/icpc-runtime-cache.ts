@@ -10,6 +10,7 @@
 const globalCaches = globalThis as typeof globalThis & {
   __pxlIcpcCacheGen?: number;
   __pxlIcpcConfigGen?: number;
+  __pxlIcpcScoreboardGens?: Map<string, number>;
   __pxlIcpcCacheSlots?: Record<string, unknown>;
 };
 
@@ -36,6 +37,31 @@ export function getIcpcCacheGen(): number {
  */
 export function getIcpcConfigGen(): number {
   return globalCaches.__pxlIcpcConfigGen ?? 0;
+}
+
+const MAX_TRACKED_CONTEST_SB_GENS = 64;
+
+/**
+ * Per-contest scoreboard generation counter combining global config gen with a
+ * contest-scoped verdict counter. Unaffected by clarifications or activity in other contests.
+ */
+export function getContestScoreboardGen(contestId: string): number {
+  const map = (globalCaches.__pxlIcpcScoreboardGens ??= new Map<string, number>());
+  return getIcpcConfigGen() * 1_000_000 + (map.get(contestId) ?? 0);
+}
+
+/** Bump ONLY the scoreboard generation for a specific contest (verdict applied). */
+export function bumpContestScoreboardGen(contestId: string): number {
+  const map = (globalCaches.__pxlIcpcScoreboardGens ??= new Map<string, number>());
+  const prevLocal = map.get(contestId) ?? 0;
+  map.delete(contestId);
+  if (map.size >= MAX_TRACKED_CONTEST_SB_GENS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  const nextLocal = (prevLocal + 1) % 1_000_000;
+  map.set(contestId, nextLocal);
+  return getIcpcConfigGen() * 1_000_000 + nextLocal;
 }
 
 /** Bump ONLY the activity generation counter (submissions, auto-verdicts, clarifications). */

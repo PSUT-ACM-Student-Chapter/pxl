@@ -53,10 +53,11 @@ import {
   type ManualScoreboardTeam,
 } from "./icpc-rules";
 import {
+  bumpContestScoreboardGen,
   bumpIcpcActivityGen,
   bumpIcpcCacheGen,
+  getContestScoreboardGen,
   getGlobalTtlCache,
-  getIcpcCacheGen,
   getIcpcConfigGen,
 } from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
@@ -1186,8 +1187,9 @@ export async function submitNativeSolution(params: {
         }).catch(() => {});
       }
     }
-    const prevGen = getIcpcCacheGen();
-    const nextGen = bumpIcpcActivityGen();
+    const prevGen = getContestScoreboardGen(params.contestId);
+    const nextGen = bumpContestScoreboardGen(params.contestId);
+    bumpIcpcActivityGen();
     invalidateNativeTeamSubmissionsCache(params.contestId, params.teamId ?? undefined);
     if (created.balloonChanged) invalidateBalloonQueueCache(params.contestId);
     if (params.teamId) {
@@ -1814,9 +1816,35 @@ export async function recordNativeManualVerdict(params: {
     };
   }
 
+  const prevGen = getContestScoreboardGen(params.contestId);
+  const nextGen = bumpContestScoreboardGen(params.contestId);
   bumpIcpcActivityGen();
   invalidateNativeTeamSubmissionsCache(params.contestId, txRes.existing.teamId ?? undefined);
   if (txRes.balloonChanged) invalidateBalloonQueueCache(params.contestId);
+  if (txRes.existing.teamId) {
+    const { publicPatch } = applyVerdictToWarmScoreboards(
+      params.contestId,
+      {
+        id: txRes.existing.id,
+        teamId: txRes.existing.teamId,
+        problemId: txRes.existing.problemId,
+        submittedAtMs: txRes.existing.submittedAt.getTime(),
+        verdict: params.verdict,
+      },
+      { prevGen, nextGen },
+    );
+    if (publicPatch && publicPatch.changedRows.length > 0) {
+      publishIcpcContestantEvent({
+        type: "scoreboard_delta",
+        contestId: params.contestId,
+        scoreboardPatch: {
+          seq: publicPatch.seq,
+          changedTeamIds: publicPatch.changedRows.map((r) => r.teamId),
+          rankChanges: publicPatch.rankChanges,
+        },
+      });
+    }
+  }
   publishIcpcJudgeEvent({
     type: "verdict",
     contestId: params.contestId,

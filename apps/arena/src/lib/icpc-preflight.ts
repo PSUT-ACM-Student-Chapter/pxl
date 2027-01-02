@@ -7,6 +7,7 @@ import {
   icpcContests,
   icpcProblemRevisions,
   icpcProblemSolutions,
+  icpcTeams,
   judgeWorkers,
 } from "@/db";
 import { getContestPrewarmStatus, triggerContestPrewarm } from "./cas-gc";
@@ -23,6 +24,8 @@ import {
   getEffectiveContestState,
 } from "./icpc-control-plane";
 import { getOrBuildContestProblemsetPdf } from "./icpc-problemset-booklet";
+import { getIcpcScalingSettings } from "./icpc-scaling-settings";
+import { recommendedIdeGlobalRunsPerHour } from "./icpc-scaling-settings-core";
 
 export type PreflightSeverity = "ok" | "warn" | "fail";
 
@@ -272,7 +275,12 @@ export async function runContestPreflightCheck(
   const heapTotalMb = Math.round(mem.heapTotal / (1024 * 1024));
   const rssMb = Math.round(mem.rss / (1024 * 1024));
   const rawPoolMax = Number.parseInt(process.env.DATABASE_POOL_MAX ?? "", 10);
-  const dbPoolMax = Number.isFinite(rawPoolMax) && rawPoolMax > 0 ? rawPoolMax : 15;
+  const dbPoolMax =
+    Number.isFinite(rawPoolMax) && rawPoolMax > 0
+      ? rawPoolMax
+      : process.env.NODE_ENV === "production"
+        ? 35
+        : 1;
   const singleNodeMode = process.env.PXL_SINGLE_NODE === "1" || process.env.PXL_SINGLE_NODE === "true";
   const campusPublicIp = extractPublicIp(requestHeaders);
 
@@ -373,6 +381,27 @@ export async function runContestPreflightCheck(
           : pools.ide.slots === 0
             ? "No dedicated ide-pool worker online (official workers will absorb custom runs)."
             : "Judging & IDE pools separated and ready.",
+  });
+
+  // 7. IDE Global Hourly Run Cap vs. Roster Size
+  const [scaling, teamCountRows] = await Promise.all([
+    getIcpcScalingSettings(),
+    db
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(icpcTeams)
+      .where(eq(icpcTeams.contestId, contest.id)),
+  ]);
+  const enrolledTeams = Number(teamCountRows[0]?.cnt ?? 0);
+  const recommendedRunsPerHour = recommendedIdeGlobalRunsPerHour(enrolledTeams);
+  checks.push({
+    id: "ide-run-cap",
+    label: "IDE Hourly Run Cap",
+    status: scaling.ideGlobalRunsPerHour < recommendedRunsPerHour ? "warn" : "ok",
+    value: `${scaling.ideGlobalRunsPerHour.toLocaleString()}/hr (${enrolledTeams} teams)`,
+    detail:
+      scaling.ideGlobalRunsPerHour < recommendedRunsPerHour
+        ? `Recommended >= ${recommendedRunsPerHour.toLocaleString()}/hr for ${enrolledTeams} teams (raise in Scaling Settings or select Large preset).`
+        : "Sufficient IDE custom-run headroom for enrolled team count.",
   });
 
   return {

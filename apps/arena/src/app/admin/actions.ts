@@ -35,6 +35,7 @@ import { parseHomeLayout } from "@/lib/home-blocks";
 import { parseSetupOrder } from "@/lib/setup-blocks";
 import { publishGuide, publishWelcome, registerCommands } from "@/lib/discord-bot";
 import { prepareRunner } from "@/lib/ide-runner";
+import { invalidateIdeTokenUserCache } from "@/lib/ide-contest";
 import { clearJudgeAuthCache, syncJudgeAccessBestEffort } from "@/lib/judge-access";
 import { clearAutoBadges } from "@/lib/badges";
 import { resolveUserByHandle, resolveUsersByHandles } from "@/lib/cf-handles";
@@ -193,6 +194,7 @@ export async function removeFromAllowlist(form: FormData) {
     .set({ sessionVersion: sql`${users.sessionVersion} + 1` })
     .where(and(eq(users.email, email), eq(users.isAdmin, false)));
   clearJudgeAuthCache();
+  invalidateIdeTokenUserCache();
   await logAdmin(admin, "allowlist.remove", email);
   done();
 }
@@ -480,6 +482,7 @@ export async function updateMember(form: FormData) {
     if (action === "ban" || action === "unban" || action === "hide" || action === "unhide") bustTag("boards");
     if (action === "ban" || action === "unban" || action === "sign-out") {
       clearJudgeAuthCache();
+      invalidateIdeTokenUserCache(id);
       if (action !== "sign-out") {
         after(() => {
           void syncJudgeAccessBestEffort();

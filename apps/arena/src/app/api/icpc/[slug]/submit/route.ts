@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { db, icpcSubmissionArchives, icpcSubmissions, icpcTeams, users } from "@/db";
+import { getContestDayMode } from "@/lib/contest-lockdown";
 import { getIcpcContestBySlug, getIcpcContestProblemsCached, UUID_RE } from "@/lib/icpc";
 import { archiveSubmittedIcpcCode } from "@/lib/icpc-code-archive";
 import { getDomjudgeClient, groupSubmissionsByTeam, latestJudgementsBySubmission } from "@/lib/icpc-client";
@@ -331,7 +332,9 @@ export async function POST(
 
       if (!nativeSub.deduplicated) {
         softInvalidateJudgeConsoleCache(contest.id);
-        markContestantTeamPending(contest.id, actor.teamId, true, undefined, nativeSub.id);
+        if (nativeSub.verdict === "PENDING") {
+          markContestantTeamPending(contest.id, actor.teamId, true, undefined, nativeSub.id);
+        }
         if (!actor.isStaff && actor.userId && actor.teamId) {
           const trackUserId = actor.userId;
           const trackTeamId = actor.teamId;
@@ -340,6 +343,8 @@ export async function POST(
           if (claimFirstSubmitTracking(trackKey)) {
             after(async () => {
               try {
+                const dayMode = await getContestDayMode();
+                if (dayMode.enabled && dayMode.pausePostHog) return;
                 const priorRows = await db
                   .select({ id: icpcSubmissions.id })
                   .from(icpcSubmissions)

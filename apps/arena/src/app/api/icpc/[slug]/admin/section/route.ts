@@ -1,7 +1,7 @@
 import { currentUser } from "@/lib/auth";
 import { getIcpcContestBySlug, hasIcpcPermission } from "@/lib/icpc";
 import { getEffectiveContestState } from "@/lib/icpc-control-plane";
-import { getGlobalTtlCache, getIcpcCacheGen } from "@/lib/icpc-runtime-cache";
+import { getGlobalTtlCache, getIcpcConfigGen } from "@/lib/icpc-runtime-cache";
 import { parseStudioSectionKey } from "@/lib/icpc-studio-sections";
 import { policyForUser } from "@/lib/policy";
 import { loadDomjudgeHealth } from "@/app/icpc/[slug]/admin/domjudge-health";
@@ -42,7 +42,7 @@ export async function GET(
     return Response.json({ ok: false, error: "Unknown studio section." }, { status: 400, headers: NO_STORE_HEADERS });
   }
 
-  const cacheGen = getIcpcCacheGen();
+  const cacheGen = getIcpcConfigGen();
 
   try {
     switch (section) {

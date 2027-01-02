@@ -12,6 +12,7 @@ import { BATCH_MIN_YEAR } from "@/lib/batch";
 import { bustTag } from "@/lib/cache";
 import * as cf from "@/lib/cf";
 import { encrypt } from "@/lib/crypto";
+import { invalidateIdeTokenUserCache } from "@/lib/ide-contest";
 import { evaluateBadges } from "@/lib/badges";
 import { getUserNotifyContext, recordNotificationEvent, sanitizeNotifySource, updateUserNotifyPrefs } from "@/lib/notify";
 import { type NotifyCategory, visibleCategoriesForRoles } from "@/lib/notify-rules";
@@ -267,6 +268,7 @@ export async function savePrivacy(_prev: FormState, form: FormData): Promise<For
 export async function logoutEverywhere() {
   const user = await requireUser();
   await db.update(users).set({ sessionVersion: user.sessionVersion + 1 }).where(eq(users.id, user.id));
+  invalidateIdeTokenUserCache(user.id);
   revalidatePath("/", "layout");
 }
 

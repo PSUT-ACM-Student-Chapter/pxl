@@ -32,7 +32,7 @@ import {
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
 } from "./icpc-rules";
-import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
+import { getGlobalByteLruCache, getGlobalTtlCache, getIcpcCacheGen, getIcpcConfigGen } from "./icpc-runtime-cache";
 import {
   canViewerOpenOwnSubmissionDetails,
   decodeCompileOutput,
@@ -280,7 +280,7 @@ async function isSubmissionDetailsFeatureVisible(
   if ((mode === "enabled" || mode === "disabled") && !hasAudienceFilter && !hasSchedule) {
     const uid = actor.userId;
     const effect = await subDetailsOverrideCache.getOrLoad(
-      `${uid}:g${getIcpcCacheGen()}`,
+      `${uid}:c${getIcpcConfigGen()}`,
       SUB_DETAILS_OVERRIDE_TTL_MS,
       async () => {
         const [override] = await db

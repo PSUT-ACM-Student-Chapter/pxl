@@ -20,7 +20,7 @@ function databaseUrl() {
 
 export function getDatabasePoolMax(): number {
   const isProd = process.env.NODE_ENV === "production";
-  return Number(process.env.DATABASE_POOL_MAX) || (isProd ? 20 : 1);
+  return Number(process.env.DATABASE_POOL_MAX) || (isProd ? 35 : 1);
 }
 
 // Lazily initialized on first query so `next build` can import routes without DATABASE_URL set.
