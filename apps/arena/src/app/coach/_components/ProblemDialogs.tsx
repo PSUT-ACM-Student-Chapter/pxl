@@ -5,7 +5,7 @@ import { FormResult } from "@/components/Flash";
 import { Button, Inset } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
 import { UserText } from "@/components/UserText";
-import { problemUrl } from "@/lib/cf";
+import { problemUrl } from "@/lib/cf-urls";
 import { toAmmanInput } from "@/lib/track-input";
 import { assignAction, editAssignmentAction, unassignResultAction, type CoachState } from "../actions";
 import { FeedbackForm, HintForm } from "../forms";

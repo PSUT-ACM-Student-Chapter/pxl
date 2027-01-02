@@ -210,19 +210,4 @@ export async function contestStandings(
   return call<{ contest: CfContest; problems: CfProblem[] }>("contest.standings", params, auth);
 }
 
-/** Our id for a problem: "<contestId>-<index>", e.g. "1950-A". */
-export function problemKey(p: { contestId?: number; index: string }) {
-  return `${p.contestId ?? 0}-${p.index}`;
-}
-
-/** Problem link from a problemKey; contest ids ≥ 100000 are gyms. */
-export function problemUrl(key: string) {
-  const [contestId, index] = key.split("-");
-  return Number(contestId) >= 100000
-    ? `https://codeforces.com/gym/${contestId}/problem/${index}`
-    : `https://codeforces.com/problemset/problem/${contestId}/${index}`;
-}
-
-export function profileUrl(handle: string) {
-  return `https://codeforces.com/profile/${encodeURIComponent(handle)}`;
-}
+export { problemKey, problemUrl, profileUrl } from "./cf-urls";
