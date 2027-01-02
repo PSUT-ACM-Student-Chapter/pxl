@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>PXL IDE for Codeforces</title>
+  <style>
+    body { width: 250px; margin: 0; padding: 12px; border: 2px solid #13162b; background: #f5f0e3; color: #0b1f4b; font: bold 13px/20px monospace; }
+    h1 { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 14px; }
+    #open { display: block; padding: 6px 10px; border: 2px solid #13162b; background: #3ddc5f; color: #0b1f4b; box-shadow: 3px 3px 0 #13162b; text-align: center; text-decoration: none; }
+    #timer { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+    #time { flex: 1; font-size: 18px; }
+    button { padding: 3px 8px; border: 2px solid #13162b; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+    form { display: flex; gap: 6px; grid-column: 1 / -1; }
+    input[type="text"] { flex: 1; min-width: 0; height: auto; padding: 3px 6px; border: 1px solid #13162b; background: #fff; color: inherit; font: inherit; }
+    #linksHead { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+    nav { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 12px; }
+    [hidden] { display: none !important; }
+    nav a { display: grid; place-items: center; padding: 4px 6px; border: 1px solid #13162b; background: #cfe8f7; color: inherit; text-align: center; text-decoration: none; }
+    .slot { display: grid; position: relative; min-height: 48px; }
+    .empty { display: grid; place-items: center; padding: 4px 6px; border: 1px dashed #5b5f70; background: #dcdcdc; color: #45495a; font-size: 12px; line-height: 16px; text-align: center; }
+    /* The real drop list lies invisibly over the gray box, whose words are too long for one line. */
+    .empty + select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+    .slot:focus-within { outline: 2px solid #0085ca; outline-offset: 1px; }
+    select { min-width: 0; padding: 3px; border: 1px solid #13162b; background: #fff; color: inherit; font: inherit; }
+    label { display: flex; align-items: center; gap: 8px; margin-top: 6px; cursor: pointer; }
+    input { width: 18px; height: 18px; margin: 0; accent-color: #0085ca; }
+  </style>
+  <h1><img src="icon.png" width="20" height="20" alt="" /> PXL IDE</h1>
+  <a id="open" href="https://ide.psutacm.com/" target="_blank" rel="noopener">▶ Open PXL IDE</a>
+  <div id="timer" hidden>
+    <span id="time" role="timer">0:00:00</span>
+    <button type="button" id="toggle">Start</button>
+    <button type="button" id="reset">Reset</button>
+  </div>
+  <div id="linksHead">Quick links <button type="button" id="edit" aria-pressed="false" hidden>Edit</button></div>
+  <nav aria-label="Quick links">
+    <a id="duel" href="https://arena.psutacm.com/duels" target="_blank" rel="noopener">Duels</a>
+    <a id="gitgud" href="https://arena.psutacm.com/gitgud" target="_blank" rel="noopener">Gitgud</a>
+    <form id="duelForm" action="https://arena.psutacm.com/duels" target="_blank" rel="noopener" hidden>
+      <input type="hidden" name="problem" id="duelProblem" />
+      <input type="text" name="vs" id="opponent" required maxlength="24" pattern="[A-Za-z0-9_.\-]+" title="A Codeforces handle" placeholder="Opponent's handle" aria-label="Opponent's Codeforces handle" autocomplete="off" spellcheck="false" />
+      <button>⚔ Go</button>
+    </form>
+    <div class="slot"></div>
+    <div class="slot"></div>
+  </nav>
+  <label><input type="checkbox" id="blurLabels" /> Blur rating and topics</label>
+  <label><input type="checkbox" id="hideSolved" /> Hide solved counts</label>
+  <script src="popup.js"></script>
+</html>

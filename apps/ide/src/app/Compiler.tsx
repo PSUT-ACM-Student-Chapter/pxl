@@ -16,6 +16,8 @@ import { type ExplorerTab, FileExplorer } from "@/components/FileExplorer";
 import { FileHistoryModal } from "@/components/FileHistoryModal";
 import { ContestMoreMenu, FileMenu, PrefsMenu, ThemeMenu } from "@/components/FileMenu";
 import { AUTO_TIMER_KEY, IdeTimer } from "@/components/IdeTimer";
+import { SampleTests } from "@/components/SampleTests";
+import { loadSamples, saveSamples } from "@/lib/problem-samples";
 import { IcpcCockpit, type IcpcHeaderBridge, type IcpcSampleQuickAction } from "@/components/IcpcCockpit";
 import { IdeCatWalker, IdeDisableCatsModal, IdeWaitingCats, useIdeCatController } from "@/components/IdeCatCompanions";
 import { IdeRubberDuckPanel, IdeRunReactionToast, type IdeRubberDuckSeed } from "@/components/IdeRubberDuck";
@@ -64,7 +66,9 @@ import {
   ideProblemFilename,
   ideRunAttributionFromContext,
   parseIdeProblemHashParams,
+  parseIdeProblemSamples,
   type IdeProblemContext,
+  type IdeProblemSample,
 } from "@pxl/ide-protocol/problem";
 import {
   codeLinesBucket,
@@ -500,6 +504,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   const [problemContext, setProblemContext] = useState<IdeProblemContext | null>(null);
   const problemContextRef = useRef<IdeProblemContext | null>(null);
   const problemContextByFileRef = useRef<Map<string, IdeProblemContext>>(new Map());
+  const [samplesByFile, setSamplesByFile] = useState<Record<string, IdeProblemSample[]>>({});
   const activeIdRef = useRef<string | null>(activeId);
   const sessionTrackerRef = useRef<IdeSessionTracker | null>(null);
   const sessionStartedSentRef = useRef(false);
@@ -692,14 +697,30 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
 
   /**
    * Focus an existing file matching `problemHash` or create a new one without overwriting
-   * existing code or clobbering concurrent cloud/user edits.
+   * existing code or clobbering concurrent cloud/user edits. Samples from the browser extension
+   * are attached to that file, with the first one loaded into its I/O when that is empty.
    */
   const applyProblemContextToWorkspace = useCallback(
-    (problemHash: IdeProblemContext, templatesOverride?: IdeTemplate[]) => {
+    (problemHash: IdeProblemContext, samples: IdeProblemSample[], templatesOverride?: IdeTemplate[]) => {
       const targetBase = ideProblemFilename(problemHash);
       const currentFiles = latestWorkspaceRef.current.files;
       const existing = findMatchingProblemFile(currentFiles, targetBase);
+      if (samples.length > 0) {
+        captureIdeEvent("ide_samples_imported", {
+          sample_count: samples.length,
+          problem_key: analyticsProblemKey(problemHash),
+          problem_source: problemHash.source,
+        });
+        setShowExpected(true);
+        setShowIo(true);
+      }
       if (existing) {
+        if (samples.length > 0) {
+          setSamplesByFile(saveSamples(existing.id, samples));
+          // Keep a test the user typed; the samples are one click away.
+          setFiles((prev) => prev.map((f) => (f.id === existing.id && !f.input.trim() && !f.expected.trim() ? { ...f, ...samples[0] } : f)));
+          setResult(null);
+        }
         problemContextByFileRef.current.set(existing.id, problemHash);
         setOpenTabs((prevTabs) => (prevTabs.includes(existing.id) ? prevTabs : [...prevTabs, existing.id]));
         setActiveId(existing.id);
@@ -711,7 +732,8 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } else {
         const preferredLang = currentFiles.find((item) => item.id === activeIdRef.current)?.language ?? "cpp";
         const activeTemplates = templatesOverride ?? latestWorkspaceRef.current.templates;
-        const created = blank(preferredLang, targetBase, defaultStarterFor(activeTemplates, preferredLang));
+        const created = { ...blank(preferredLang, targetBase, defaultStarterFor(activeTemplates, preferredLang)), ...samples[0] };
+        if (samples.length > 0) setSamplesByFile(saveSamples(created.id, samples));
         problemContextByFileRef.current.set(created.id, problemHash);
         setFiles((prev) => {
           if (findMatchingProblemFile(prev, targetBase) || prev.length >= MAX_FILES) return prev;
@@ -1942,6 +1964,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         if (fs) setPresentSize(clampFont(fs));
         if (localStorage.getItem(AUTO_TIMER_KEY) === "1") setAutoTimer(true);
       } catch {}
+      setSamplesByFile(loadSamples());
       setReady(true);
 
       // Refresh public IDE policy snapshot in background (ETag 304) alongside silent session check.
@@ -1972,7 +1995,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         notifyArenaSignIn(poll);
       }
       if (problemHash && !inContestLock) {
-        applyProblemContextToWorkspace(problemHash, savedTemplates);
+        applyProblemContextToWorkspace(problemHash, parseIdeProblemSamples(initialHash), savedTemplates);
       } else if (!authHash && initialHash && !icpcHash && !problemHash) {
         const shared = await decodeShare(initialHash);
         if (shared) {
@@ -2024,7 +2047,9 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
           : poll?.activeSession || joinCode
             ? "contest_mode"
             : problemHash && !inContestLock
-              ? "from_arena"
+              ? problemHash.source === "codeforces"
+                ? "from_extension"
+                : "from_arena"
               : openedShare
                 ? "share_hash"
                 : hasReturningCode
@@ -2201,7 +2226,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
             ...(tracker?.getLastOutcome() ? { last_outcome: tracker.getLastOutcome()! } : {}),
           });
         }
-        applyProblemContextToWorkspace(problemHash);
+        applyProblemContextToWorkspace(problemHash, parseIdeProblemSamples(window.location.hash));
       }
       history.replaceState(null, "", window.location.pathname + stripArenaSearchParam(window.location.search));
     };
@@ -4195,6 +4220,14 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     )
   );
 
+  const showProblemSample = (fileId: string, sample: IdeProblemSample, data: RunResult | null) => {
+    if (activeIdRef.current !== fileId || !file) return;
+    setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, ...sample } : f)));
+    setShowExpected(true);
+    setShowIo(true);
+    setResult(data && { language: file.language, data });
+  };
+
   const handleIcpcLoadSample = useCallback(
     (input: string, expected: string, runNow?: boolean) => {
       const cur = activeFileRef.current;
@@ -4770,6 +4803,17 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
               ×
             </button>
           </div>
+        )}
+        {file && samplesByFile[file.id] && !icpcSession && !activeContest && !globalContestOpen && !presenting && (
+          <SampleTests
+            key={file.id}
+            file={file}
+            samples={samplesByFile[file.id]}
+            compareOpts={compareOpts}
+            disabled={running || runPaused}
+            onRun={runSamples}
+            onShow={showProblemSample}
+          />
         )}
       </div>
 

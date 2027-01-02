@@ -13,7 +13,8 @@ export type IdeEntrySource =
   | "collab_room"
   | "contest_mode"
   | "icpc_cockpit"
-  | "from_arena";
+  | "from_arena"
+  | "from_extension";
 
 export function codeLinesBucket(code: string): CodeLinesBucket {
   if (!code) return "<20";

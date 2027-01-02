@@ -1,4 +1,4 @@
-import { sameOutput, type Language, type RunResult, type Verdict } from "./ide";
+import { sameOutput, type CompareOptions, type Language, type RunResult, type Verdict } from "./ide";
 
 export type SampleCaseInput = {
   name: string;
@@ -48,6 +48,7 @@ export function computeSampleCheckKey(
 export function evaluateSampleRunResult(
   samples: readonly SampleCaseInput[],
   runResult: RunResult,
+  compareOpts?: CompareOptions,
 ): SampleCheckSummary {
   if (samples.length === 0) {
     return {
@@ -104,7 +105,7 @@ export function evaluateSampleRunResult(
     if (run.verdict === "accepted") {
       passed = true;
     } else if (run.verdict === "ok" || run.verdict === "wrong-answer") {
-      passed = sameOutput(run.stdout, sample.output);
+      passed = sameOutput(run.stdout, sample.output, compareOpts);
       verdict = passed ? "accepted" : "wrong-answer";
     }
 

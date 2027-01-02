@@ -8,6 +8,7 @@
 | [`apps/reviews`](apps/reviews) | https://reviews.psutacm.com | PXL Reviews: anonymous lecture reviews for trainers & committee | [README](apps/reviews/README.md) |
 | [`apps/site`](apps/site) | https://psutacm.com | The chapter's landing page: story, committees, contests | [README](apps/site/README.md) |
 | [`apps/ide`](apps/ide) | https://ide.psutacm.com | PXL IDE: an open online compiler (Python in-browser via Pyodide; C++/Java on Arena's `pxl-worker` fleet with optional Piston fallback) | [README](apps/ide/README.md) |
+| [`apps/extension`](apps/extension) | — | Chrome extension: opens a Codeforces problem in PXL IDE with all its sample tests | [README](apps/extension/README.md) |
 | [`apps/worker`](apps/worker) | — | Zero-Docker Go `pxl-worker` sandbox binary for PXL Native ICPC Judging & IDE execution | [README](apps/worker/README.md) |
 | [`packages/pxl-ui`](packages/pxl-ui) | — | `@pxl/ui` — shared Calm Retro UI primitives & design tokens across all web apps | [README](packages/pxl-ui/README.md) |
 | [`packages/pxl-policy`](packages/pxl-policy) | — | `@pxl/policy` — zero-dependency cross-app policy engine, feature/role catalog, and HMAC-signed SSO & snapshot tokens (Arena, Reviews, IDE) | [README](packages/pxl-policy/README.md) |

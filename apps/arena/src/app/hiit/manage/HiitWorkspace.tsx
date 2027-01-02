@@ -17,6 +17,7 @@ import type {
   HiitSlotClaimRow,
 } from "@/lib/hiit";
 import type { HiitEditionAnalytics } from "@/lib/hiit-analytics";
+import { describeHiitAudience, isOpenHiitAudience } from "@/lib/hiit-audience";
 import { buildHiitCalendarSlots, hiitDayReadiness, hiitDraftStorageKey } from "@/lib/hiit-rules";
 import {
   bulkDeleteHiitDays,
@@ -28,6 +29,7 @@ import {
 } from "../actions";
 import { AddQuestionsDialog } from "./AddQuestionsDialog";
 import { EditorsPanel } from "./EditorsPanel";
+import type { AudiencePeople, MemberKindOption } from "./AudienceFields";
 import { CreateEditionForm, EditDayForm, EditionSettingsForm, type DiscordChannelOption } from "./forms";
 import { HiitAnalyticsPanel } from "./HiitAnalyticsPanel";
 
@@ -68,7 +70,7 @@ const STATUS_TONE = {
 
 const STATUS_META = {
   draft: { label: "Draft", desc: "Hidden from students while you schedule questions." },
-  active: { label: "Active (Live)", desc: "Live on /hiit and highlighted on the Home page." },
+  active: { label: "Active (Live)", desc: "Live for its audience on /hiit (and on Home if featured)." },
   finished: { label: "Finished", desc: "Archived on /hiit — everyone can still upsolve." },
 } as const;
 
@@ -114,6 +116,8 @@ export function HiitWorkspace({
   discordInviteUrl,
   discordChannels = [],
   memberSuggestions = [],
+  memberKinds = [],
+  audiencePeople,
 }: {
   editions: ManagedEditionSummary[];
   selected: ManagedEdition | null;
@@ -128,8 +132,12 @@ export function HiitWorkspace({
   discordInviteUrl?: string | null;
   discordChannels?: DiscordChannelOption[];
   memberSuggestions?: Array<{ handle: string; name: string | null }>;
+  memberKinds?: MemberKindOption[];
+  /** People hand-picked for the selected edition's audience. */
+  audiencePeople?: AudiencePeople;
 }) {
   const [creating, setCreating] = useState<boolean>(editions.length === 0 && canCreateEdition);
+  const kindLabels = useMemo(() => new Map(memberKinds.map((k) => [k.slug, k.label])), [memberKinds]);
   const [editingDayId, setEditingDayId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<DaySort>("manual");
@@ -675,7 +683,13 @@ export function HiitWorkspace({
 
         <Card tone="default" padding="md" className="space-y-3">
           <h3 className="font-pixel text-[9px] text-title">EDITION DETAILS &amp; SCHEDULE</h3>
-          <EditionSettingsForm key={current.edition.id} edition={current.edition} discordChannels={discordChannels} />
+          <EditionSettingsForm
+            key={current.edition.id}
+            edition={current.edition}
+            discordChannels={discordChannels}
+            memberKinds={memberKinds}
+            audiencePeople={audiencePeople}
+          />
         </Card>
 
         <Card tone="danger" padding="md" className="flex flex-wrap items-center justify-between gap-3">
@@ -710,6 +724,7 @@ export function HiitWorkspace({
               memberReach={memberReach}
               discordInviteUrl={discordInviteUrl}
               discordChannels={discordChannels}
+              memberKinds={memberKinds}
             />
           </div>
         </Window>
@@ -763,6 +778,14 @@ export function HiitWorkspace({
                     <Badge tone={STATUS_TONE[current.edition.status]}>{STATUS_META[current.edition.status].label}</Badge>
                     <Badge tone={isCoLead ? "accent" : "info"}>{isCoLead ? "CO-LEAD" : "AUTHOR"}</Badge>
                     <span className="text-xs text-ink/70">Unlocks {current.edition.unlockTime} Amman</span>
+                    {!isOpenHiitAudience(current.edition.audience) && (
+                      <span className="text-xs text-ink/70">
+                        · <span aria-hidden>🔒</span> {describeHiitAudience(current.edition.audience, kindLabels)}
+                      </span>
+                    )}
+                    {current.edition.placement !== "featured" && (
+                      <span className="text-xs text-ink/70">· {current.edition.placement === "listed" ? "HIIT page only" : "Link only"}</span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">

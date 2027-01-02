@@ -685,6 +685,14 @@ export const PXL_EVENT_CATALOG = [
     ],
   },
   {
+    event: "ide_samples_imported",
+    app: "ide",
+    label: "IDE Samples Imported",
+    category: "ide",
+    description: "Problem opened from the PXL browser extension with its sample tests.",
+    commonProperties: ["sample_count", "problem_key", "problem_source"],
+  },
+  {
     event: "ide_first_edit",
     app: "ide",
     label: "IDE First Edit",

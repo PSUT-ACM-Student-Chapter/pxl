@@ -476,7 +476,7 @@ export function ChallengeForm({
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {selected.fromGitGud && !isHostMode && <Badge tone="warning">From GitGud</Badge>}
+                    {selected.fromGitGud && !isHostMode && <Badge tone="warning">From link</Badge>}
                     {isHostMode && <Badge tone="accent">Hidden from players</Badge>}
                     <a
                       href={selected.url}

@@ -10,9 +10,11 @@ import {
   canManageHiit,
   hiitEditionView,
   hiitMemberHandleSuggestions,
+  hiitMemberKindOptions,
   resolvePublicRefHandle,
   visibleHiitEditionsForUser,
 } from "@/lib/hiit";
+import { describeHiitAudience, hasHiitAudienceCriteria } from "@/lib/hiit-audience";
 import { checkFeature } from "@/lib/policy";
 import { refreshMember } from "@/lib/sync";
 import { currentZenPractice } from "@/lib/theme";
@@ -57,16 +59,34 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
     }
   }
 
+  // `?edition=` can open any edition this viewer may see (incl. link-only ones); the default is the newest
+  // listed live edition that is fully open to them.
   const requested = typeof sp.edition === "string" ? editions.find((e) => e.slug === sp.edition) : null;
-  const edition = requested ?? editions.find((e) => e.status === "active") ?? editions[0] ?? null;
+  const listedOpen = editions.filter((e) => e.listed && e.access === "open");
+  const edition =
+    requested ??
+    listedOpen.find((e) => e.status === "active") ??
+    listedOpen[0] ??
+    editions.find((e) => e.listed && e.status === "active") ?? // a live "🔒 For …" teaser beats an empty page
+    null;
+  const isOpen = edition?.access === "open";
+  const navEditions = editions.filter((e) => e.listed || e.id === edition?.id);
   const cleanRef = refHandle && user?.cfHandle?.toLowerCase() !== refHandle.toLowerCase() ? refHandle : null;
 
-  const [view, handleRows] = await Promise.all([
-    edition ? hiitEditionView(edition, user?.id, { now: new Date(nowMs) }) : Promise.resolve(null),
-    edition && edition.status === "active" && user && !isTestUser(user) && gate.writable
+  const [view, handleRows, kindOptions] = await Promise.all([
+    edition && isOpen ? hiitEditionView(edition, user?.id, { now: new Date(nowMs) }) : Promise.resolve(null),
+    edition && isOpen && edition.status === "active" && user && !isTestUser(user) && gate.writable
       ? hiitMemberHandleSuggestions(false)
       : Promise.resolve([]),
+    edition && !isOpen && edition.audience.memberKinds?.length ? hiitMemberKindOptions() : Promise.resolve([]),
   ]);
+  // Teaser copy for locked editions; hand-picked people are never counted or named.
+  const lockedFor =
+    edition && !isOpen
+      ? hasHiitAudienceCriteria(edition.audience)
+        ? describeHiitAudience(edition.audience, new Map(kindOptions.map((k) => [k.slug, k.label])), 0)
+        : "Invite only"
+      : null;
 
   const myHandleLower = user?.cfHandle?.toLowerCase() ?? null;
   const memberHandles = handleRows
@@ -104,17 +124,23 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
           }
         />
 
-        {editions.length > 1 && (
+        {navEditions.length > 1 && (
           <nav aria-label="HIIT editions" className="flex flex-wrap items-center gap-2">
             <span className="font-pixel text-[8px] text-ink/70">EDITIONS</span>
-            {editions.map((e) => (
+            {navEditions.map((e) => (
               <ButtonLink
                 key={e.id}
-                href={e.status === "active" ? "/hiit" : `/hiit?edition=${encodeURIComponent(e.slug)}`}
+                href={`/hiit?edition=${encodeURIComponent(e.slug)}`}
                 aria-current={edition?.id === e.id ? "page" : undefined}
                 variant={edition?.id === e.id ? "primary" : "secondary"}
                 size="sm"
               >
+                {e.access === "locked" && (
+                  <>
+                    <span aria-hidden>🔒 </span>
+                    <span className="sr-only">Locked: </span>
+                  </>
+                )}
                 {e.name}
                 {e.status === "active" ? " · LIVE" : e.status === "draft" ? " · DRAFT" : ""}
               </ButtonLink>
@@ -123,7 +149,23 @@ export default async function HiitPage({ searchParams }: PageProps<"/hiit">) {
         )}
       </div>
 
-      {!edition || !view ? (
+      {edition && lockedFor ? (
+        <Window title="HIIT Campaign" tour="hiit-today">
+          <div className="space-y-3">
+            <p className="font-term text-xl text-ink/80">
+              <span aria-hidden>🔒 </span>This campaign is for: <strong>{lockedFor}</strong>
+            </p>
+            {edition.description && <p className="text-sm leading-relaxed text-ink/85">{edition.description}</p>}
+            {!user ? (
+              <ButtonLink href={loginHref} variant="primary" size="sm">
+                <span aria-hidden>▶</span> Sign in to check if you qualify
+              </ButtonLink>
+            ) : (
+              <p className="text-sm text-ink/70">This one isn&apos;t open to you. Ask a HIIT organizer if you think you should be in.</p>
+            )}
+          </div>
+        </Window>
+      ) : !edition || !view ? (
         <Window title="HIIT Campaign" tour="hiit-today">
           <div className="space-y-3">
             <p className="font-term text-xl text-ink/80">
