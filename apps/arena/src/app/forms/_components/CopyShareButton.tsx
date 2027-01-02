@@ -51,6 +51,7 @@ export function ConfirmActionButton({
   confirmTitle,
   confirmLabel,
   danger = false,
+  confirmDanger,
   undoAction,
   undoFields,
   undoMessage,
@@ -63,11 +64,13 @@ export function ConfirmActionButton({
   confirmTitle?: string;
   confirmLabel?: string;
   danger?: boolean;
+  confirmDanger?: boolean;
   undoAction?: (formData: FormData) => void | Promise<void>;
   undoFields?: Record<string, string>;
   undoMessage?: string;
   undoLabel?: string;
 }) {
+  const modalDanger = confirmDanger ?? danger;
   const inner = (
     <>
       {Object.entries(fields).map(([k, v]) => (
@@ -76,9 +79,9 @@ export function ConfirmActionButton({
       {confirmText ? (
         <ConfirmButton
           message={confirmText}
-          title={confirmTitle ?? (danger ? "CONFIRM DELETE" : "CONFIRM ACTION")}
+          title={confirmTitle ?? (modalDanger ? "CONFIRM DELETE" : "CONFIRM ACTION")}
           confirmLabel={confirmLabel ?? label}
-          danger={danger}
+          danger={modalDanger}
           className={`chip text-xs ${danger ? "chip-danger" : ""}`}
         >
           {label}

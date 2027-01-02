@@ -43,6 +43,7 @@ import {
 import { getNotifyConfig } from "@/lib/notify";
 import { sanitizeReplyToEmail } from "@/lib/notify-rules";
 import { checkFeature } from "@/lib/policy";
+import { confirmFormStatus } from "@/lib/state-confirm";
 import { isTeamStructuredForm } from "@/lib/form-auto-teams";
 import { countSyncedArenaTeamsForForm } from "@/lib/form-auto-teams-server";
 import { dayKey } from "@/lib/scoring";
@@ -461,24 +462,37 @@ export default async function FormResponsesPage({ params }: { params: Promise<{ 
             <Link href={`/forms/${form.slug}`} target="_blank" className="chip text-xs">
               OPEN ↗
             </Link>
-            {form.status !== "open" ? (
-              <ConfirmActionButton
-                action={setFormStatusAction}
-                fields={{ id: form.id, status: "open" }}
-                label="PUBLISH"
-              />
-            ) : (
-              <ConfirmActionButton
-                action={setFormStatusAction}
-                fields={{ id: form.id, status: "closed" }}
-                label="CLOSE FORM"
-                confirmText={
-                  form.autoCreateTeamsOnClose
-                    ? `Close "${form.title}"? Students will no longer be able to submit responses, and Arena Teams (/teams) will be created automatically for multi-member teams.`
-                    : `Close "${form.title}"? Students will no longer be able to submit responses.`
-                }
-              />
-            )}
+            {form.status !== "open" ? (() => {
+              const copy = confirmFormStatus({ formTitle: form.title, next: "open" });
+              return (
+                <ConfirmActionButton
+                  action={setFormStatusAction}
+                  fields={{ id: form.id, status: "open" }}
+                  label="PUBLISH"
+                  confirmTitle={copy.title}
+                  confirmText={copy.message}
+                  confirmLabel={copy.confirmLabel}
+                  confirmDanger={copy.danger}
+                />
+              );
+            })() : (() => {
+              const copy = confirmFormStatus({
+                formTitle: form.title,
+                next: "closed",
+                autoCreateTeamsOnClose: form.autoCreateTeamsOnClose,
+              });
+              return (
+                <ConfirmActionButton
+                  action={setFormStatusAction}
+                  fields={{ id: form.id, status: "closed" }}
+                  label="CLOSE FORM"
+                  confirmTitle={copy.title}
+                  confirmText={copy.message}
+                  confirmLabel={copy.confirmLabel}
+                  confirmDanger={copy.danger}
+                />
+              );
+            })()}
           </div>
         </div>
 

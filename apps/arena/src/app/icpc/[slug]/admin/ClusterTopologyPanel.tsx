@@ -7,9 +7,11 @@ import {
   revokeIcpcClusterNodeAction,
   toggleContestProtectionModeAction,
 } from "@/app/icpc/actions";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import type { ClusterTopologySummary } from "@/lib/icpc-cluster-sync";
 import type { ClusterPeerHealthStatus } from "@/lib/icpc-cluster-sync-policy";
 import { psQuote, shellQuote } from "@/lib/icpc-worker-policy";
+import { confirmIcpcProtectionMode } from "@/lib/state-confirm";
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber";
@@ -127,9 +129,10 @@ export function ClusterTopologyPanel({
     onNotify?.(res);
   };
 
-  const handleToggleProtection = () => {
+  const [pendingProtectionNext, setPendingProtectionNext] = useState<boolean | null>(null);
+
+  const executeToggleProtection = (next: boolean) => {
     if (busy || !canManageGlobal) return;
-    const next = !protectionMode;
     setBusyKey("protection");
     startTransition(async () => {
       try {
@@ -146,6 +149,11 @@ export function ClusterTopologyPanel({
         setBusyKey(null);
       }
     });
+  };
+
+  const handleToggleProtection = () => {
+    if (busy || !canManageGlobal) return;
+    setPendingProtectionNext(!protectionMode);
   };
 
   const handleMintNode = () => {
@@ -575,6 +583,25 @@ export function ClusterTopologyPanel({
           </table>
         </div>
       )}
+      {pendingProtectionNext !== null && (() => {
+        const copy = confirmIcpcProtectionMode(pendingProtectionNext);
+        return (
+          <ConfirmModal
+            open
+            title={copy.title}
+            message={copy.message}
+            confirmLabel={copy.confirmLabel}
+            danger={copy.danger}
+            confirmDisabled={busy}
+            onCancel={() => setPendingProtectionNext(null)}
+            onConfirm={() => {
+              const next = pendingProtectionNext;
+              setPendingProtectionNext(null);
+              executeToggleProtection(next);
+            }}
+          />
+        );
+      })()}
     </section>
   );
 }

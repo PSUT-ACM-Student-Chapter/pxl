@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useId, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Badge, Button } from "@/components/ui";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
+import { confirmExperimentToggle } from "@/lib/state-confirm";
 import {
   EXPERIMENT_CONTROL_SOURCES,
   EXPERIMENT_STATUSES,
@@ -177,7 +179,10 @@ export function ExperimentsClient({
     setNotice(res.ok ? { ok: true, text: res.message } : { ok: false, text: res.error });
   }
 
-  function handleToggleRunning(def: ExperimentDefinition, nextOn: boolean) {
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+
+  function executeToggleRunning(def: ExperimentDefinition, nextOn: boolean) {
+    if (isPending || busyKey !== null) return;
     setBusyKey(def.key);
     startTransition(async () => {
       const fd = new FormData();
@@ -187,6 +192,15 @@ export function ExperimentsClient({
       setBusyKey((cur) => (cur === def.key ? null : cur));
       report(res);
       router.refresh();
+    });
+  }
+
+  function handleToggleRunning(def: ExperimentDefinition, nextOn: boolean) {
+    if (isPending || busyKey !== null) return;
+    const copy = confirmExperimentToggle({ name: def.name, key: def.key, nextRunning: nextOn });
+    setPendingConfirm({
+      ...copy,
+      onConfirm: () => executeToggleRunning(def, nextOn),
     });
   }
 
@@ -205,7 +219,8 @@ export function ExperimentsClient({
     });
   }
 
-  function handleRestore(def: ExperimentDefinition) {
+  function executeRestore(def: ExperimentDefinition) {
+    if (isPending || busyKey !== null) return;
     const token = `restore:${def.key}`;
     setBusyKey(token);
     startTransition(async () => {
@@ -215,6 +230,17 @@ export function ExperimentsClient({
       setBusyKey((cur) => (cur === token ? null : cur));
       report(res);
       router.refresh();
+    });
+  }
+
+  function handleRestore(def: ExperimentDefinition) {
+    if (isPending || busyKey !== null) return;
+    setPendingConfirm({
+      title: `RESTORE EXPERIMENT "${def.name}"?`,
+      message: `Restore "${def.name}" (${def.key}) from archived back to active experiments?`,
+      confirmLabel: "RESTORE EXPERIMENT",
+      danger: false,
+      onConfirm: () => executeRestore(def),
     });
   }
 
@@ -823,6 +849,11 @@ export function ExperimentsClient({
           }}
         />
       )}
+      <PendingConfirmModal
+        pending={pendingConfirm}
+        onClear={() => setPendingConfirm(null)}
+        confirmDisabled={isPending || busyKey !== null}
+      />
     </div>
   );
 }

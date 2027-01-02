@@ -6,7 +6,9 @@ import { ActionMenu } from "@pxl/ui/ActionMenu";
 import { ClientTabs } from "@pxl/ui/ClientTabs";
 import { Window } from "@pxl/ui/window";
 import { Badge, Button, Card, Inset, StatusStrip } from "@/components/ui";
+import { ConfirmButton, PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import { ConfirmSubmit } from "@/app/training/forms";
+import { confirmHiitStatus } from "@/lib/state-confirm";
 import type {
   HiitDayView,
   HiitEdition,
@@ -146,6 +148,7 @@ export function HiitWorkspace({
   const [addTargetDay, setAddTargetDay] = useState<number | null>(null);
   const [hasBulkDraft, setHasBulkDraft] = useState(false);
   const [notifyLaunch, setNotifyLaunch] = useState(true);
+  const [pendingActionConfirm, setPendingActionConfirm] = useState<PendingConfirm | null>(null);
   const deleteEditionFormRef = useRef<HTMLFormElement>(null);
 
   const current = selected;
@@ -252,24 +255,26 @@ export function HiitWorkspace({
 
   const handleBulkRemove = () => {
     if (!current || selectedIds.size === 0) return;
-    if (
-      !window.confirm(
-        `Move ${selectedIds.size} selected question${selectedIds.size === 1 ? "" : "s"} to Trash (kept for 30 days)? Their day slots will stay open.`,
-      )
-    ) {
-      return;
-    }
     const ids = [...selectedIds];
-    setStatusBanner({ text: "Removing selected…", tone: "success" });
-    startTransition(async () => {
-      const res = await bulkDeleteHiitDays(current.edition.id, ids);
-      if (res.ok) {
-        setSelectedIds(new Set());
-        const count = res.count ?? ids.length;
-        setStatusBanner({ text: `✓ Moved ${count} question${count === 1 ? "" : "s"} to Trash`, tone: "success" });
-      } else {
-        setStatusBanner({ text: res.error ?? "Bulk remove failed", tone: "danger" });
-      }
+    const editionId = current.edition.id;
+    setPendingActionConfirm({
+      title: `REMOVE ${ids.length} QUESTION${ids.length === 1 ? "" : "S"}?`,
+      message: `Move ${ids.length} selected question${ids.length === 1 ? "" : "s"} to Trash (kept for 30 days)? Their day slots will stay open.`,
+      confirmLabel: "MOVE TO TRASH",
+      danger: true,
+      onConfirm: () => {
+        setStatusBanner({ text: "Removing selected…", tone: "success" });
+        startTransition(async () => {
+          const res = await bulkDeleteHiitDays(editionId, ids);
+          if (res.ok) {
+            setSelectedIds(new Set());
+            const count = res.count ?? ids.length;
+            setStatusBanner({ text: `✓ Moved ${count} question${count === 1 ? "" : "s"} to Trash`, tone: "success" });
+          } else {
+            setStatusBanner({ text: res.error ?? "Bulk remove failed", tone: "danger" });
+          }
+        });
+      },
     });
   };
 
@@ -599,10 +604,17 @@ export function HiitWorkspace({
                             label: "Remove (keep slot open)",
                             danger: true,
                             onSelect: () => {
-                              if (!window.confirm(`Remove Day ${d.dayNumber} ("${d.title}") and leave Day ${d.dayNumber} open?`)) return;
-                              const fd = new FormData();
-                              fd.set("dayId", d.id);
-                              startTransition(() => deleteHiitDay(fd));
+                              setPendingActionConfirm({
+                                title: `REMOVE DAY ${d.dayNumber}?`,
+                                message: `Remove Day ${d.dayNumber} ("${d.title}") and leave Day ${d.dayNumber} open?`,
+                                confirmLabel: "REMOVE QUESTION",
+                                danger: true,
+                                onConfirm: () => {
+                                  const fd = new FormData();
+                                  fd.set("dayId", d.id);
+                                  startTransition(() => deleteHiitDay(fd));
+                                },
+                              });
                             },
                           },
                           {
@@ -611,11 +623,18 @@ export function HiitWorkspace({
                             label: "Remove & shift later days up",
                             danger: true,
                             onSelect: () => {
-                              if (!window.confirm(`Remove Day ${d.dayNumber} ("${d.title}") and shift later days up by 1?`)) return;
-                              const fd = new FormData();
-                              fd.set("dayId", d.id);
-                              fd.set("shift", "1");
-                              startTransition(() => deleteHiitDay(fd));
+                              setPendingActionConfirm({
+                                title: `REMOVE DAY ${d.dayNumber} & SHIFT?`,
+                                message: `Remove Day ${d.dayNumber} ("${d.title}") and shift later days up by 1?`,
+                                confirmLabel: "REMOVE & SHIFT",
+                                danger: true,
+                                onConfirm: () => {
+                                  const fd = new FormData();
+                                  fd.set("dayId", d.id);
+                                  fd.set("shift", "1");
+                                  startTransition(() => deleteHiitDay(fd));
+                                },
+                              });
                             },
                           },
                         ]}
@@ -649,6 +668,12 @@ export function HiitWorkspace({
             {(["draft", "active", "finished"] as const).map((st) => {
               const active = current.edition.status === st;
               const meta = STATUS_META[st];
+              const copy = confirmHiitStatus({
+                editionName: current.edition.name,
+                current: current.edition.status,
+                next: st,
+                notifyLaunch,
+              });
               return (
                 <form key={st} action={setEditionStatus}>
                   <input type="hidden" name="editionId" value={current.edition.id} />
@@ -656,17 +681,20 @@ export function HiitWorkspace({
                   {current.edition.status === "draft" && st === "active" && notifyLaunch && (
                     <input type="hidden" name="notifyMembers" value="on" />
                   )}
-                  <button
-                    type="submit"
+                  <ConfirmButton
+                    title={copy.title}
+                    message={copy.message}
+                    confirmLabel={copy.confirmLabel}
+                    danger={copy.danger}
                     disabled={active}
-                    aria-pressed={active}
+                    ariaPressed={active}
                     className={`w-full border-2 border-line px-3 py-2 text-left transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                       active ? "cursor-default bg-acm text-white" : "cursor-pointer bg-panel text-ink hover:bg-subtle"
                     }`}
                   >
                     <span className="block font-pixel text-[9px]">{meta.label}</span>
                     <span className={`mt-1 block text-xs leading-snug ${active ? "text-white/85" : "text-ink/75"}`}>{meta.desc}</span>
-                  </button>
+                  </ConfirmButton>
                 </form>
               );
             })}
@@ -809,8 +837,13 @@ export function HiitWorkspace({
                                 label: "Delete edition",
                                 danger: true,
                                 onSelect: () => {
-                                  if (!window.confirm(`Delete "${current.edition.name}" and all its scheduled days?`)) return;
-                                  deleteEditionFormRef.current?.requestSubmit();
+                                  setPendingActionConfirm({
+                                    title: `DELETE "${current.edition.name}"?`,
+                                    message: `Delete "${current.edition.name}" and all its scheduled days? Moves this edition to Trash (recoverable for 30 days).`,
+                                    confirmLabel: "DELETE EDITION",
+                                    danger: true,
+                                    onConfirm: () => deleteEditionFormRef.current?.requestSubmit(),
+                                  });
                                 },
                               },
                             ]
@@ -897,6 +930,11 @@ export function HiitWorkspace({
           )}
         </div>
       )}
+      <PendingConfirmModal
+        pending={pendingActionConfirm}
+        onClear={() => setPendingActionConfirm(null)}
+        confirmDisabled={pendingAction}
+      />
     </div>
   );
 }

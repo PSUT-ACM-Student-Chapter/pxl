@@ -333,6 +333,7 @@ export async function listManagedForms() {
       maxResponses: forms.maxResponses,
       maxUsers: forms.maxUsers,
       allowUserCapOverflow: forms.allowUserCapOverflow,
+      autoCreateTeamsOnClose: forms.autoCreateTeamsOnClose,
       closesAt: forms.closesAt,
       createdAt: forms.createdAt,
       updatedAt: forms.updatedAt,

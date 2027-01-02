@@ -5,7 +5,6 @@ import { semesterQuery } from "@/lib/semesters";
 import { deleteLecture, setLectureOpen } from "@/app/lecture-actions";
 import { ConfirmSubmit } from "@/components/ConfirmSubmit";
 import { Meter } from "@/components/Meter";
-import { SubmitButton } from "@/components/SubmitButton";
 import { UndoForm } from "@/components/UndoToast";
 import { Window } from "@pxl/ui/window";
 import { portalBase, type Portal } from "@/lib/access";
@@ -114,7 +113,13 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
                 <input type="hidden" name="portal" value={portal} />
                 <input type="hidden" name="id" value={lecture.id} />
                 <input type="hidden" name="isOpen" value="false" />
-                <SubmitButton className="btn btn-ghost">■ CLOSE NOW</SubmitButton>
+                <ConfirmSubmit
+                  label="■ CLOSE NOW"
+                  title="CLOSE REVIEWS NOW?"
+                  message="Close the review window for this lecture immediately? Students with the link will no longer be able to submit reviews."
+                  confirmLabel="CLOSE REVIEWS"
+                  className="btn btn-ghost"
+                />
               </UndoForm>
             )}
             {!open && (
@@ -122,7 +127,14 @@ export async function LectureDetail({ lecture, portal }: { lecture: Lecture; por
                 <input type="hidden" name="portal" value={portal} />
                 <input type="hidden" name="id" value={lecture.id} />
                 <input type="hidden" name="isOpen" value="true" />
-                <SubmitButton>▶ REOPEN FOR {REVIEW_WINDOW_MINUTES} MIN</SubmitButton>
+                <ConfirmSubmit
+                  label={`▶ REOPEN FOR ${REVIEW_WINDOW_MINUTES} MIN`}
+                  title="REOPEN REVIEW WINDOW?"
+                  message={`Reopen reviews for this lecture for the next ${REVIEW_WINDOW_MINUTES} minutes? Students with the link will be able to submit new reviews immediately.`}
+                  confirmLabel={`REOPEN (${REVIEW_WINDOW_MINUTES} MIN)`}
+                  className="btn"
+                  danger={false}
+                />
               </form>
             )}
           </div>

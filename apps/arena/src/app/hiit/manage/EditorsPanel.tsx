@@ -2,6 +2,7 @@
 
 import { useActionState, useState, useTransition } from "react";
 import { Badge, Button, Card, Inset } from "@/components/ui";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import { FormResult } from "@/components/Flash";
 import { SubmitButton } from "@/components/SubmitButton";
 import { useKeptForm } from "@/app/training/forms";
@@ -42,6 +43,7 @@ export function EditorsPanel({
   const { ref: invRef, onSubmit: invOnSubmit } = useKeptForm(invAction, invState);
   const [mutating, startMutate] = useTransition();
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
 
   const listId = `hiit-member-suggestions-${editionId}`;
 
@@ -139,11 +141,23 @@ export function EditorsPanel({
                         size="sm"
                         disabled={mutating}
                         onClick={() => {
-                          const fd = new FormData();
-                          fd.set("editionId", editionId);
-                          fd.set("userId", ed.userId);
-                          fd.set("role", ed.role === "co_lead" ? "author" : "co_lead");
-                          startMutate(() => updateEditionEditorRole(fd));
+                          const nextRole = ed.role === "co_lead" ? "author" : "co_lead";
+                          setPendingConfirm({
+                            title: nextRole === "co_lead" ? `PROMOTE ${displayName} TO CO-LEAD?` : `CHANGE ${displayName} TO AUTHOR?`,
+                            message:
+                              nextRole === "co_lead"
+                                ? `Grant ${displayName} Co-Lead access for this HIIT edition? They will be able to change campaign status, edit settings, and manage editors.`
+                                : `Change ${displayName}'s role to Author? They will keep question editing access but lose Co-Lead settings and status controls.`,
+                            confirmLabel: nextRole === "co_lead" ? "MAKE CO-LEAD" : "MAKE AUTHOR",
+                            danger: nextRole !== "co_lead",
+                            onConfirm: () => {
+                              const fd = new FormData();
+                              fd.set("editionId", editionId);
+                              fd.set("userId", ed.userId);
+                              fd.set("role", nextRole);
+                              startMutate(() => updateEditionEditorRole(fd));
+                            },
+                          });
                         }}
                       >
                         Make {ed.role === "co_lead" ? "Author" : "Co-Lead"}
@@ -154,11 +168,18 @@ export function EditorsPanel({
                         size="sm"
                         disabled={mutating}
                         onClick={() => {
-                          if (!window.confirm(`Remove ${displayName} from this HIIT edition's editors?`)) return;
-                          const fd = new FormData();
-                          fd.set("editionId", editionId);
-                          fd.set("userId", ed.userId);
-                          startMutate(() => removeEditionEditor(fd));
+                          setPendingConfirm({
+                            title: `REMOVE ${displayName}?`,
+                            message: `Remove ${displayName} from this HIIT edition's editors?`,
+                            confirmLabel: "REMOVE EDITOR",
+                            danger: true,
+                            onConfirm: () => {
+                              const fd = new FormData();
+                              fd.set("editionId", editionId);
+                              fd.set("userId", ed.userId);
+                              startMutate(() => removeEditionEditor(fd));
+                            },
+                          });
                         }}
                       >
                         Remove
@@ -257,11 +278,18 @@ export function EditorsPanel({
                           size="sm"
                           disabled={mutating}
                           onClick={() => {
-                            if (!window.confirm(`Revoke invite link "${inv.label}"? Nobody else will be able to use it.`)) return;
-                            const fd = new FormData();
-                            fd.set("editionId", editionId);
-                            fd.set("inviteId", inv.id);
-                            startMutate(() => revokeEditorInvite(fd));
+                            setPendingConfirm({
+                              title: `REVOKE INVITE "${inv.label}"?`,
+                              message: `Revoke invite link "${inv.label}"? Nobody else will be able to use it.`,
+                              confirmLabel: "REVOKE INVITE",
+                              danger: true,
+                              onConfirm: () => {
+                                const fd = new FormData();
+                                fd.set("editionId", editionId);
+                                fd.set("inviteId", inv.id);
+                                startMutate(() => revokeEditorInvite(fd));
+                              },
+                            });
                           }}
                         >
                           Revoke
@@ -275,6 +303,11 @@ export function EditorsPanel({
           )}
         </Card>
       )}
+      <PendingConfirmModal
+        pending={pendingConfirm}
+        onClear={() => setPendingConfirm(null)}
+        confirmDisabled={mutating}
+      />
     </div>
   );
 }

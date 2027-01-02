@@ -9,12 +9,14 @@ import {
   runCasGarbageCollectionAction,
   triggerIcpcPrewarmAction,
 } from "@/app/icpc/actions";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import type { CasGcReport, ContestPrewarmStatus } from "@/lib/cas-packfile";
 import {
   buildWorkerJoinCommands,
   type WorkerPool,
   type WorkerStatus,
 } from "@/lib/icpc-worker-policy";
+import { confirmIcpcWorkerAction } from "@/lib/state-confirm";
 import type { WorkerFleetSummary } from "@/lib/icpc-worker-scheduler";
 
 type JoinTab = "linux" | "usbLinux" | "windowsUsb" | "usbEnv" | "wsl2" | "docker";
@@ -339,7 +341,13 @@ export function WorkersPanel({
       });
   };
 
-  const handleAction = (workerId: string, action: "drain" | "online" | "quarantine" | "revoke") => {
+  const [pendingWorkerAction, setPendingWorkerAction] = useState<{
+    workerId: string;
+    workerName: string;
+    action: "drain" | "online" | "quarantine";
+  } | null>(null);
+
+  const executeWorkerAction = (workerId: string, action: "drain" | "online" | "quarantine" | "revoke") => {
     if (busy) return;
     setConfirmRevokeId(null);
     setBusyKey(`${workerId}:${action}`);
@@ -352,6 +360,16 @@ export function WorkersPanel({
         setBusyKey(null);
       }
     });
+  };
+
+  const handleAction = (workerId: string, action: "drain" | "online" | "quarantine" | "revoke") => {
+    if (busy) return;
+    if (action === "revoke") {
+      executeWorkerAction(workerId, action);
+      return;
+    }
+    const workerName = fleet.workers.find((w) => w.id === workerId)?.name ?? workerId;
+    setPendingWorkerAction({ workerId, workerName, action });
   };
 
   const handleRefresh = () => {
@@ -1196,6 +1214,25 @@ export function WorkersPanel({
           );
         })()}
       </div>
+      {pendingWorkerAction && (() => {
+        const copy = confirmIcpcWorkerAction(pendingWorkerAction.action, pendingWorkerAction.workerName);
+        return (
+          <ConfirmModal
+            open
+            title={copy.title}
+            message={copy.message}
+            confirmLabel={copy.confirmLabel}
+            danger={copy.danger}
+            confirmDisabled={busy}
+            onCancel={() => setPendingWorkerAction(null)}
+            onConfirm={() => {
+              const target = pendingWorkerAction;
+              setPendingWorkerAction(null);
+              executeWorkerAction(target.workerId, target.action);
+            }}
+          />
+        );
+      })()}
     </section>
   );
 }

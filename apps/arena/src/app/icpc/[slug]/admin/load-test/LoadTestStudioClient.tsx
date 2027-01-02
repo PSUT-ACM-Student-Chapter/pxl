@@ -12,6 +12,12 @@ import {
   PageHeader,
 } from "@/components/ui";
 import { Dialog } from "@/components/ui/Dialog";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
+import {
+  confirmIcpcContestDayMode,
+  confirmIcpcProtectionMode,
+  confirmIcpcScalingPreset,
+} from "@/lib/state-confirm";
 import {
   applyIcpcScalingPresetAction,
   prewarmContestAllAction,
@@ -397,11 +403,13 @@ export function LoadTestStudioClient({
     }
   }, [contest.slug]);
 
-  const handleToggleDayMode = useCallback(async () => {
+  const [pendingStateConfirm, setPendingStateConfirm] = useState<PendingConfirm | null>(null);
+
+  const executeToggleDayMode = useCallback(async (next: boolean) => {
+    if (busyKey !== null) return;
     setBusyKey("dayMode");
     setNotice(null);
     try {
-      const next = !contestDayMode;
       const res = await setContestDayModeAction(contest.slug, {
         enabled: next,
         applyLargePreset: next,
@@ -421,10 +429,21 @@ export function LoadTestStudioClient({
     } finally {
       setBusyKey(null);
     }
-  }, [contest.slug, contestDayMode]);
+  }, [busyKey, contest.slug]);
 
-  const handleApplyScaling = useCallback(
+  const handleToggleDayMode = useCallback(() => {
+    if (busyKey !== null) return;
+    const next = !contestDayMode;
+    const copy = confirmIcpcContestDayMode(next);
+    setPendingStateConfirm({
+      ...copy,
+      onConfirm: () => void executeToggleDayMode(next),
+    });
+  }, [busyKey, contestDayMode, executeToggleDayMode]);
+
+  const executeApplyScaling = useCallback(
     async (preset: "standard" | "large") => {
+      if (busyKey !== null) return;
       setBusyKey(`scaling:${preset}`);
       setNotice(null);
       try {
@@ -441,14 +460,26 @@ export function LoadTestStudioClient({
         setBusyKey(null);
       }
     },
-    [contest.slug],
+    [busyKey, contest.slug],
   );
 
-  const handleToggleProtection = useCallback(async () => {
+  const handleApplyScaling = useCallback(
+    (preset: "standard" | "large") => {
+      if (busyKey !== null) return;
+      const copy = confirmIcpcScalingPreset(preset);
+      setPendingStateConfirm({
+        ...copy,
+        onConfirm: () => void executeApplyScaling(preset),
+      });
+    },
+    [busyKey, executeApplyScaling],
+  );
+
+  const executeToggleProtection = useCallback(async (next: boolean) => {
+    if (busyKey !== null) return;
     setBusyKey("protection");
     setNotice(null);
     try {
-      const next = !effectiveProtectionMode;
       const res = await toggleContestProtectionModeAction(contest.slug, next);
       if (!res.ok) {
         setNotice({ tone: "err", text: res.error ?? "Could not update Protection Mode." });
@@ -462,7 +493,17 @@ export function LoadTestStudioClient({
     } finally {
       setBusyKey(null);
     }
-  }, [contest.slug, effectiveProtectionMode]);
+  }, [busyKey, contest.slug]);
+
+  const handleToggleProtection = useCallback(() => {
+    if (busyKey !== null) return;
+    const next = !effectiveProtectionMode;
+    const copy = confirmIcpcProtectionMode(next);
+    setPendingStateConfirm({
+      ...copy,
+      onConfirm: () => void executeToggleProtection(next),
+    });
+  }, [busyKey, effectiveProtectionMode, executeToggleProtection]);
 
   const handlePrewarm = useCallback(async () => {
     setBusyKey("prewarm");
@@ -1242,6 +1283,11 @@ export function LoadTestStudioClient({
           />
         </div>
       </Dialog>
+      <PendingConfirmModal
+        pending={pendingStateConfirm}
+        onClear={() => setPendingStateConfirm(null)}
+        confirmDisabled={busyKey !== null}
+      />
     </div>
   );
 }

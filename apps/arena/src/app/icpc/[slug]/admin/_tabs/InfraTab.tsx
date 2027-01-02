@@ -231,7 +231,7 @@ export function InfraTab({
         >
           <div id="studio-native-engine" className="scroll-mt-24">
             {nativeEngine ? (
-              <NativeEnginePanel slug={contest.slug} summary={nativeEngine} onNotify={onNotify} />
+              <NativeEnginePanel slug={contest.slug} summary={nativeEngine} contestStatus={contest.status} onNotify={onNotify} />
             ) : (
               <div
                 role="alert"

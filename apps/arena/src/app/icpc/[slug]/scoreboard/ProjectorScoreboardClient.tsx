@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type CSSProperties } from "react";
+import { PendingConfirmModal, type PendingConfirm } from "@/components/ConfirmButton";
 import { IcpcScoreboardTable } from "@/components/IcpcScoreboardTable";
 import { QrCode } from "@/components/QrCode";
+import { confirmIcpcBlindHourApproval, confirmIcpcScoreboardFreeze } from "@/lib/state-confirm";
 import {
   createTabSyncChannel,
   hashClientScope,
@@ -130,6 +132,7 @@ export function ProjectorScoreboardClient({
   const [freshKeys, setFreshKeys] = useState<Set<string>>(() => new Set());
   const [revoked, setRevoked] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [pendingFreezeConfirm, setPendingFreezeConfirm] = useState<PendingConfirm | null>(null);
   const scrollDirRef = useRef<1 | -1>(1);
   const headerRef = useRef<HTMLElement | null>(null);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -443,7 +446,7 @@ export function ProjectorScoreboardClient({
     };
   }, [scrollMode]);
 
-  const hideOperatorControls = isFullscreen && !controlsVisible && !freezePending;
+  const hideOperatorControls = isFullscreen && !controlsVisible && !freezePending && !pendingFreezeConfirm;
 
   return (
     <div className={`min-h-screen bg-[#0b1020] text-slate-100 px-4 py-5 md:px-8 ${showQr && !revoked ? "pb-36" : ""}`}>
@@ -508,23 +511,33 @@ export function ProjectorScoreboardClient({
                   <button
                     type="button"
                     disabled={freezePending}
+                    aria-pressed={requireApproval}
+                    aria-haspopup="dialog"
                     onClick={() => {
-                      startFreezeTransition(async () => {
-                        try {
-                          const res = await setBlindHourApprovalSettingAction(slug, !requireApproval);
-                          if (res.ok) {
-                            setRequireApproval(res.requireUnfreezeApproval);
-                            setFreezeFlash(res.message);
-                          } else {
-                            setFreezeFlash(res.error);
-                          }
-                        } catch {
-                          setFreezeFlash("Network error updating Blind Hour approval setting.");
-                        }
+                      const nextRequireApproval = !requireApproval;
+                      const copy = confirmIcpcBlindHourApproval(nextRequireApproval);
+                      setPendingFreezeConfirm({
+                        ...copy,
+                        onConfirm: () => {
+                          if (freezePending) return;
+                          startFreezeTransition(async () => {
+                            try {
+                              const res = await setBlindHourApprovalSettingAction(slug, nextRequireApproval);
+                              if (res.ok) {
+                                setRequireApproval(res.requireUnfreezeApproval);
+                                setFreezeFlash(res.message);
+                              } else {
+                                setFreezeFlash(res.error);
+                              }
+                            } catch {
+                              setFreezeFlash("Network error updating Blind Hour approval setting.");
+                            }
+                          });
+                        },
                       });
                     }}
                     title="When ON, the scoreboard stays frozen after Blind Hour ends until an admin explicitly approves unfreezing"
-                    className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors disabled:opacity-45 ${
+                    className={`rounded border px-3 py-2 font-mono text-xs font-semibold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:opacity-45 ${
                       requireApproval
                         ? "border-violet-400/70 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30"
                         : "border-slate-600 bg-slate-800/80 text-slate-300 hover:bg-slate-700"
@@ -535,24 +548,38 @@ export function ProjectorScoreboardClient({
                   <button
                     type="button"
                     disabled={freezePending}
+                    aria-pressed={isFrozen}
+                    aria-haspopup="dialog"
                     onClick={() => {
-                      startFreezeTransition(async () => {
-                        try {
-                          const res = await toggleScoreboardFreezeAction(slug, !isFrozen);
-                          if (res.ok) {
-                            setIsFrozen(res.isFrozen);
-                            setPreviewFrozen(res.isFrozen);
-                            if (!res.isFrozen) setAwaitingApproval(false);
-                            setFreezeFlash(res.message);
-                          } else {
-                            setFreezeFlash(res.error);
-                          }
-                        } catch {
-                          setFreezeFlash("Network error updating Blind Hour freeze state.");
-                        }
+                      const nextFrozen = !isFrozen;
+                      const copy = confirmIcpcScoreboardFreeze({
+                        nextFrozen,
+                        awaitingApproval,
+                        requireApproval,
+                      });
+                      setPendingFreezeConfirm({
+                        ...copy,
+                        onConfirm: () => {
+                          if (freezePending) return;
+                          startFreezeTransition(async () => {
+                            try {
+                              const res = await toggleScoreboardFreezeAction(slug, nextFrozen);
+                              if (res.ok) {
+                                setIsFrozen(res.isFrozen);
+                                setPreviewFrozen(res.isFrozen);
+                                if (!res.isFrozen) setAwaitingApproval(false);
+                                setFreezeFlash(res.message);
+                              } else {
+                                setFreezeFlash(res.error);
+                              }
+                            } catch {
+                              setFreezeFlash("Network error updating Blind Hour freeze state.");
+                            }
+                          });
+                        },
                       });
                     }}
-                    className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors disabled:opacity-45 ${
+                    className={`rounded border px-3 py-2 font-mono text-xs font-bold transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber disabled:opacity-45 ${
                       isFrozen
                         ? "border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35"
                         : "border-sky-400 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35"
@@ -759,6 +786,28 @@ export function ProjectorScoreboardClient({
           </aside>
         );
       })()}
+      <div
+        style={
+          {
+            colorScheme: "dark",
+            "--color-panel": "#10142a",
+            "--color-surface": "#171c35",
+            "--color-subtle": "#1d2342",
+            "--color-ink": "#e7e9f3",
+            "--color-title": "#a9dcff",
+            "--color-line": "#343c5e",
+            "--color-line-soft": "rgb(169 220 255 / 0.16)",
+            "--color-control": "#6e78a6",
+            "--color-shadow": "#03050c",
+          } as CSSProperties
+        }
+      >
+        <PendingConfirmModal
+          pending={pendingFreezeConfirm}
+          onClear={() => setPendingFreezeConfirm(null)}
+          confirmDisabled={freezePending}
+        />
+      </div>
     </div>
   );
 }

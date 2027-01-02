@@ -2,10 +2,12 @@
 
 import { useState, useTransition } from "react";
 import Link from "next/link";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { CopyButton } from "@/components/CopyButton";
 import { Window } from "@pxl/ui/window";
 import type { ReviewSummary } from "@/db";
 import type { AudienceReach } from "@/lib/notify-rules";
+import { confirmLectureStatus } from "@/lib/state-confirm";
 import type { SavedTemplate, TrackItem, TrackProblem } from "@/lib/tracks";
 import { assignResourceToLecture, deleteItem, reorderItems, setLectureStatus, setTrackSortMode } from "../../actions";
 import { CloneSemesterForm, ConfirmSubmit, ItemForm, ReviewLinkForm, type ItemInitial } from "../../forms";
@@ -376,26 +378,37 @@ export function LectureWorkspace({
                   ] as const
                 ).map((st) => {
                   const isCurrent = active.status === st.id;
+                  const willAnnounceDiscord = st.id === "published" && hasDiscord && !active.announced;
+                  const copy = confirmLectureStatus({
+                    lectureTitle: active.title,
+                    next: st.id,
+                    willAnnounceDiscord,
+                  });
                   return (
                     <form key={st.id} action={setLectureStatus}>
                       <input type="hidden" name="track" value={track} />
                       <input type="hidden" name="semester" value={semester} />
                       <input type="hidden" name="id" value={active.id} />
                       <input type="hidden" name="status" value={st.id} />
-                      {st.id === "published" && hasDiscord && !active.announced && <input type="hidden" name="announce" value="1" />}
-                      <button
-                        type="submit"
-                        className={`w-full cursor-pointer border-2 border-line px-3 py-2 text-left transition-all ${
+                      {willAnnounceDiscord && <input type="hidden" name="announce" value="1" />}
+                      <ConfirmButton
+                        title={copy.title}
+                        message={copy.message}
+                        confirmLabel={copy.confirmLabel}
+                        danger={copy.danger}
+                        disabled={isCurrent}
+                        ariaPressed={isCurrent}
+                        className={`w-full border-2 border-line px-3 py-2 text-left transition-all focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber ${
                           isCurrent
-                            ? `${st.cls} shadow-[3px_3px_0_0_var(--color-shadow)]`
-                            : "bg-surface opacity-75 hover:bg-beige hover:opacity-100"
+                            ? `cursor-default ${st.cls} shadow-[3px_3px_0_0_var(--color-shadow)]`
+                            : "cursor-pointer bg-surface opacity-75 hover:bg-beige hover:opacity-100"
                         }`}
                       >
                         <span className="block font-pixel text-[8px]">{st.label}</span>
                         <span className={`mt-0.5 block text-xs ${isCurrent && st.id === "live" ? "text-white/90" : "text-ink/75"}`}>
                           {st.desc}
                         </span>
-                      </button>
+                      </ConfirmButton>
                     </form>
                   );
                 })}

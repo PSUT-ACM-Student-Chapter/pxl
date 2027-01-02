@@ -10,6 +10,7 @@ import {
   runIcpcReadinessDrillAction,
   stageIcpcTestcasePreviewAction,
 } from "@/app/icpc/actions";
+import { ConfirmModal } from "@/components/ConfirmButton";
 import type {
   ContestReadinessReport,
   ReadinessCheckStatus,
@@ -278,7 +279,9 @@ export function NativeOpsPanel({
     executeRejudge();
   };
 
-  const handleCancelRejudges = () => {
+  const [confirmCancelRejudges, setConfirmCancelRejudges] = useState(false);
+
+  const executeCancelRejudges = () => {
     if (busy) return;
     setConfirmAcRejudge(false);
     setBusyKey("cancel-rejudge");
@@ -291,6 +294,11 @@ export function NativeOpsPanel({
         setBusyKey(null);
       }
     });
+  };
+
+  const handleCancelRejudges = () => {
+    if (busy) return;
+    setConfirmCancelRejudges(true);
   };
 
   const handleRunReadiness = () => {
@@ -1036,6 +1044,19 @@ export function NativeOpsPanel({
           )}
         </div>
       )}
+      <ConfirmModal
+        open={confirmCancelRejudges}
+        title="CANCEL QUEUED REJUDGES?"
+        message="Cancel all queued rejudge jobs for this contest? In-flight rejudges may finish, and remaining queued rejudge jobs will be aborted."
+        confirmLabel="CANCEL REJUDGES"
+        danger
+        confirmDisabled={busy}
+        onCancel={() => setConfirmCancelRejudges(false)}
+        onConfirm={() => {
+          setConfirmCancelRejudges(false);
+          executeCancelRejudges();
+        }}
+      />
     </section>
   );
 }
