@@ -1,6 +1,17 @@
 import "server-only";
-import { asc, desc, eq, inArray, or, sql } from "drizzle-orm";
-import { db, featurePolicies, featureUserOverrides, kv, roles, userRoles, users } from "@/db";
+import { and, asc, desc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
+import {
+  db,
+  featurePolicies,
+  featureUserOverrides,
+  icpcContests,
+  ideContestSessions,
+  kv,
+  roles,
+  userRoles,
+  users,
+} from "@/db";
+import { CONTEST_PROTECTION_KV_KEY } from "./contest-lockdown";
 import {
   ANALYTICS_FEATURE_KEYS,
   DEFAULT_ARENA_ROLES,
@@ -414,17 +425,47 @@ export async function buildPublicIdePolicySnapshot(opts?: {
   const promise = (async () => {
     const { version, projected } = await db.transaction(
       async (tx) => {
-        const [versionRow] = await tx
-          .select({ value: kv.value })
-          .from(kv)
-          .where(eq(kv.key, POLICY_VERSION_KV_KEY))
-          .limit(1);
-        const featureRows = await tx
-          .select()
-          .from(featurePolicies)
-          .where(inArray(featurePolicies.key, [...IDE_FEATURE_KEYS]));
+        const now = new Date();
+        const [versionRow, protectionRow, featureRows, activeSessionRows, runningIcpcRows] =
+          await Promise.all([
+            tx
+              .select({ value: kv.value })
+              .from(kv)
+              .where(eq(kv.key, POLICY_VERSION_KV_KEY))
+              .limit(1),
+            tx
+              .select({ value: kv.value })
+              .from(kv)
+              .where(eq(kv.key, CONTEST_PROTECTION_KV_KEY))
+              .limit(1),
+            tx
+              .select()
+              .from(featurePolicies)
+              .where(inArray(featurePolicies.key, [...IDE_FEATURE_KEYS])),
+            tx
+              .select({ id: ideContestSessions.id })
+              .from(ideContestSessions)
+              .where(
+                and(
+                  eq(ideContestSessions.status, "active"),
+                  lte(ideContestSessions.startsAt, now),
+                  gt(ideContestSessions.endsAt, now),
+                  or(
+                    eq(ideContestSessions.strictMode, true),
+                    eq(ideContestSessions.scope, "global"),
+                    sql`(${ideContestSessions.restrictions}->>'disableShare')::boolean IS TRUE`,
+                  ),
+                ),
+              )
+              .limit(1),
+            tx
+              .select({ id: icpcContests.id })
+              .from(icpcContests)
+              .where(and(eq(icpcContests.status, "running"), gt(icpcContests.endsAt, now)))
+              .limit(1),
+          ]);
 
-        const parsedVersion = versionRow ? Number.parseInt(versionRow.value, 10) : 1;
+        const parsedVersion = versionRow[0] ? Number.parseInt(versionRow[0].value, 10) : 1;
         const ver = Number.isSafeInteger(parsedVersion) && parsedVersion >= 1 ? parsedVersion : 1;
 
         const features: Record<string, FeaturePolicyRecord> = {};
@@ -437,6 +478,24 @@ export async function buildPublicIdePolicySnapshot(opts?: {
             endsAt: f.endsAt ? f.endsAt.toISOString() : null,
             message: f.message ?? null,
             navVisible: f.navVisible,
+          };
+        }
+
+        const protectionActive =
+          protectionRow[0]?.value === "1" || protectionRow[0]?.value === "true";
+        const contestCollabLockdown =
+          protectionActive || activeSessionRows.length > 0 || runningIcpcRows.length > 0;
+        if (contestCollabLockdown) {
+          const existing = features["ide.collab"];
+          features["ide.collab"] = {
+            key: "ide.collab",
+            mode: "disabled",
+            audience: existing?.audience ?? { type: "all" },
+            startsAt: null,
+            endsAt: null,
+            message:
+              "Live collaborative rooms are paused while a monitored contest or Contest Protection Mode is active.",
+            navVisible: false,
           };
         }
 

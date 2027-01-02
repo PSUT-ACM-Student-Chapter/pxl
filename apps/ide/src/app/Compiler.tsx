@@ -732,7 +732,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       } else {
         const preferredLang = currentFiles.find((item) => item.id === activeIdRef.current)?.language ?? "cpp";
         const activeTemplates = templatesOverride ?? latestWorkspaceRef.current.templates;
-        const created = { ...blank(preferredLang, targetBase, defaultStarterFor(activeTemplates, preferredLang)), ...samples[0] };
+        const starterCode = ideRestrictionsRef.current.disableTemplates
+          ? TEMPLATES[preferredLang]
+          : defaultStarterFor(activeTemplates, preferredLang);
+        const created = { ...blank(preferredLang, targetBase, starterCode), ...samples[0] };
         if (samples.length > 0) setSamplesByFile(saveSamples(created.id, samples));
         problemContextByFileRef.current.set(created.id, problemHash);
         setFiles((prev) => {
@@ -2741,7 +2744,10 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
     window.addEventListener("pointercancel", up);
   };
 
-  const starterFor = useCallback((lang: Language) => defaultStarterFor(templates, lang), [templates]);
+  const starterFor = useCallback(
+    (lang: Language) => (ideRestrictions.disableTemplates ? TEMPLATES[lang] : defaultStarterFor(templates, lang)),
+    [templates, ideRestrictions.disableTemplates],
+  );
 
   const update = useCallback(
     (patch: Partial<IdeFile>) => {
@@ -3334,7 +3340,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
   };
 
   const togglePresent = useCallback(() => {
-    if (!presenting && ideRestrictionsRef.current.disablePresent) {
+    if (!presenting && (ideRestrictionsRef.current.disablePresent || icpcSession)) {
       setNote({ text: "Presentation mode is disabled during Contest Mode." });
       return;
     }
@@ -3345,7 +3351,7 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
       setRenamingFileId(null);
       setPendingReset(false);
     }
-  }, [presenting]);
+  }, [presenting, icpcSession]);
 
   const stepFont = (delta: number) =>
     setPresentSize((s) => {
@@ -4817,90 +4823,103 @@ export function Compiler({ logo }: { logo?: React.ReactNode }) {
         )}
       </div>
 
-      {icpcSession && !presenting && (
-        <IcpcCockpit
-          arenaOrigin={arenaOrigin}
-          creds={icpcSession}
-          currentCode={file?.code ?? null}
-          currentLanguage={file?.language ?? null}
-          currentFileName={file?.name ?? null}
-          currentFileFolder={file?.folder ?? null}
-          headerBridge={icpcHeaderBridge}
-          onRestrictionsChange={setIcpcRestrictions}
-          onLockdownChange={setIcpcLockdown}
-          onRestoreCode={(restoredCode) => {
-            if (!file) {
-              setNote({ text: "Open or create a file first to restore a saved draft." });
-              return;
-            }
-            const fileId = file.id;
-            const prevCode = file.code;
-            setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: restoredCode } : f)));
-            setNote({
-              text: "Restored saved problem draft into editor.",
-              onUndo: () => {
-                setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: prevCode } : f)));
-              },
-            });
-          }}
-          onSyncProblemFolders={(contestSlug, letters) => {
-            if (letters.length === 0) return;
-            const root = icpcContestRootFolder(contestSlug);
-            const needed = [root, ...letters.map((l) => icpcProblemFolderPath(contestSlug, l))];
-            setFolders((prev) => {
-              const existing = new Set(prev);
-              const missing = needed.filter((p) => !existing.has(p));
-              return missing.length > 0 ? [...prev, ...missing] : prev;
-            });
-          }}
-          onOpenProblemFolder={(contestSlug, letter) => {
-            const root = icpcContestRootFolder(contestSlug);
-            const folderPath = icpcProblemFolderPath(contestSlug, letter);
-            setFolders((prev) => {
-              const next = [...prev];
-              if (!next.includes(root)) next.push(root);
-              if (!next.includes(folderPath)) next.push(folderPath);
-              return next.length === prev.length ? prev : next;
-            });
-            const existingInFolder = files.find((f) => f.folder === folderPath);
-            if (existingInFolder) {
-              setActiveId(existingInFolder.id);
-              setOpenTabs((tabs) =>
-                tabs.includes(existingInFolder.id) ? tabs : [...tabs, existingInFolder.id],
-              );
-              return;
-            }
-            if (files.length >= MAX_FILES) {
-              setNote({
-                text: `Workspace has ${MAX_FILES} files (limit reached) — delete an old file to auto-create Problem ${letter}.`,
+      {icpcSession && (
+        <div className={presenting ? "hidden" : "contents"}>
+          <IcpcCockpit
+            arenaOrigin={arenaOrigin}
+            creds={icpcSession}
+            currentCode={file?.code ?? null}
+            currentLanguage={file?.language ?? null}
+            currentFileName={file?.name ?? null}
+            currentFileFolder={file?.folder ?? null}
+            headerBridge={icpcHeaderBridge}
+            onRestrictionsChange={setIcpcRestrictions}
+            onLockdownChange={setIcpcLockdown}
+            onTokenRefreshed={(nextToken) => {
+              setIcpcSession((prev) => {
+                if (!prev || prev.token === nextToken) return prev;
+                const updated = { ...prev, token: nextToken };
+                saveIcpcSession(updated);
+                return updated;
               });
-              return;
-            }
-            const lang: Language = file?.language ?? "cpp";
-            const created = blank(
-              lang,
-              letter.trim().toUpperCase() || "solution",
-              defaultStarterFor(templates, lang),
-              folderPath,
-            );
-            setFiles((prev) => [...prev, created]);
-            setOpenTabs((tabs) => [...tabs, created.id]);
-            setActiveId(created.id);
-          }}
-          onLoadSample={handleIcpcLoadSample}
-          onRunSamples={runSamples}
-          onSampleQuickActionChange={setIcpcSampleAction}
-          problemPaneHost={icpcProblemPaneHost}
-          explorerOpen={showExplorer}
-          onToggleExplorer={toggleExplorer}
-          onCloseExplorer={closeExplorer}
-          filesCount={files.length}
-          closeSideViewSignal={icpcCloseSideSignal}
-          onDisconnect={() => {
-            saveIcpcSession(null);
-            setIcpcSession(null);
-          }}
-        />
+            }}
+            onRestoreCode={(restoredCode) => {
+              if (!file) {
+                setNote({ text: "Open or create a file first to restore a saved draft." });
+                return;
+              }
+              const fileId = file.id;
+              const prevCode = file.code;
+              setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: restoredCode } : f)));
+              setNote({
+                text: "Restored saved problem draft into editor.",
+                onUndo: () => {
+                  setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, code: prevCode } : f)));
+                },
+              });
+            }}
+            onSyncProblemFolders={(contestSlug, letters) => {
+              if (letters.length === 0) return;
+              const root = icpcContestRootFolder(contestSlug);
+              const needed = [root, ...letters.map((l) => icpcProblemFolderPath(contestSlug, l))];
+              setFolders((prev) => {
+                const existing = new Set(prev);
+                const missing = needed.filter((p) => !existing.has(p));
+                return missing.length > 0 ? [...prev, ...missing] : prev;
+              });
+            }}
+            onOpenProblemFolder={(contestSlug, letter) => {
+              const root = icpcContestRootFolder(contestSlug);
+              const folderPath = icpcProblemFolderPath(contestSlug, letter);
+              setFolders((prev) => {
+                const next = [...prev];
+                if (!next.includes(root)) next.push(root);
+                if (!next.includes(folderPath)) next.push(folderPath);
+                return next.length === prev.length ? prev : next;
+              });
+              const existingInFolder = files.find((f) => f.folder === folderPath);
+              if (existingInFolder) {
+                setActiveId(existingInFolder.id);
+                setOpenTabs((tabs) =>
+                  tabs.includes(existingInFolder.id) ? tabs : [...tabs, existingInFolder.id],
+                );
+                return;
+              }
+              if (files.length >= MAX_FILES) {
+                setNote({
+                  text: `Workspace has ${MAX_FILES} files (limit reached) — delete an old file to auto-create Problem ${letter}.`,
+                });
+                return;
+              }
+              const lang: Language = file?.language ?? "cpp";
+              const created = blank(
+                lang,
+                letter.trim().toUpperCase() || "solution",
+                starterFor(lang),
+                folderPath,
+              );
+              setFiles((prev) => [...prev, created]);
+              setOpenTabs((tabs) => [...tabs, created.id]);
+              setActiveId(created.id);
+            }}
+            onLoadSample={handleIcpcLoadSample}
+            onRunSamples={runSamples}
+            onSampleQuickActionChange={setIcpcSampleAction}
+            problemPaneHost={icpcProblemPaneHost}
+            explorerOpen={showExplorer}
+            onToggleExplorer={toggleExplorer}
+            onCloseExplorer={closeExplorer}
+            filesCount={files.length}
+            closeSideViewSignal={icpcCloseSideSignal}
+            onDisconnect={() => {
+              saveIcpcSession(null);
+              setIcpcSession(null);
+              setIcpcRestrictions(null);
+              setIcpcLockdown(false);
+              setActiveContest(null);
+            }}
+          />
+        </div>
       )}
 
       {timerPrompt && !seriousContestMode && (

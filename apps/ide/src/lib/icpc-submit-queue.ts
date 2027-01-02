@@ -180,3 +180,50 @@ export function markQueuedIcpcSubmissionAttempt(
       : item,
   );
 }
+
+/**
+ * Coordinate offline submission queue flushes across multiple open IDE tabs
+ * using Web Locks (`navigator.locks`) with a localStorage lease fallback.
+ */
+export async function withCrossTabSubmitLock<T>(
+  lockName: string,
+  ttlMs: number,
+  fn: () => Promise<T>,
+): Promise<T | undefined> {
+  if (typeof navigator !== "undefined" && navigator.locks && typeof navigator.locks.request === "function") {
+    return navigator.locks.request(`pxl-ide:${lockName}`, { ifAvailable: true }, async (lock) => {
+      if (!lock) return undefined;
+      return fn();
+    });
+  }
+  const store = getStorage();
+  if (!store) return fn();
+  const key = `pxl-ide:lock:${lockName}`;
+  const owner = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const now = Date.now();
+  try {
+    const raw = store.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { expiresAt?: number } | null;
+      if (typeof parsed?.expiresAt === "number" && parsed.expiresAt > now) {
+        return undefined;
+      }
+    }
+    store.setItem(key, JSON.stringify({ owner, expiresAt: now + ttlMs }));
+  } catch {
+    return fn();
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      const raw = store.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { owner?: string } | null;
+        if (parsed?.owner === owner) store.removeItem(key);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}

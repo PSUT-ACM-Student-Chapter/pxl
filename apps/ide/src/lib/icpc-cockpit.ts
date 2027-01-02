@@ -86,14 +86,30 @@ export function parseIcpcHash(hash: string): IcpcSessionCreds | null {
   return initialProblemLetter ? { slug, token, initialProblemLetter } : { slug, token };
 }
 
-/** Extract the problem letter from an IDE virtual folder path like `icpc/<slug>/<letter>`. */
+/** Extract the problem letter from an IDE virtual folder path (`<cleanSlug>/<LETTER>` or legacy `icpc/<slug>/<LETTER>`). */
 export function extractIcpcProblemLetterFromFolder(slug: string, folder: string | null | undefined): string | null {
-  if (!folder) return null;
-  const prefix = `icpc/${slug.trim().toLowerCase()}/`;
+  if (!folder || !slug.trim()) return null;
   const normalized = folder.replace(/^\/+|\/+$/g, "");
-  if (!normalized.toLowerCase().startsWith(prefix)) return null;
-  const rest = normalized.slice(prefix.length).split("/")[0]?.trim();
-  return rest ? rest.toUpperCase() : null;
+  const lower = normalized.toLowerCase();
+  const rawSlug = slug.trim().toLowerCase();
+  const cleanRoot = rawSlug
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32) || "icpc";
+
+  const prefixes = [
+    `${cleanRoot}/`,
+    `icpc/${rawSlug}/`,
+    `icpc/${cleanRoot}/`,
+    `${rawSlug}/`,
+  ];
+  for (const prefix of prefixes) {
+    if (lower.startsWith(prefix)) {
+      const rest = normalized.slice(prefix.length).split("/")[0]?.trim();
+      return rest ? rest.toUpperCase() : null;
+    }
+  }
+  return null;
 }
 
 export function loadSavedIcpcSession(): IcpcSessionCreds | null {
@@ -473,7 +489,7 @@ export async function submitIcpcSolution(
   },
 ): Promise<
   | { ok: true; submission: IcpcSubmissionInfo; cooldownSec?: number; deduplicated?: boolean }
-  | { ok: false; error: string; retryAfterSec?: number; networkError?: boolean }
+  | { ok: false; error: string; status?: number; retryAfterSec?: number; networkError?: boolean; retryable?: boolean }
 > {
   const clientDedupKey =
     payload.clientDedupKey ||
@@ -491,15 +507,17 @@ export async function submitIcpcSolution(
       | { ok: false; error?: string; retryAfterSec?: number }
       | null;
     if (!res.ok || !data || !data.ok) {
-      const isGatewayErr =
-        (res.status >= 502 && res.status <= 504) || (res.status >= 520 && res.status <= 524);
+      const isServerOrTimeoutErr = res.status >= 500 || res.status === 408;
+      const isRetryable = isServerOrTimeoutErr || res.status === 429 || res.status === 401;
       return {
         ok: false,
+        status: res.status,
         error:
           (data && !data.ok && typeof data.error === "string" && data.error) ||
           `Server returned ${res.status}.`,
         ...(data && !data.ok && data.retryAfterSec !== undefined ? { retryAfterSec: data.retryAfterSec } : {}),
-        ...(isGatewayErr ? { networkError: true } : {}),
+        ...(isServerOrTimeoutErr ? { networkError: true } : {}),
+        ...(isRetryable ? { retryable: true } : {}),
       };
     }
     return data;
@@ -507,8 +525,43 @@ export async function submitIcpcSolution(
     return {
       ok: false,
       networkError: true,
+      retryable: true,
       error: "Network error — could not reach Arena to submit.",
     };
+  }
+}
+
+export async function refreshIcpcToken(
+  arenaOrigin: string,
+  creds: IcpcSessionCreds,
+): Promise<{ ok: true; token: string; expiresInSec: number } | { ok: false; unauthorized?: boolean }> {
+  try {
+    const res = await fetch(`${arenaOrigin}/api/icpc/${encodeURIComponent(creds.slug)}/refresh-token`, {
+      method: "POST",
+      headers: authHeaders(creds.token),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, unauthorized: true };
+    }
+    if (!res.ok) return { ok: false };
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      token?: unknown;
+      expiresInSec?: unknown;
+    } | null;
+    if (data?.ok && typeof data.token === "string" && data.token.length >= 16) {
+      return {
+        ok: true,
+        token: data.token,
+        expiresInSec:
+          typeof data.expiresInSec === "number" && Number.isFinite(data.expiresInSec)
+            ? data.expiresInSec
+            : 12 * 3600,
+      };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
   }
 }
 

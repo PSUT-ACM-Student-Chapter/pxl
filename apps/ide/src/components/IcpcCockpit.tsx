@@ -23,6 +23,7 @@ import {
   loadCachedIcpcStatement,
   postIcpcClarification,
   problemVerdictMap,
+  refreshIcpcToken,
   requestIcpcCodePrint,
   saveCachedIcpcState,
   saveCachedIcpcStatement,
@@ -38,16 +39,18 @@ import {
   computeCodeFingerprint,
   type PreSubmitCheckResult,
 } from "@/lib/icpc-presubmit-check";
-import { loadIcpcDraft, saveIcpcDraft, type IcpcSavedDraft } from "@/lib/icpc-drafts";
+import { loadIcpcDraft, migrateIcpcDrafts, saveIcpcDraft, type IcpcSavedDraft } from "@/lib/icpc-drafts";
 import {
   clearQueuedIcpcSubmissions,
   createClientDedupKey,
   enqueueIcpcSubmission,
+  icpcSubmitQueueKey,
   loadQueuedIcpcSubmissions,
   markQueuedIcpcSubmissionAttempt,
   QUEUED_SUBMISSION_TTL_MS,
   removeQueuedIcpcSubmission,
   saveQueuedIcpcSubmissions,
+  withCrossTabSubmitLock,
   type QueuedIcpcSubmission,
 } from "@/lib/icpc-submit-queue";
 import {
@@ -145,6 +148,7 @@ export function IcpcCockpit({
   onOpenProblemFolder,
   onRestrictionsChange,
   onLockdownChange,
+  onTokenRefreshed,
   onDisconnect,
 }: {
   arenaOrigin: string;
@@ -168,10 +172,13 @@ export function IcpcCockpit({
   onOpenProblemFolder?: (contestSlug: string, letter: string) => void;
   onRestrictionsChange?: (restrictions: Partial<IdeContestRestrictions> | null) => void;
   onLockdownChange?: (locked: boolean) => void;
+  onTokenRefreshed?: (nextToken: string) => void;
   onDisconnect: () => void;
 }) {
   const credsKey = `${creds.slug}\x00${creds.token}`;
   const [prevCredsKey, setPrevCredsKey] = useState(credsKey);
+  const [silentRefreshedKey, setSilentRefreshedKey] = useState<string | null>(null);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const [state, setState] = useState<IcpcContestState | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [selectedProblemId, setSelectedProblemId] = useState<string | null>(null);
@@ -198,11 +205,14 @@ export function IcpcCockpit({
 
   if (prevCredsKey !== credsKey) {
     setPrevCredsKey(credsKey);
-    setState(null);
-    setNowMs(0);
-    setSessionExpired(false);
-    setStmtJson(null);
-    setPdfUrl(null);
+    if (silentRefreshedKey !== credsKey) {
+      setSessionEpoch((e) => e + 1);
+      setState(null);
+      setNowMs(0);
+      setSessionExpired(false);
+      setStmtJson(null);
+      setPdfUrl(null);
+    }
   }
 
   // Monotonic poll sequences, ETag cursors & alert baselines
@@ -631,26 +641,54 @@ export function IcpcCockpit({
     };
   }, [creds.slug, creds.token]);
 
+  // Stable per-team storage scope once /state resolves (survives 12h token rotation and 401 re-launch),
+  // falling back to the session token before the first /state response arrives.
+  const storageScope = state?.actor.teamId ? `team:${state.actor.teamId}` : creds.token;
+
+  useEffect(() => {
+    if (!state?.actor.teamId) return;
+    const teamScope = `team:${state.actor.teamId}`;
+    // Migrate any drafts or queued submissions saved under the raw token before /state resolved.
+    migrateIcpcDrafts(creds.slug, creds.token, teamScope);
+    const legacyQueued = loadQueuedIcpcSubmissions(creds.slug, creds.token);
+    if (legacyQueued.length > 0) {
+      const existing = loadQueuedIcpcSubmissions(creds.slug, teamScope);
+      const seen = new Set(existing.map((i) => i.clientDedupKey));
+      const merged = [...existing, ...legacyQueued.filter((i) => !seen.has(i.clientDedupKey))];
+      saveQueuedIcpcSubmissions(creds.slug, teamScope, merged);
+      clearQueuedIcpcSubmissions(creds.slug, creds.token);
+    }
+  }, [creds.slug, creds.token, state?.actor.teamId]);
+
   const updateQueuedSubmissions = useCallback(
     (updater: (prev: QueuedIcpcSubmission[]) => QueuedIcpcSubmission[]) => {
       const next = updater(queuedSubmissionsRef.current);
       queuedSubmissionsRef.current = next;
       setQueuedSubmissions(next);
-      saveQueuedIcpcSubmissions(creds.slug, creds.token, next);
+      saveQueuedIcpcSubmissions(creds.slug, storageScope, next);
       return next;
     },
-    [creds.slug, creds.token],
+    [creds.slug, storageScope],
   );
 
   useEffect(() => {
     queuedSubmissionsRef.current = [];
-    const t = setTimeout(() => {
-      const restored = loadQueuedIcpcSubmissions(creds.slug, creds.token);
+    const queueKey = icpcSubmitQueueKey(creds.slug, storageScope);
+    const syncQueueFromStorage = () => {
+      const restored = loadQueuedIcpcSubmissions(creds.slug, storageScope);
       queuedSubmissionsRef.current = restored;
       setQueuedSubmissions(restored);
-    }, 0);
-    return () => clearTimeout(t);
-  }, [creds.slug, creds.token]);
+    };
+    const t = setTimeout(syncQueueFromStorage, 0);
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === queueKey) syncQueueFromStorage();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [creds.slug, storageScope]);
 
   const flushQueuedSubmissions = useCallback(
     async (manual = false) => {
@@ -684,93 +722,108 @@ export function IcpcCockpit({
       }
 
       const sessionKey = `${creds.slug}:${creds.token}`;
+      const lockName = icpcSubmitQueueKey(creds.slug, storageScope);
       flushQueueInFlightRef.current = true;
       setFlushingQueue(true);
       try {
-        while (queuedSubmissionsRef.current.length > 0) {
-          if (!cockpitMountedRef.current || activeCredsKeyRef.current !== sessionKey) break;
-          const item = queuedSubmissionsRef.current[0];
-          if (Date.now() - item.queuedAtMs > QUEUED_SUBMISSION_TTL_MS) {
-            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
-            continue;
-          }
-          const res = await submitIcpcSolution(arenaOrigin, creds, {
-            problemId: item.problemId,
-            language: item.language,
-            code: item.code,
-            filename: item.filename,
-            ...(item.allowDuplicate ? { allowDuplicate: true } : {}),
-            clientDedupKey: item.clientDedupKey,
-          });
-          if (!cockpitMountedRef.current || activeCredsKeyRef.current !== sessionKey) break;
-          if (res.ok) {
-            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
-            lastSubmittedByProblemRef.current.set(item.problemId, {
-              codeHash: computeCodeFingerprint(item.code),
-              language: item.language,
-            });
-            try {
-              const obj = Object.fromEntries(lastSubmittedByProblemRef.current.entries());
-              sessionStorage.setItem(icpcLastSubCacheKey(creds.slug, creds.token), JSON.stringify(obj));
-            } catch {
-              // ignore storage errors
+        await withCrossTabSubmitLock(lockName, 20_000, async () => {
+          // Re-read storage inside the cross-tab lock so another tab's flush is observed.
+          const freshQueue = loadQueuedIcpcSubmissions(creds.slug, storageScope);
+          queuedSubmissionsRef.current = freshQueue;
+          setQueuedSubmissions(freshQueue);
+
+          while (queuedSubmissionsRef.current.length > 0) {
+            if (!cockpitMountedRef.current || activeCredsKeyRef.current !== sessionKey) break;
+            const item = queuedSubmissionsRef.current[0];
+            if (Date.now() - item.queuedAtMs > QUEUED_SUBMISSION_TTL_MS) {
+              updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
+              continue;
             }
-            const cd = res.cooldownSec ?? stateRef.current?.contest.submissionCooldownSec ?? 0;
-            if (cd > 0) {
-              const until = Date.now() + clockOffsetRef.current + cd * 1000;
+            const res = await submitIcpcSolution(arenaOrigin, creds, {
+              problemId: item.problemId,
+              language: item.language,
+              code: item.code,
+              filename: item.filename,
+              ...(item.allowDuplicate ? { allowDuplicate: true } : {}),
+              clientDedupKey: item.clientDedupKey,
+            });
+            if (!cockpitMountedRef.current || activeCredsKeyRef.current !== sessionKey) break;
+            if (res.ok) {
+              updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
+              lastSubmittedByProblemRef.current.set(item.problemId, {
+                codeHash: computeCodeFingerprint(item.code),
+                language: item.language,
+              });
+              try {
+                const obj = Object.fromEntries(lastSubmittedByProblemRef.current.entries());
+                sessionStorage.setItem(icpcLastSubCacheKey(creds.slug, creds.token), JSON.stringify(obj));
+              } catch {
+                // ignore storage errors
+              }
+              const cd = res.cooldownSec ?? stateRef.current?.contest.submissionCooldownSec ?? 0;
+              if (cd > 0) {
+                const until = Date.now() + clockOffsetRef.current + cd * 1000;
+                cooldownUntilMsRef.current = until;
+                setCooldownUntilMs(until);
+              }
+              if (knownVerdictsRef.current && res.submission?.id) {
+                knownVerdictsRef.current.set(res.submission.id, "PENDING");
+              }
+              hasPendingRef.current = true;
+              hasFastPendingRef.current = true;
+              setSubmitBanner({
+                tone: "pending",
+                submissionId: res.submission?.id,
+                problemLetter: item.problemLetter,
+                language: item.language.toUpperCase(),
+                text: res.deduplicated
+                  ? `Queued submission for Problem ${item.problemLetter} (${item.language.toUpperCase()}) was already received — judging…`
+                  : `Sent queued Problem ${item.problemLetter} (${item.language.toUpperCase()}) — judging…`,
+              });
+              kickPollRef.current?.(1_500);
+              if (cd > 0 && queuedSubmissionsRef.current.length > 0) break;
+            } else if (res.retryAfterSec && res.retryAfterSec > 0) {
+              const until = Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000;
               cooldownUntilMsRef.current = until;
               setCooldownUntilMs(until);
+              updateQueuedSubmissions((prev) =>
+                markQueuedIcpcSubmissionAttempt(prev, item.clientDedupKey, res.error),
+              );
+              if (manual) {
+                setSubmitBanner({ tone: "error", text: res.error });
+              }
+              break;
+            } else if (res.networkError || res.retryable) {
+              // Transient server/timeout/rate-limit/auth failure: retain in queue and retry later.
+              updateQueuedSubmissions((prev) =>
+                markQueuedIcpcSubmissionAttempt(prev, item.clientDedupKey, res.error),
+              );
+              if (manual || res.status === 401) {
+                setSubmitBanner({
+                  tone: "error",
+                  text:
+                    res.status === 401
+                      ? "Session expired — queued submission was kept locally. Re-open from Arena to send."
+                      : res.error,
+                });
+              }
+              break;
+            } else {
+              // Permanent server rejection (e.g. contest ended, invalid problem/language): dequeue and surface error.
+              updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
+              setSubmitBanner({
+                tone: "error",
+                text: `Queued Problem ${item.problemLetter} could not be submitted: ${res.error}`,
+              });
             }
-            if (knownVerdictsRef.current && res.submission?.id) {
-              knownVerdictsRef.current.set(res.submission.id, "PENDING");
-            }
-            hasPendingRef.current = true;
-            hasFastPendingRef.current = true;
-            setSubmitBanner({
-              tone: "pending",
-              submissionId: res.submission?.id,
-              problemLetter: item.problemLetter,
-              language: item.language.toUpperCase(),
-              text: res.deduplicated
-                ? `Queued submission for Problem ${item.problemLetter} (${item.language.toUpperCase()}) was already received — judging…`
-                : `Sent queued Problem ${item.problemLetter} (${item.language.toUpperCase()}) — judging…`,
-            });
-            kickPollRef.current?.(1_500);
-            if (cd > 0 && queuedSubmissionsRef.current.length > 0) break;
-          } else if (res.networkError) {
-            updateQueuedSubmissions((prev) =>
-              markQueuedIcpcSubmissionAttempt(prev, item.clientDedupKey, res.error),
-            );
-            if (manual) {
-              setSubmitBanner({ tone: "error", text: res.error });
-            }
-            break;
-          } else if (res.retryAfterSec && res.retryAfterSec > 0) {
-            const until = Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000;
-            cooldownUntilMsRef.current = until;
-            setCooldownUntilMs(until);
-            updateQueuedSubmissions((prev) =>
-              markQueuedIcpcSubmissionAttempt(prev, item.clientDedupKey, res.error),
-            );
-            if (manual) {
-              setSubmitBanner({ tone: "error", text: res.error });
-            }
-            break;
-          } else {
-            // Permanent server rejection (e.g. contest ended, invalid problem/language): dequeue and surface error.
-            updateQueuedSubmissions((prev) => removeQueuedIcpcSubmission(prev, item.clientDedupKey));
-            setSubmitBanner({
-              tone: "error",
-              text: `Queued Problem ${item.problemLetter} could not be submitted: ${res.error}`,
-            });
           }
-        }
+        });
       } finally {
         flushQueueInFlightRef.current = false;
         if (cockpitMountedRef.current) setFlushingQueue(false);
       }
     },
-    [arenaOrigin, creds, updateQueuedSubmissions],
+    [arenaOrigin, creds, storageScope, updateQueuedSubmissions],
   );
 
   useEffect(() => {
@@ -800,7 +853,13 @@ export function IcpcCockpit({
     currentFileFolderRef.current = currentFileFolder ?? null;
   }, [currentFileFolder]);
 
-  // Reset per-session refs/cursors/caches when creds change.
+  const latestCredsRef = useRef(creds);
+  useEffect(() => {
+    latestCredsRef.current = creds;
+  }, [creds]);
+
+  // Reset per-session refs/cursors/caches only when switching to a genuinely different session
+  // (NOT during silent 12h token rotations for the same session).
   useEffect(() => {
     const pdfCache = pdfCacheRef.current;
     const jsonCache = jsonCacheRef.current;
@@ -816,7 +875,8 @@ export function IcpcCockpit({
     jsonCache.clear();
     const map = new Map<string, { codeHash: string; language: Language }>();
     try {
-      const raw = sessionStorage.getItem(icpcLastSubCacheKey(creds.slug, creds.token));
+      const { slug, token } = latestCredsRef.current;
+      const raw = sessionStorage.getItem(icpcLastSubCacheKey(slug, token));
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, { codeHash?: unknown; language?: unknown }>;
         if (parsed && typeof parsed === "object") {
@@ -839,7 +899,7 @@ export function IcpcCockpit({
       pdfCache.clear();
       jsonCache.clear();
     };
-  }, [creds.slug, creds.token]);
+  }, [sessionEpoch]);
 
   // Keep selectedProblemId in sync when contestant switches editor tabs inside `icpc/<slug>/<letter>/`.
   const prevSyncedFolderRef = useRef<string | null>(null);
@@ -854,9 +914,6 @@ export function IcpcCockpit({
       if (res.status === "unauthorized") {
         saveIcpcSession(null);
         clearCachedIcpcState(creds.slug, undefined, creds.token);
-        clearQueuedIcpcSubmissions(creds.slug, creds.token);
-        queuedSubmissionsRef.current = [];
-        setQueuedSubmissions([]);
         lastSubmittedByProblemRef.current.clear();
         setSessionExpired(true);
       }
@@ -1103,8 +1160,11 @@ export function IcpcCockpit({
         }
         await pollState();
         if (cancelled || gen !== loopGen) return;
-        if (contestEndedRef.current && !hasPendingRef.current) return;
-        schedule(nextAdaptiveDelay(), gen);
+        const nextDelay =
+          contestEndedRef.current && !hasPendingRef.current
+            ? Math.round(60_000 * (0.9 + Math.random() * 0.2))
+            : nextAdaptiveDelay();
+        schedule(nextDelay, gen);
       }, delayMs);
     };
 
@@ -1140,6 +1200,116 @@ export function IcpcCockpit({
       window.removeEventListener("online", onOnline);
     };
   }, [pollState, sessionExpired, creds.slug, creds.token, creds.initialProblemLetter, onRestrictionsChange, onLockdownChange]);
+
+  // Sliding 12h ICPC token refresh (proactive when <8.5h left or >3.5h since last refresh)
+  // so early-morning lab logins and tab reloads never expire mid-contest.
+  const onTokenRefreshedRef = useRef(onTokenRefreshed);
+  useEffect(() => {
+    onTokenRefreshedRef.current = onTokenRefreshed;
+  }, [onTokenRefreshed]);
+
+  const storageScopeRef = useRef(storageScope);
+  useEffect(() => {
+    storageScopeRef.current = storageScope;
+  }, [storageScope]);
+
+  useEffect(() => {
+    if (sessionExpired) return;
+    let cancelled = false;
+    const REFRESH_INTERVAL_MS = 3.5 * 60 * 60 * 1000;
+    const REFRESH_REMAINING_THRESHOLD_MS = 8.5 * 60 * 60 * 1000;
+    const stampKey = `pxl-ide:icpc-token-ts:${creds.slug}`;
+
+    const decodeTokenExpMs = (tok: string): number | null => {
+      try {
+        const payloadB64 = tok.split(".")[0];
+        if (!payloadB64) return null;
+        const norm = payloadB64.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = norm + "=".repeat((4 - (norm.length % 4)) % 4);
+        const parsed = JSON.parse(atob(padded)) as { exp?: unknown } | null;
+        if (typeof parsed?.exp === "number" && Number.isFinite(parsed.exp)) {
+          return parsed.exp > 1e12 ? parsed.exp : parsed.exp * 1000;
+        }
+      } catch {
+        // opaque or non-JSON token format
+      }
+      return null;
+    };
+
+    const readLastRefreshAt = (): number => {
+      try {
+        const raw = localStorage.getItem(stampKey);
+        if (raw) {
+          const parsed = Number.parseInt(raw, 10);
+          if (Number.isFinite(parsed) && parsed > 0) return parsed;
+        }
+        const now = Date.now();
+        localStorage.setItem(stampKey, String(now));
+        return now;
+      } catch {
+        return Date.now();
+      }
+    };
+
+    let lastRefreshAt = readLastRefreshAt();
+    let inFlight = false;
+
+    const maybeRefresh = async () => {
+      if (cancelled || inFlight || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+      const now = Date.now();
+      const expMs = decodeTokenExpMs(creds.token);
+      const due =
+        expMs !== null
+          ? expMs - now < REFRESH_REMAINING_THRESHOLD_MS
+          : now - lastRefreshAt >= REFRESH_INTERVAL_MS;
+      if (!due) return;
+
+      inFlight = true;
+      try {
+        const res = await refreshIcpcToken(arenaOrigin, { slug: creds.slug, token: creds.token });
+        if (cancelled) return;
+        if (res.ok && res.token !== creds.token) {
+          lastRefreshAt = Date.now();
+          try {
+            localStorage.setItem(stampKey, String(lastRefreshAt));
+          } catch {
+            // ignore
+          }
+          // If storageScope is still token-based (before /state resolved a teamId), migrate both drafts and queue.
+          if (storageScopeRef.current === creds.token) {
+            migrateIcpcDrafts(creds.slug, creds.token, res.token);
+            const currentQueued = loadQueuedIcpcSubmissions(creds.slug, creds.token);
+            if (currentQueued.length > 0) {
+              saveQueuedIcpcSubmissions(creds.slug, res.token, currentQueued);
+              clearQueuedIcpcSubmissions(creds.slug, creds.token);
+            }
+          }
+          setSilentRefreshedKey(`${creds.slug}\x00${res.token}`);
+          onTokenRefreshedRef.current?.(res.token);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    // Check shortly after mount in case the browser reloaded an older morning token.
+    const initTimer = setTimeout(() => {
+      void maybeRefresh();
+    }, 5_000);
+    const intervalId = setInterval(() => {
+      void maybeRefresh();
+    }, 30 * 60 * 1000);
+    const onVis = () => {
+      if (!document.hidden) void maybeRefresh();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      clearTimeout(initTimer);
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [arenaOrigin, creds.slug, creds.token, sessionExpired]);
 
   // 1s countdown ticker
   useEffect(() => {
@@ -1418,8 +1588,13 @@ export function IcpcCockpit({
             setClarDrawerError("Could not refresh clarifications. Retrying…");
           }
         }
-        if (contestEndedRef.current) return;
-        const baseDelay = document.hidden ? 30_000 : clarsOpenRef.current ? 10_000 : 20_000;
+        const baseDelay = contestEndedRef.current
+          ? 60_000
+          : document.hidden
+            ? 30_000
+            : clarsOpenRef.current
+              ? 10_000
+              : 20_000;
         schedule(Math.round(baseDelay * (0.85 + Math.random() * 0.3)));
       }, delayMs);
     };
@@ -1450,16 +1625,17 @@ export function IcpcCockpit({
     return () => clearTimeout(t);
   }, [creds.slug, problemLettersKey]);
 
-  // Per-problem local draft auto-save
+  // Per-problem local draft auto-save (scoped by stable teamId when known, or session token fingerprint)
   const activeProblemId = activeProblem?.id ?? null;
   const draftContextKey =
     activeProblemId && currentLanguage
-      ? `${creds.slug}:${activeProblemId}:${currentLanguage}`
+      ? `${creds.slug}:${storageScope}:${activeProblemId}:${currentLanguage}`
       : null;
   const prevDraftKeyRef = useRef<string | null>(null);
   const prevDraftCodeRef = useRef<string | null>(null);
   const pendingDraftRef = useRef<{
     slug: string;
+    scope: string;
     problemId: string;
     language: string;
     code: string;
@@ -1470,7 +1646,7 @@ export function IcpcCockpit({
       const pending = pendingDraftRef.current;
       if (!pending) return;
       pendingDraftRef.current = null;
-      saveIcpcDraft(pending.slug, pending.problemId, pending.language, pending.code);
+      saveIcpcDraft(pending.slug, pending.problemId, pending.language, pending.code, Date.now(), undefined, pending.scope);
     };
     window.addEventListener("pagehide", flushPending);
     return () => {
@@ -1484,7 +1660,7 @@ export function IcpcCockpit({
       if (pendingDraftRef.current) {
         const p = pendingDraftRef.current;
         pendingDraftRef.current = null;
-        saveIcpcDraft(p.slug, p.problemId, p.language, p.code);
+        saveIcpcDraft(p.slug, p.problemId, p.language, p.code, Date.now(), undefined, p.scope);
       }
       prevDraftKeyRef.current = null;
       prevDraftCodeRef.current = null;
@@ -1499,11 +1675,11 @@ export function IcpcCockpit({
       if (pendingDraftRef.current) {
         const p = pendingDraftRef.current;
         pendingDraftRef.current = null;
-        saveIcpcDraft(p.slug, p.problemId, p.language, p.code);
+        saveIcpcDraft(p.slug, p.problemId, p.language, p.code, Date.now(), undefined, p.scope);
       }
       prevDraftCodeRef.current = currentCode;
       const t = setTimeout(() => {
-        setSavedDraft(loadIcpcDraft(creds.slug, activeProblemId, currentLanguage));
+        setSavedDraft(loadIcpcDraft(creds.slug, activeProblemId, currentLanguage, undefined, storageScope));
         setDraftJustSaved(false);
       }, 0);
       return () => clearTimeout(t);
@@ -1515,6 +1691,7 @@ export function IcpcCockpit({
 
     pendingDraftRef.current = {
       slug: creds.slug,
+      scope: storageScope,
       problemId: activeProblemId,
       language: currentLanguage,
       code: currentCode,
@@ -1523,7 +1700,7 @@ export function IcpcCockpit({
     let clearBadgeTimer: ReturnType<typeof setTimeout> | undefined;
     const saveTimer = setTimeout(() => {
       pendingDraftRef.current = null;
-      const ok = saveIcpcDraft(creds.slug, activeProblemId, currentLanguage, currentCode);
+      const ok = saveIcpcDraft(creds.slug, activeProblemId, currentLanguage, currentCode, Date.now(), undefined, storageScope);
       if (ok) {
         setSavedDraft({ code: currentCode, updatedAtMs: Date.now() });
         setDraftJustSaved(true);
@@ -1535,7 +1712,7 @@ export function IcpcCockpit({
       clearTimeout(saveTimer);
       if (clearBadgeTimer !== undefined) clearTimeout(clearBadgeTimer);
     };
-  }, [draftContextKey, creds.slug, activeProblemId, currentLanguage, currentCode]);
+  }, [draftContextKey, creds.slug, storageScope, activeProblemId, currentLanguage, currentCode]);
 
   const boundedActiveSamples = useMemo(
     () => (activeProblem ? activeProblem.samples.slice(0, LIMITS.tests) : []),
@@ -2130,7 +2307,11 @@ export function IcpcCockpit({
             // ignore storage errors
           }
           const cd = res.cooldownSec ?? state?.contest.submissionCooldownSec ?? 0;
-          if (cd > 0) setCooldownUntilMs(Date.now() + clockOffsetRef.current + cd * 1000);
+          if (cd > 0) {
+            const until = Date.now() + clockOffsetRef.current + cd * 1000;
+            cooldownUntilMsRef.current = until;
+            setCooldownUntilMs(until);
+          }
           if (knownVerdictsRef.current && res.submission?.id) {
             knownVerdictsRef.current.set(res.submission.id, "PENDING");
           }
@@ -2148,7 +2329,9 @@ export function IcpcCockpit({
           queueFailedSubmission(res.error);
         } else {
           if (res.retryAfterSec && res.retryAfterSec > 0) {
-            setCooldownUntilMs(Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000);
+            const until = Date.now() + clockOffsetRef.current + res.retryAfterSec * 1000;
+            cooldownUntilMsRef.current = until;
+            setCooldownUntilMs(until);
           }
           setSubmitBanner({ tone: "error", text: res.error });
         }
@@ -2487,7 +2670,7 @@ export function IcpcCockpit({
               onClick={() => {
                 setConfirmCockpitAction(null);
                 clearCachedIcpcState(creds.slug, undefined, creds.token);
-                clearQueuedIcpcSubmissions(creds.slug, creds.token);
+                clearQueuedIcpcSubmissions(creds.slug, storageScope);
                 queuedSubmissionsRef.current = [];
                 setQueuedSubmissions([]);
                 lastSubmittedByProblemRef.current.clear();
