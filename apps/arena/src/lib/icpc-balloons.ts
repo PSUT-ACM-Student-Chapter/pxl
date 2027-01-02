@@ -12,7 +12,7 @@ import {
 } from "./icpc-balloon-events";
 import { getDomjudgeClient, latestJudgementsBySubmission } from "./icpc-client";
 import { getEffectiveContestState, invalidateContestBalloonsByTeamCache } from "./icpc-control-plane";
-import { computeBalloonAward, resolveProblemJudgingMode, summarizeContestJudgingModes } from "./icpc-rules";
+import { computeBalloonAward, isManualJudgingMode, resolveProblemJudgingMode, summarizeContestJudgingModes } from "./icpc-rules";
 import { getGlobalTtlCache, getIcpcCacheGen } from "./icpc-runtime-cache";
 import { isEligibleForFirstSolveBonus } from "./icpc-standings-policy";
 import { notifyIcpcRunnersNewBalloons } from "./icpc-staff-notify";
@@ -204,7 +204,7 @@ async function runBalloonSync(
     .filter((s) => {
       if (!isWithinBalloonWindow(s.time)) return false;
       const mode = probModeByDjId.get(s.problem_id) ?? contest.judgingMode;
-      return mode === "auto_manual" ? approvedIds.has(s.id) : latestBySub.get(s.id)?.verdict === "AC";
+      return isManualJudgingMode(mode) ? approvedIds.has(s.id) : latestBySub.get(s.id)?.verdict === "AC";
     })
     .sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
 

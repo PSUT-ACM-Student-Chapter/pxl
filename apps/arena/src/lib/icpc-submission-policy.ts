@@ -123,6 +123,7 @@ export type RawSubmissionDetailInput = {
   contestSlug: string;
   contestTitle: string;
   judgingMode: IcpcJudgingMode;
+  verdictSource?: "auto" | "manual_locked" | null;
   problem: SubmissionDetailPayload["problem"];
   team: SubmissionDetailPayload["team"];
   language: string | null;
@@ -190,10 +191,12 @@ export function shapeSubmissionDetailForScope(
     raw.judgingMode,
     raw.autoVerdict,
     raw.manualReview?.verdict ?? null,
+    raw.verdictSource ?? undefined,
   );
-  // In hybrid (auto_manual) mode, redact ANY unreviewed submission (including PENDING) for contestants
+  // In manual / hybrid (auto_manual) mode, redact ANY unreviewed submission (including PENDING) for contestants
   // so partial per-testcase runs cannot leak the verdict before a judge finalizes it.
-  const redactedUnreviewed = !isStaff && raw.judgingMode === "auto_manual" && !raw.manualReview;
+  const redactedUnreviewed =
+    !isStaff && (raw.judgingMode === "auto_manual" || raw.judgingMode === "manual") && !raw.manualReview;
 
   const runs: SubmissionRunDetail[] =
     redactedUnreviewed || isPublicAc

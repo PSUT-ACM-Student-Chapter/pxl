@@ -1207,6 +1207,15 @@ export async function updateIcpcContestSettingsAction(
   });
   const dj = effectiveDjId ? getDomjudgeClient() : null;
 
+  if (clean.isFrozen === false) {
+    const { backfillNativeFrozenBalloons, isNativeBackedContest } = await import("@/lib/icpc-native-judge");
+    if (isNativeBackedContest(contest.judgeBackend)) {
+      await backfillNativeFrozenBalloons(contest.id).catch((err) => {
+        console.error("[icpc] backfillNativeFrozenBalloons failed:", err);
+      });
+    }
+  }
+
   if (dj && effectiveDjId) {
     if (startsAtChanged || (djLinkChanged && effectiveDjId)) {
       try {
@@ -3908,6 +3917,9 @@ export async function enqueueIcpcSurgicalRejudgeAction(
     language?: string | null;
     forceFreshRun?: boolean;
     requiredPool?: "official" | "reference";
+    onlyOutdatedSpec?: boolean;
+    cursorSubmittedAtIso?: string | null;
+    cursorSubmissionId?: string | null;
   },
 ): Promise<ActionResult> {
   const user = await requireUser();
@@ -3932,6 +3944,9 @@ export async function enqueueIcpcSurgicalRejudgeAction(
       language: typeof input?.language === "string" ? input.language : null,
       forceFreshRun: Boolean(input?.forceFreshRun),
       requiredPool: input?.requiredPool === "reference" ? "reference" : "official",
+      onlyOutdatedSpec: Boolean(input?.onlyOutdatedSpec),
+      cursorSubmittedAtIso: typeof input?.cursorSubmittedAtIso === "string" ? input.cursorSubmittedAtIso : null,
+      cursorSubmissionId: typeof input?.cursorSubmissionId === "string" ? input.cursorSubmissionId : null,
     });
 
     await logIcpcAudit(db, {

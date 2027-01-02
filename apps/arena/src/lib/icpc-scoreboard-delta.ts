@@ -9,6 +9,7 @@ import { buildPreSerializedEtagPayload, type PreSerializedEtagPayload } from "./
 import { computeProblemSolveStats, type ProblemSolveStats } from "./icpc-hub-problems";
 import {
   isAutoPendingVerdict,
+  isPenaltyExcludedVerdict,
   type ComputedScoreboardRow,
   type ManualScoreboardProblem,
   type ManualScoreboardSubmission,
@@ -425,7 +426,7 @@ export class IncrementalScoreboardState {
         cell.time = elapsedMin;
         cell.solvedAtMs = sub.submittedAtMs;
         cell.solvedOrder = sub.arrivalOrder;
-      } else if (rawVerdict !== "CE") {
+      } else if (!isPenaltyExcludedVerdict(rawVerdict)) {
         cell.attempts++;
       }
     }

@@ -55,6 +55,7 @@ import type { IcpcJudgeInviteAdminView, JudgeRequestItem } from "@/lib/icpc-judg
 import type { ProblemHealthRow } from "@/lib/icpc-ops-alerts";
 import type { ExtractedTestcasePreview } from "@/lib/icpc-package";
 import {
+  isManualJudgingMode,
   MANUAL_VERDICTS,
   summarizeContestJudgingModes,
   type IcpcJudgingMode,
@@ -496,7 +497,7 @@ export function JudgeConsoleClient({
     () => summarizeContestJudgingModes(contest.judgingMode, liveProblems),
     [contest.judgingMode, liveProblems],
   );
-  const isHybrid = judgingSummary.hasManual || submissions.some((s) => s.judgingMode === "auto_manual");
+  const isHybrid = judgingSummary.hasManual || submissions.some((s) => isManualJudgingMode(s.judgingMode));
   const [submissionHandlers, setSubmissionHandlers] = useState<SubmissionHandlersMap>(initialSubmissionHandlers);
   const [judgeNotes, setJudgeNotes] = useState<JudgeHandoffNotesMap>(initialJudgeNotes);
   const [handoffDraft, setHandoffDraft] = useState("");
@@ -1317,7 +1318,7 @@ export function JudgeConsoleClient({
         }
 
         const nextIsHybrid =
-          isHybrid || d.submissions.some((s) => s.judgingMode === "auto_manual");
+          isHybrid || d.submissions.some((s) => isManualJudgingMode(s.judgingMode));
         if (nextIsHybrid) {
           const nextAwaiting = d.submissions.filter((s) => s.verdict === "AWAITING_REVIEW");
           const addedSubs = nextAwaiting.filter((s) => !knownAwaitingRef.current.has(s.id));
@@ -3127,7 +3128,9 @@ export function JudgeConsoleClient({
                       </div>
                       <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-ink/55">
                         <span>{desk ?? s.language}</span>
-                        {s.judgingMode === "auto_manual" ? (
+                        {s.judgingMode === "manual" ? (
+                          <span>Manual review</span>
+                        ) : s.judgingMode === "auto_manual" ? (
                           <span>Auto: {s.autoVerdict}</span>
                         ) : judgingSummary.isMixed ? (
                           <span className="text-emerald-800 dark:text-emerald-200">Auto-judged</span>
@@ -3594,8 +3597,8 @@ export function JudgeConsoleClient({
                     ) : null}
                   </div>
 
-                  {/* Sticky 3-Step Verdict Decision Footer (Manual Review Problems Only) */}
-                  {sub.judgingMode === "auto_manual" ? (
+                  {/* Sticky 3-Step Verdict Decision Footer (Manual & Hybrid Review Problems Only) */}
+                  {isManualJudgingMode(sub.judgingMode) ? (
                     <div className="sticky bottom-0 border-t-2 border-line bg-panel p-3 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="font-mono text-xs">
@@ -3675,7 +3678,7 @@ export function JudgeConsoleClient({
                     </div>
                   ) : isHybrid ? (
                     <div className="sticky bottom-0 border-t-2 border-line bg-panel px-4 py-2.5 font-mono text-xs text-ink/70">
-                      Problem {sub.problemLetter} is set to <span className="font-bold text-emerald-800 dark:text-emerald-200">Autojudge</span> — DOMjudge verdict ({sub.verdict}) is already live.
+                      Problem {sub.problemLetter} is set to <span className="font-bold text-emerald-800 dark:text-emerald-200">Autojudge</span> — automatic verdict ({sub.verdict}) is already live.
                     </div>
                   ) : null}
                 </div>

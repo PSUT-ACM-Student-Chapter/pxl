@@ -287,4 +287,30 @@ describe("IncrementalScoreboardState parity with computeContestScoreboard", () =
     assert.equal(builds, 2);
     assert.notEqual(p3.etag, p1.etag);
   });
+
+  it("excludes JUDGE_ERROR and CE from wrong-attempt penalty", () => {
+    const engine = new IncrementalScoreboardState({
+      contestId: "c-je-test",
+      problems,
+      teams,
+      submissions: [
+        { id: "s1", teamDjId: "t-1", problemDjId: "p-a", timeIso: new Date(START_MS + 60_000).toISOString() },
+        { id: "s2", teamDjId: "t-1", problemDjId: "p-a", timeIso: new Date(START_MS + 120_000).toISOString() },
+        { id: "s3", teamDjId: "t-1", problemDjId: "p-a", timeIso: new Date(START_MS + 300_000).toISOString() },
+      ],
+      verdicts: new Map([
+        ["s1", "JUDGE_ERROR"],
+        ["s2", "CE"],
+        ["s3", "AC"],
+      ]),
+      contestStartsAtMs: START_MS,
+      contestEndsAtMs: END_MS,
+      freezeCutoffMs: null,
+      publicOnly: true,
+    });
+    const alpha = engine.getMemoizedView().rows.find((r) => r.teamId === "t-1")!;
+    assert.equal(alpha.solved, 1);
+    assert.equal(alpha.penalty, 5);
+    assert.equal(alpha.problems[0].attempts, 1);
+  });
 });

@@ -10,6 +10,7 @@ import { publishIcpcBalloonEvent } from "@/lib/icpc-balloon-events";
 import { blindHourKvKey, parseBlindHourPolicy } from "@/lib/icpc-blind-hour";
 import { getDomjudgeClient } from "@/lib/icpc-client";
 import { invalidateContestScoreboardCache } from "@/lib/icpc-control-plane";
+import { backfillNativeFrozenBalloons, isNativeBackedContest } from "@/lib/icpc-native-judge";
 import { getKv, setKv } from "@/lib/kv";
 
 export async function toggleScoreboardFreezeAction(
@@ -49,13 +50,19 @@ export async function toggleScoreboardFreezeAction(
   ]);
 
   let djNote = "";
-  if (!freeze && approvedAt && contest.domjudgeContestId) {
-    const dj = getDomjudgeClient();
-    if (dj) {
-      try {
-        await dj.thawContestScoreboard(contest.domjudgeContestId, approvedAt, { force: true });
-      } catch {
-        djNote = " (DOMjudge thaw failed — check Admin Studio)";
+  if (!freeze && approvedAt) {
+    if (isNativeBackedContest(contest.judgeBackend)) {
+      await backfillNativeFrozenBalloons(contest.id).catch((err) => {
+        console.error("[icpc] backfillNativeFrozenBalloons failed:", err);
+      });
+    } else if (contest.domjudgeContestId) {
+      const dj = getDomjudgeClient();
+      if (dj) {
+        try {
+          await dj.thawContestScoreboard(contest.domjudgeContestId, approvedAt, { force: true });
+        } catch {
+          djNote = " (DOMjudge thaw failed — check Admin Studio)";
+        }
       }
     }
   }
