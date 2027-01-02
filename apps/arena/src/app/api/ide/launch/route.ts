@@ -17,6 +17,7 @@ import {
   mintIdeToken,
 } from "@/lib/ide-contest";
 import { resolveAllowedIdeOrigin } from "@/lib/ide-cors";
+import { isJudgePortalRequest, resolveRequestHost } from "@/lib/lan-profile";
 import { getContestDayMode } from "@/lib/contest-lockdown";
 import { evaluateIdePolicyForUser } from "@/lib/ide-policy";
 import { checkFeature } from "@/lib/policy";
@@ -79,7 +80,12 @@ export async function GET(request: Request) {
   const returnOrigin = resolveIdeOrigin(url.searchParams.get("return_to"));
   const targetOrigin = returnOrigin ?? IDE_URL;
   const origin = await baseUrl();
-  const arenaFlag = isDevSite() || isDevArenaOrigin(origin) ? "arena=dev" : "arena=default";
+  const reqHost = resolveRequestHost(request.headers);
+  const arenaFlag = isJudgePortalRequest(reqHost)
+    ? "arena=judge"
+    : isDevSite() || isDevArenaOrigin(origin)
+      ? "arena=dev"
+      : "arena=default";
 
   const [user, teamSession] = await Promise.all([currentUser(), getCurrentIcpcTeamSession()]);
 

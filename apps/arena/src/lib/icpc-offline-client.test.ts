@@ -81,6 +81,40 @@ describe("icpc-offline-client", () => {
     assert.equal(readSubmissionOutbox("psut-2026").length, 0);
   });
 
+  it("isolates offline submission outbox per team scopeId on shared lab PCs", () => {
+    installMockStorage();
+    enqueueSubmissionOutbox(
+      {
+        clientDedupKey: "k-team1",
+        slug: "psut-2026",
+        problemId: "p1",
+        problemLetter: "A",
+        language: "cpp",
+        code: "// team 1",
+        queuedAtMs: 1000,
+      },
+      "team-1",
+    );
+    enqueueSubmissionOutbox(
+      {
+        clientDedupKey: "k-team2",
+        slug: "psut-2026",
+        problemId: "p1",
+        problemLetter: "A",
+        language: "cpp",
+        code: "// team 2",
+        queuedAtMs: 2000,
+      },
+      "team-2",
+    );
+
+    assert.equal(readSubmissionOutbox("psut-2026", "team-1").length, 1);
+    assert.equal(readSubmissionOutbox("psut-2026", "team-1")[0]?.code, "// team 1");
+    assert.equal(readSubmissionOutbox("psut-2026", "team-2").length, 1);
+    assert.equal(readSubmissionOutbox("psut-2026", "team-2")[0]?.code, "// team 2");
+    assert.equal(readSubmissionOutbox("psut-2026").length, 0);
+  });
+
   it("validates runner queue entries, deduplicates by (kind, targetId), and prunes stale items", () => {
     const store = installMockStorage();
     const now = 10_000_000;

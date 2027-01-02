@@ -70,7 +70,7 @@ import {
   shouldRefreshArenaToken,
   writeArenaAuthMeta,
 } from "@/lib/arena-session";
-import { loadSavedIcpcSession } from "@/lib/icpc-cockpit";
+import { ICPC_SESSION_KEY, loadSavedIcpcSession } from "@/lib/icpc-cockpit";
 import { ARENA_TOKEN_KEY, parseArenaAuthHash, randomId, type ContestPollResult } from "@/lib/contest-mode";
 import { downloadName, firstDiff, LANGUAGES, LIMITS, type CompareOptions, type Language, type PublicRunRequest, type RunResult, TEMPLATES, parseFileName, sameOutput } from "@/lib/ide";
 import { type Diagnostic, parseDiagnostics } from "@/lib/ide-diagnostics";
@@ -233,7 +233,14 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
     let pollId: ReturnType<typeof setInterval> | null = null;
 
     const syncCollabPolicy = async () => {
-      if (cancelled || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+      if (cancelled) return;
+      if (loadSavedIcpcSession()) {
+        setCollabDisabledMessage(
+          "Live collaborative rooms are disabled while an ICPC contest session is active in this browser.",
+        );
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const target = endpointsRef.current.target;
       const arenaOrigin = endpointsRef.current.arenaOrigin;
       const tok = arenaTokenRef.current;
@@ -246,13 +253,29 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
         });
         if (!cancelled && res.ok) {
           const data = (await res.json()) as ContestPollResult;
-          if (data?.ok && data.idePolicy) {
-            const next = mergeUserIdePolicy(idePolicyRef.current, data.idePolicy, {
-              authenticated: Boolean(data.authenticated),
-            });
-            idePolicyRef.current = next;
-            setIdePolicy(next);
-            return;
+          if (data?.ok) {
+            const restrictedSession =
+              data.activeSession &&
+              (data.activeSession.strictMode || data.activeSession.restrictions?.disableShare)
+                ? data.activeSession
+                : null;
+            if (restrictedSession || data.globalContestOpen) {
+              setCollabDisabledMessage(
+                restrictedSession?.title
+                  ? `Live collaborative rooms are disabled during "${restrictedSession.title}".`
+                  : "Live collaborative rooms are disabled while a monitored contest is in progress.",
+              );
+            } else {
+              setCollabDisabledMessage(null);
+            }
+            if (data.idePolicy) {
+              const next = mergeUserIdePolicy(idePolicyRef.current, data.idePolicy, {
+                authenticated: Boolean(data.authenticated),
+              });
+              idePolicyRef.current = next;
+              setIdePolicy(next);
+              return;
+            }
           }
         }
       } catch {}
@@ -279,6 +302,17 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
 
     let refreshId: ReturnType<typeof setInterval> | null = null;
     const onStorage = (e: StorageEvent) => {
+      if (e.key === ICPC_SESSION_KEY) {
+        if (loadSavedIcpcSession()) {
+          setCollabDisabledMessage(
+            "Live collaborative rooms are disabled while an ICPC contest session is active in this browser.",
+          );
+        } else {
+          setCollabDisabledMessage(null);
+          void syncCollabPolicy();
+        }
+        return;
+      }
       const kind = classifyAuthStorageEvent(e.key, storageKeysRef.current);
       if (kind !== "token") return;
       try {
@@ -658,6 +692,12 @@ export function CollabRoom({ roomId, logo }: { roomId: string; logo?: React.Reac
       if (cancelled) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         setBrowserOffline(true);
+      }
+      if (loadSavedIcpcSession()) {
+        setCollabDisabledMessage(
+          "Live collaborative rooms are disabled while an ICPC contest session is active in this browser.",
+        );
+        return;
       }
       if (!idePolicyRef.current.features["ide.collab"].visible) return;
       setCollabClient(client);

@@ -22,8 +22,9 @@ export type OfflineQueuedSubmission = {
 const OUTBOX_KEY_PREFIX = "pxl:icpc:outbox:";
 const MAX_OUTBOX_ITEMS = 12;
 
-export function outboxStorageKey(slug: string): string {
-  return `${OUTBOX_KEY_PREFIX}${slug}`;
+export function outboxStorageKey(slug: string, scopeId?: string | null): string {
+  const cleanScope = scopeId?.trim();
+  return cleanScope ? `${OUTBOX_KEY_PREFIX}${slug}:${cleanScope}` : `${OUTBOX_KEY_PREFIX}${slug}`;
 }
 
 export function generateClientDedupKey(): string {
@@ -33,10 +34,10 @@ export function generateClientDedupKey(): string {
   return `dedup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function readSubmissionOutbox(slug: string): OfflineQueuedSubmission[] {
+export function readSubmissionOutbox(slug: string, scopeId?: string | null): OfflineQueuedSubmission[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(outboxStorageKey(slug));
+    const raw = window.localStorage.getItem(outboxStorageKey(slug, scopeId));
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -58,28 +59,34 @@ export function readSubmissionOutbox(slug: string): OfflineQueuedSubmission[] {
 
 export function enqueueSubmissionOutbox(
   item: OfflineQueuedSubmission,
+  scopeId?: string | null,
 ): { ok: boolean; items: OfflineQueuedSubmission[] } {
   if (typeof window === "undefined") return { ok: false, items: [] };
-  const existing = readSubmissionOutbox(item.slug).filter(
+  const existing = readSubmissionOutbox(item.slug, scopeId).filter(
     (x) => x.clientDedupKey !== item.clientDedupKey,
   );
   const next = [...existing, item].slice(-MAX_OUTBOX_ITEMS);
   try {
-    window.localStorage.setItem(outboxStorageKey(item.slug), JSON.stringify(next));
+    window.localStorage.setItem(outboxStorageKey(item.slug, scopeId), JSON.stringify(next));
     return { ok: true, items: next };
   } catch {
     return { ok: false, items: existing };
   }
 }
 
-export function removeSubmissionOutboxItem(slug: string, clientDedupKey: string): OfflineQueuedSubmission[] {
+export function removeSubmissionOutboxItem(
+  slug: string,
+  clientDedupKey: string,
+  scopeId?: string | null,
+): OfflineQueuedSubmission[] {
   if (typeof window === "undefined") return [];
-  const next = readSubmissionOutbox(slug).filter((x) => x.clientDedupKey !== clientDedupKey);
+  const next = readSubmissionOutbox(slug, scopeId).filter((x) => x.clientDedupKey !== clientDedupKey);
   try {
+    const key = outboxStorageKey(slug, scopeId);
     if (next.length === 0) {
-      window.localStorage.removeItem(outboxStorageKey(slug));
+      window.localStorage.removeItem(key);
     } else {
-      window.localStorage.setItem(outboxStorageKey(slug), JSON.stringify(next));
+      window.localStorage.setItem(key, JSON.stringify(next));
     }
   } catch {
     // Ignore storage errors
