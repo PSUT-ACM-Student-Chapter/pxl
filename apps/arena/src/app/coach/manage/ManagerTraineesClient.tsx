@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Handle } from "@/components/Handle";
 import { Pagination } from "@/components/Pagination";
+import { ButtonLink } from "@/components/ui";
 import { sortTrainees, type TRAINEE_SORTS, traineeFlags, type TraineeRow } from "@/lib/coach-stats";
 import { paginate } from "@/lib/pagination";
 import { rankInk } from "@/lib/scoring";
@@ -213,13 +214,22 @@ export function ManagerTraineesClient({
                         {cell(flags.overdue, String(r.overdue))}
                         {cell(flags.fails, String(r.fails))}
                         <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-term text-lg tabular-nums">
-                          {r.block ? `${r.block.done}/${r.block.total}` : <span className="text-ink/50">—</span>}
+                          {r.block ? (
+                            <span title={r.block.count && r.block.count > 1 ? `${r.block.count} active blocks` : undefined}>
+                              {r.block.done}/{r.block.total}
+                              {r.block.count && r.block.count > 1 && (
+                                <span className="ml-1 font-mono text-[10px] text-ink/65">({r.block.count})</span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-ink/50">—</span>
+                          )}
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle">
                           {r.trainee && (
-                            <Link href={`/coach/${encodeURIComponent(r.trainee)}`} className="chip whitespace-nowrap">
-                              PLAN ▶
-                            </Link>
+                            <ButtonLink href={`/coach/${encodeURIComponent(r.trainee)}?tab=plan`} variant="secondary" size="sm">
+                              Plan ▶
+                            </ButtonLink>
                           )}
                         </td>
                       </tr>

@@ -213,7 +213,7 @@ async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, buck
   const assignments = await db
     .select({ blockId: coachAssignments.blockId, problemKey: coachAssignments.problemKey, doneAt: coachAssignments.doneAt })
     .from(coachAssignments)
-    .where(and(eq(coachAssignments.coachingId, pair.id), inArray(coachAssignments.blockId, blockIds)));
+    .where(and(eq(coachAssignments.coachingId, pair.id), inArray(coachAssignments.blockId, blockIds), isNull(coachAssignments.removedAt)));
   if (!assignments.length) return 0;
 
   const keys = [...new Set(assignments.map((a) => a.problemKey))];
@@ -239,7 +239,7 @@ async function evalCoachBlockUnsolved(rule: ReminderRuleRow, today: string, buck
       coachHandle: pair.coachHandle,
       customNote: rule.customNote,
     });
-    const url = pair.traineeHandle ? `/coach/${encodeURIComponent(pair.traineeHandle)}?tab=set` : "/coach";
+    const url = pair.traineeHandle ? `/coach/${encodeURIComponent(pair.traineeHandle)}?tab=plan` : "/coach";
     const res = await notifyUser(pair.traineeId, {
       category: "reminders",
       title: msg.title,

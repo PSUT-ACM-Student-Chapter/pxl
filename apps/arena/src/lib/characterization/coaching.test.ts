@@ -471,16 +471,15 @@ describe("the pair's workspace", () => {
     assert.equal((await coaching.problemSet(oldPair, kid.id)).length, 1);
   });
 
-  test("blocks: only the current coach plans them, never overlapping; deleting an upcoming one keeps its problems", async () => {
+  test("blocks: only the current coach plans them, overlaps allowed; deleting any block keeps its problems", async () => {
     const add = (u: User, name: string, startsOn: string, endsOn: string, blockId?: string) => coaching.saveBlock(u, pair, { blockId, name, startsOn, endsOn });
     assert.ok("error" in (await add(kid, "Mine", "2030-01-01", "2030-01-14")), "the trainee can't");
     assert.ok("error" in (await add(boss, "Boss", "2030-01-01", "2030-01-14")), "a manager can't");
     assert.ok("ok" in (await add(coach, "DP", "2030-01-01", "2030-01-14")));
-    assert.match((await add(coach, "Graphs", "2030-01-14", "2030-01-27") as { error: string }).error, /overlaps "DP"/);
-    assert.ok("ok" in (await add(coach, "Graphs", "2030-01-15", "2030-01-28")));
+    assert.ok("ok" in (await add(coach, "Graphs", "2030-01-10", "2030-01-24")), "overlapping blocks are allowed");
     const [dp, graphs] = await coaching.blocks(pair);
     assert.deepEqual([dp.name, graphs.name], ["DP", "Graphs"], "by start date");
-    assert.ok("ok" in (await add(coach, "Graphs II", "2030-01-15", "2030-02-11", graphs.id)), "re-dated, not overlapping itself");
+    assert.ok("ok" in (await add(coach, "Graphs II", "2030-01-15", "2030-02-11", graphs.id)), "re-dating a block works");
     await db.insert(problems).values({ ...known, key: "99996-Y", contestId: 99996, index: "Y" }).onConflictDoNothing();
     assert.ok("error" in (await coaching.assign(coach, pair, { problem: "99996Y", name: "", note: "", dueAt: null, blockId: crypto.randomUUID() })), "a block of no pair");
     assert.ok("ok" in (await coaching.assign(coach, pair, { problem: "99996Y", name: "", note: "", dueAt: null, blockId: graphs.id })));
@@ -499,7 +498,7 @@ describe("the pair's workspace", () => {
     assert.equal(set.find((x) => x.problemKey === "99996-Y")?.blockId, null, "the problem stays, in no block");
     assert.equal((await coaching.goals(pair, kid.id)).find((g) => g.title === "Graphs goal")?.blockId, null);
     await db.update(coachBlocks).set({ startsOn: "2020-01-01", endsOn: "2020-01-14" }).where(eq(coachBlocks.id, dp.id));
-    assert.match((await coaching.deleteBlock(coach, dp.id) as { error: string }).error, /started/, "a block that started stays (archive)");
+    assert.ok("ok" in (await coaching.deleteBlock(coach, dp.id)), "started/past blocks can also be deleted safely");
     await db.delete(coachBlocks).where(eq(coachBlocks.coachingId, pair));
     await db.delete(coachAssignments).where(eq(coachAssignments.problemKey, "99996-Y"));
     await db.delete(problems).where(eq(problems.key, "99996-Y"));
@@ -514,8 +513,8 @@ describe("the pair's workspace", () => {
     const mark = () => db.update(coachRules).set({ onSince: marked }).where(eq(coachRules.coachingId, pair));
     assert.deepEqual(
       (await coaching.rules(pair)).map((r) => [r.rule, r.count, r.offset, r.days, r.onSince]),
-      [["stretch", 1, 100, 7, null], ["minimum", 1, 0, 7, null]],
-      "off, with the defaults",
+      [["minimum", 1, 0, 7, null], ["stretch", 1, 100, 7, null]],
+      "off, with the defaults (Bare Minimum first, then Stretch)",
     );
     assert.ok("error" in (await save(kid, true)), "the trainee can't");
     assert.ok("error" in (await save(boss, true)), "a manager can't");
@@ -732,6 +731,33 @@ describe("the pair's workspace", () => {
     await db.delete(coachAssignments).where(eq(coachAssignments.id, id));
     await plan.deleteTopic(coach, topicId);
     await db.delete(coachBlocks).where(eq(coachBlocks.id, block.id));
+  });
+
+  test("topic-block alignment: picking a topic syncs blockId, and moving across blocks clears mismatched topicId", async () => {
+    const today = dayKey(new Date());
+    const [b1] = await db.insert(coachBlocks).values({ coachingId: pair, name: "Block One", startsOn: today, endsOn: addDaysKey(today, 10) }).returning();
+    const [b2] = await db.insert(coachBlocks).values({ coachingId: pair, name: "Block Two", startsOn: today, endsOn: addDaysKey(today, 15) }).returning();
+    assert.ok("ok" in (await plan.saveTopic(coach, pair, { title: "Block One Topic", link: "", note: "", blockId: b1.id })));
+    const topicId = (await plan.topics(pair)).find((t) => t.title === "Block One Topic")!.id;
+    const url = "https://cses.fi/problemset/task/1083";
+
+    // Assign with mismatched blockId (b2) + topicId (belongs to b1): server aligns blockId to topic's block (b1).
+    assert.ok("ok" in (await coaching.assign(coach, pair, { problem: url, name: "", note: "", dueAt: null, blockId: b2.id, topicId })));
+    const getRow = async () => (await coaching.problemSet(pair, kid.id)).find((a) => a.problemKey === url)!;
+    assert.deepEqual([(await getRow()).blockId, (await getRow()).topicId], [b1.id, topicId], "assign aligns blockId to topic's block");
+
+    // Moving the problem directly to b2 clears topicId since topic belongs to b1.
+    const rowId = (await getRow()).id;
+    assert.ok("ok" in (await coaching.moveToBlock(coach, "assignment", rowId, b2.id)));
+    assert.deepEqual([(await getRow()).blockId, (await getRow()).topicId], [b2.id, null], "moveToBlock clears mismatched topicId");
+
+    // Editing the problem back onto topicId realigns blockId to b1.
+    assert.ok("ok" in (await coaching.editAssignment(coach, rowId, { problem: url, name: "", note: "", dueAt: null, blockId: b2.id, topicId })));
+    assert.deepEqual([(await getRow()).blockId, (await getRow()).topicId], [b1.id, topicId], "editAssignment aligns blockId to topic's block");
+
+    await db.delete(coachAssignments).where(eq(coachAssignments.id, rowId));
+    await plan.deleteTopic(coach, topicId);
+    await db.delete(coachBlocks).where(inArray(coachBlocks.id, [b1.id, b2.id]));
   });
 
   test("group problems: assigned one at a time or in a pasted list, keeping the group code", async () => {

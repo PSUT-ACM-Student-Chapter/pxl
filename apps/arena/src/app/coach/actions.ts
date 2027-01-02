@@ -7,13 +7,13 @@ import { z } from "zod";
 import { coachings, db, users } from "@/db";
 import { logAdmin } from "@/lib/admin";
 import { requireMember, requireUser } from "@/lib/auth";
-import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveHints, sendOffer, startAssignment, startSelfCoaching, stopSelfCoaching, pairDirectly, saveRule, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
+import { acceptOffer, addGoal, addNote, answerRenewal, approveCoach, assign, assignMany, coachRow, declineOffer, deleteBlock, deleteGoal, deleteNote, editAssignment, endPair, getCoachCapacityConfig, isManager, joinPool, leavePool, markLink, moveAssignment, moveToBlock, openHint, reorderAssignments, saveBlock, saveCoachCapacityConfig, saveContestRules, saveHints, sendOffer, startAssignment, startSelfCoaching, stopSelfCoaching, pairDirectly, setCapacity, star, stopCoaching, tickGoal, unassign, unstar, volunteer, withdrawOffer } from "@/lib/coaching";
 import { GOAL_KINDS } from "@/lib/coach-goals-types";
 import { addChart, deleteChart, moveChart } from "@/lib/coach-charts";
 import { addFeedback, deleteFeedback, deleteTraineeNote, saveTraineeNote } from "@/lib/coach-notebook";
-import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, MAX_HINTS, normalizeLetterTargets, parseProblem, RULE_NAMES } from "@/lib/coach-stats";
+import { CHART_BYS, CHART_COUNTS, CHART_FRAMES, CONTEST_TYPES, contestRulesProblem, HARD_MAX_CAPACITY, HARD_MIN_CAPACITY, MAX_HINTS, normalizeLetterTargets, parseProblem } from "@/lib/coach-stats";
 import { answerStillHere, startSession, stopSession } from "@/lib/coach-sessions";
-import { deleteTopic, moveTopic, moveToTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
+import { deleteTopic, moveTopic, reorderTopics, saveTopic, setTopicStatus, TOPIC_STATUSES } from "@/lib/coach-topics";
 import { notifyAdmins, notifyUser } from "@/lib/notify";
 import { readNotifyOverrides } from "@/lib/notify-rules";
 import { guardFeatureWrite } from "@/lib/policy";
@@ -263,11 +263,12 @@ export async function assignAction(_prev: CoachState, form: FormData): Promise<C
   return r;
 }
 
-/** Change an assigned problem's link, name, note or due date (an empty due date clears it). */
+/** Change an assigned problem's link, name, note, due date, and optionally block/topic (an empty due date clears it). */
 export async function editAssignmentAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const fg = await guardFeatureWrite("coaching");
   if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
+  const hasOrganize = form.has("organizePresent");
   const parsed = z
     .object({
       assignment: uuid,
@@ -275,12 +276,28 @@ export async function editAssignmentAction(_prev: CoachState, form: FormData): P
       name: text.max(200),
       note: text.max(300, "Keep the note under 300 characters."),
       due: z.string().trim(),
+      block: hasOrganize ? block : z.undefined(),
+      topic: hasOrganize ? topic : z.undefined(),
     })
-    .safeParse({ assignment: form.get("assignment"), problem: form.get("problem") ?? "", name: form.get("name") ?? "", note: form.get("note") ?? "", due: form.get("due") ?? "" });
+    .safeParse({
+      assignment: form.get("assignment"),
+      problem: form.get("problem") ?? "",
+      name: form.get("name") ?? "",
+      note: form.get("note") ?? "",
+      due: form.get("due") ?? "",
+      block: hasOrganize ? (form.get("block") ?? "") : undefined,
+      topic: hasOrganize ? (form.get("topic") ?? "") : undefined,
+    });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const dueAt = parsed.data.due ? ammanDateTime(parsed.data.due) : null;
   if (parsed.data.due && !dueAt) return { error: "Pick a due date and time." };
-  const r = await editAssignment(me, parsed.data.assignment, { ...parsed.data, dueAt });
+  const r = await editAssignment(me, parsed.data.assignment, {
+    problem: parsed.data.problem,
+    name: parsed.data.name,
+    note: parsed.data.note,
+    dueAt,
+    ...(hasOrganize ? { blockId: parsed.data.block ?? null, topicId: parsed.data.topic ?? null } : {}),
+  });
   refresh();
   return r;
 }
@@ -659,29 +676,22 @@ export async function saveBlockAction(_prev: CoachState, form: FormData): Promis
     .safeParse({ pair: form.get("pair"), block: form.get("block") ?? undefined, name: form.get("name") ?? "", starts: form.get("starts") ?? "", ends: form.get("ends") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
   const { pair, name, starts, ends } = parsed.data;
+  const isEdit = Boolean(parsed.data.block);
   const r = await saveBlock(me, pair, { blockId: parsed.data.block ?? undefined, name, startsOn: starts, endsOn: ends });
-  if ("ok" in r && form.get("notifyTrainee") === "on") {
-    const isEdit = Boolean(parsed.data.block);
-    notifyTraineeOfPair(pair, me, {
-      title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a training block: ${name}`,
-      body: `Dates: ${starts} → ${ends} (Amman). Open your coaching plan to view the block.`,
-      tab: "set",
-      dedupeKey: `coach:block:${pair}:${name}:${starts}:${Math.floor(Date.now() / 300_000)}`,
-      form,
-    });
+  if ("ok" in r) {
+    trackServer(me.id, "coach_action", { action: isEdit ? "block_updated" : "block_created" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    if (form.get("notifyTrainee") === "on") {
+      notifyTraineeOfPair(pair, me, {
+        title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a training block: ${name}`,
+        body: `Dates: ${starts} → ${ends} (Amman). Open your coaching plan to view the block.`,
+        tab: "plan",
+        dedupeKey: `coach:block:${pair}:${name}:${starts}:${Math.floor(Date.now() / 300_000)}`,
+        form,
+      });
+    }
   }
   refresh();
   return r;
-}
-
-export async function deleteBlockAction(form: FormData) {
-  const fg = await guardFeatureWrite("coaching");
-  if (!fg.ok) return;
-  const me = await requireMember();
-  const id = uuid.safeParse(form.get("block"));
-  if (!id.success) return;
-  await deleteBlock(me, id.data);
-  refresh();
 }
 
 /** Move a problem (`assignment`) or a goal (`goal`) into a block, or out of any. */
@@ -711,15 +721,18 @@ export async function saveTopicAction(_prev: CoachState, form: FormData): Promis
     })
     .safeParse({ pair: form.get("pair"), topic: form.get("topic") ?? undefined, title: form.get("title") ?? "", link: form.get("link") ?? "", note: form.get("note") ?? "", block: form.get("block") ?? "" });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
+  const isEdit = Boolean(parsed.data.topic);
   const r = await saveTopic(me, parsed.data.pair, { ...parsed.data, topicId: parsed.data.topic, blockId: parsed.data.block });
-  if ("ok" in r && form.get("notifyTrainee") === "on") {
-    const isEdit = Boolean(parsed.data.topic);
-    notifyTraineeOfPair(parsed.data.pair, me, {
-      title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a learning topic: ${parsed.data.title}`,
-      body: parsed.data.note || "Open your coaching Plan tab to view it.",
-      tab: "plan",
-      form,
-    });
+  if ("ok" in r) {
+    trackServer(me.id, "coach_action", { action: isEdit ? "topic_updated" : "topic_created" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    if (form.get("notifyTrainee") === "on") {
+      notifyTraineeOfPair(parsed.data.pair, me, {
+        title: `${me.cfHandle} ${isEdit ? "updated" : "added"} a learning topic: ${parsed.data.title}`,
+        body: parsed.data.note || "Open your coaching Plan tab to view it.",
+        tab: "plan",
+        form,
+      });
+    }
   }
   refresh();
   return r;
@@ -760,17 +773,6 @@ export async function reorderTopicsAction(pairId: string, orderedIds: string[]):
   const res = await reorderTopics(me, pairId, validIds);
   if (res.ok) refresh();
   return res;
-}
-
-/** Tie a problem in the set to a plan item, or to none. */
-export async function moveToTopicAction(form: FormData) {
-  const fg = await guardFeatureWrite("coaching");
-  if (!fg.ok) return;
-  const me = await requireMember();
-  const parsed = z.object({ id: uuid, topic }).safeParse({ id: form.get("id"), topic: form.get("topic") ?? "" });
-  if (!parsed.success) return;
-  await moveToTopic(me, parsed.data.id, parsed.data.topic);
-  refresh();
 }
 
 /** The trainee or their coach sets a plan item's status. */
@@ -896,40 +898,131 @@ export async function pairDirectlyAction(_prev: CoachState, form: FormData): Pro
   return r;
 }
 
-/** Switch a training rule on or off and set its rating or per-division letter targets. */
-export async function saveRuleAction(_prev: CoachState, form: FormData): Promise<CoachState> {
+/** Save both Bare Minimum and Stretch contest rules together in one unified submit. */
+export async function saveContestRulesAction(_prev: CoachState, form: FormData): Promise<CoachState> {
   const fg = await guardFeatureWrite("coaching");
   if (!fg.ok) return { error: fg.error };
   const me = await requireMember();
+  const offsetField = z.coerce.number().int().min(-500, "At most 500 below the peak.").max(500, "At most 500 above the peak.");
+  const daysField = z.coerce.number().int().min(1, "At least 1 day.").max(30, "At most 30 days.");
   const parsed = z
     .object({
       pair: uuid,
-      rule: z.enum(RULE_NAMES),
-      mode: z.enum(["rating", "letter"]).default("rating"),
-      on: z.boolean(),
-      count: z.coerce.number().int().min(1, "At least 1 problem.").max(10, "At most 10 problems."),
-      offset: z.coerce.number().int().min(-500, "At most 500 below the peak.").max(500, "At most 500 above the peak."),
-      days: z.coerce.number().int().min(1, "At least 1 day.").max(30, "At most 30 days."),
+      mode: z.enum(["rating", "letter"]).default("letter"),
+      days: daysField,
+      minOn: z.boolean(),
+      minOffset: offsetField,
+      stretchOn: z.boolean(),
+      stretchOffset: offsetField,
+      stretchCount: z.coerce.number().int().min(1, "At least 1 problem.").max(10, "At most 10 problems."),
     })
     .safeParse({
       pair: form.get("pair"),
-      rule: form.get("rule"),
-      mode: form.get("mode") || "rating",
-      on: form.get("on") === "on",
-      count: form.get("count") ?? 1,
-      offset: form.get("offset") ?? 0,
-      days: form.get("days"),
+      mode: form.get("mode") || "letter",
+      days: form.get("days") ?? 7,
+      minOn: form.get("min_on") === "on",
+      minOffset: form.get("min_offset") ?? 0,
+      stretchOn: form.get("stretch_on") === "on",
+      stretchOffset: form.get("stretch_offset") ?? 100,
+      stretchCount: form.get("stretch_count") ?? 1,
     });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the form." };
-  const { pair, rule, mode, ...input } = parsed.data;
-  const targets =
+  const { pair, mode, days, minOn, minOffset, stretchOn, stretchOffset, stretchCount } = parsed.data;
+
+  const minTargets =
     mode === "letter"
-      ? normalizeLetterTargets(Object.fromEntries(CONTEST_TYPES.map(({ id }) => [id, form.get(`target_${id}`)])))
+      ? normalizeLetterTargets(Object.fromEntries(CONTEST_TYPES.map(({ id }) => [id, form.get(`min_target_${id}`)])))
       : null;
-  if (mode === "letter" && input.on && Object.keys(targets ?? {}).length === 0) {
-    return { error: "Pick at least one division letter target." };
-  }
-  const r = await saveRule(me, pair, rule, { ...input, targets });
+  const stretchTargets =
+    mode === "letter"
+      ? normalizeLetterTargets(Object.fromEntries(CONTEST_TYPES.map(({ id }) => [id, form.get(`stretch_target_${id}`)])))
+      : null;
+
+  const why = contestRulesProblem({
+    mode,
+    minOn,
+    minOffset,
+    minTargets,
+    stretchOn,
+    stretchOffset,
+    stretchTargets,
+  });
+  if (why) return { error: why };
+
+  const r = await saveContestRules(me, pair, [
+    { rule: "minimum", input: { on: minOn, count: 1, offset: minOffset, days, targets: minTargets } },
+    { rule: "stretch", input: { on: stretchOn, count: stretchCount, offset: stretchOffset, days, targets: stretchTargets } },
+  ]);
+  if ("error" in r) return r;
+
+  trackServer(
+    me.id,
+    "coach_action",
+    { action: "contest_rules_saved", mode, min_on: minOn, stretch_on: stretchOn },
+    { isTestAccount: Boolean(me.testExpiresAt) },
+  );
   refresh();
+  return r;
+}
+
+/** Result-returning wrappers for unified @pxl/ui confirmation dialogs and inline controls. */
+export async function deleteBlockResultAction(blockId: string): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
+  const me = await requireMember();
+  const id = uuid.safeParse(blockId);
+  if (!id.success) return { error: "Invalid block." };
+  const r = await deleteBlock(me, id.data);
+  if ("ok" in r) {
+    trackServer(me.id, "coach_action", { action: "block_deleted" }, { isTestAccount: Boolean(me.testExpiresAt) });
+    refresh();
+  }
+  return r;
+}
+
+export async function deleteTopicResultAction(topicId: string): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
+  const me = await requireMember();
+  const id = uuid.safeParse(topicId);
+  if (!id.success) return { error: "Invalid topic." };
+  const r = await deleteTopic(me, id.data);
+  if ("ok" in r) {
+    await setArenaUndoToast({ message: "Moved topic to Trash (kept for 30 days).", kind: "coach_topic", id: id.data });
+    refresh();
+  }
+  return r;
+}
+
+export async function unassignResultAction(assignmentId: string): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
+  const me = await requireMember();
+  const id = uuid.safeParse(assignmentId);
+  if (!id.success) return { error: "Invalid problem." };
+  const r = await unassign(me, id.data);
+  if ("ok" in r) refresh();
+  return r;
+}
+
+export async function topicStatusResultAction(topicId: string, status: string): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
+  const me = await requireMember();
+  const parsed = z.object({ topic: uuid, status: z.enum(TOPIC_STATUSES) }).safeParse({ topic: topicId, status });
+  if (!parsed.success) return { error: "Invalid topic status." };
+  const r = await setTopicStatus(me, parsed.data.topic, parsed.data.status);
+  if ("ok" in r) refresh();
+  return r;
+}
+
+export async function moveTopicResultAction(topicId: string, by: "-1" | "1"): Promise<CoachState> {
+  const fg = await guardFeatureWrite("coaching");
+  if (!fg.ok) return { error: fg.error };
+  const me = await requireMember();
+  const parsed = z.object({ topic: uuid, by: z.enum(["-1", "1"]) }).safeParse({ topic: topicId, by });
+  if (!parsed.success) return { error: "Invalid move." };
+  const r = await moveTopic(me, parsed.data.topic, parsed.data.by === "1" ? 1 : -1);
+  if ("ok" in r) refresh();
   return r;
 }

@@ -10,7 +10,7 @@ import { resolveGoalInputMetadata } from "./coach-goals";
 import { type GoalInputRaw, validateUnifiedGoalInput } from "./coach-goals-rules";
 import type { GoalConfig, GoalKind, SoloItemSource } from "./coach-goals-types";
 import { canMutateSoloItem } from "./coaching-access-rules";
-import { assignmentState, blockProblem, blockState, classifyContestType, type CoachCapacityConfig, type CoachLoad, computeCoachLoads, contestsTaken, decidingProblems, DEFAULT_COACH_CAPACITY_CONFIG, EMPTY_COACH_LOAD, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeCoachCapacityConfig, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
+import { assignmentState, blockProblem, blockReport, blockState, classifyContestType, type CoachCapacityConfig, type CoachLoad, computeCoachLoads, contestsTaken, decidingProblems, DEFAULT_COACH_CAPACITY_CONFIG, EMPTY_COACH_LOAD, hintState, isLetterRule, letterTargetFor, LIVE, MAX_HINTS, MAX_PROBLEM_LIST, normalizeCoachCapacityConfig, normalizeLetterTargets, parseProblemList, MAX_LINK, parseAssignment, peakBefore, RULE_DEFAULTS, RULE_NAMES, ruleDeadline, ruleResult, type RuleName, type RuleNumbers, weakTopics, wouldCycle } from "./coach-stats";
 import { md, SITE } from "./discord";
 import { visibleMember } from "./filters";
 import { getKv, setKv } from "./kv";
@@ -1044,34 +1044,76 @@ export async function blocks(pairId: string) {
   return db.select().from(coachBlocks).where(eq(coachBlocks.coachingId, pairId)).orderBy(asc(coachBlocks.startsOn));
 }
 
+const MAX_BLOCKS_PER_PAIR = 50;
+
 /**
- * The current coach adds a block, or with `blockId` renames and re-dates one:
- * 14–28 days, never overlapping another of the pair's blocks (checked under
- * the coaching lock, so two saves can't both pass).
+ * The coach (or self-coach) adds a block, or with `blockId` renames and
+ * re-dates one. Overlapping and flexible-length blocks are allowed.
  */
 export async function saveBlock(coach: Who, pairId: string, input: { blockId?: string; name: string; startsOn: string; endsOn: string }): Promise<Result> {
-  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can plan blocks." };
+  if (!(await pairOfCoach(coach, pairId))) return { error: "You don't have permission to plan blocks here." };
   if (!input.name) return { error: "Name the block." };
+  const why = blockProblem({ id: input.blockId, startsOn: input.startsOn, endsOn: input.endsOn });
+  if (why) return { error: why };
+  const values = { name: input.name, startsOn: input.startsOn, endsOn: input.endsOn };
+  if (input.blockId) {
+    const updated = await db
+      .update(coachBlocks)
+      .set(values)
+      .where(and(eq(coachBlocks.id, input.blockId), eq(coachBlocks.coachingId, pairId)))
+      .returning({ id: coachBlocks.id });
+    if (!updated.length) return { error: "That block isn't in this plan." };
+    return { ok: "Block saved." };
+  }
   return db.transaction(async (tx) => {
     await lockCoaching(tx);
-    const others = await tx.select().from(coachBlocks).where(eq(coachBlocks.coachingId, pairId));
-    if (input.blockId && !others.some((o) => o.id === input.blockId)) return { error: "That block isn't in their plan." };
-    const why = blockProblem({ id: input.blockId, startsOn: input.startsOn, endsOn: input.endsOn }, others);
-    if (why) return { error: why };
-    const values = { name: input.name, startsOn: input.startsOn, endsOn: input.endsOn };
-    if (input.blockId) await tx.update(coachBlocks).set(values).where(eq(coachBlocks.id, input.blockId));
-    else await tx.insert(coachBlocks).values({ coachingId: pairId, ...values });
-    return { ok: input.blockId ? "Saved." : "Block added." };
+    const [row] = await tx.select({ n: count() }).from(coachBlocks).where(eq(coachBlocks.coachingId, pairId));
+    if (Number(row?.n ?? 0) >= MAX_BLOCKS_PER_PAIR) {
+      return { error: `You can have up to ${MAX_BLOCKS_PER_PAIR} blocks per plan. Delete an old block first.` };
+    }
+    await tx.insert(coachBlocks).values({ coachingId: pairId, ...values });
+    return { ok: "Block added." };
   });
 }
 
-/** The current coach deletes a block that hasn't started; its problems and goals stay, in no block. */
+/**
+ * The coach (or self-coach) deletes any block (upcoming, active, or past);
+ * its problems, topics and goals stay safely in the plan with no block (`onDelete: set null`).
+ */
 export async function deleteBlock(coach: Who, blockId: string): Promise<Result> {
   const [b] = await db.select().from(coachBlocks).where(eq(coachBlocks.id, blockId));
-  if (!b || !(await pairOfCoach(coach, b.coachingId))) return { error: "Only their current coach can delete blocks." };
-  if (blockState(b, dayKey(new Date())) !== "upcoming") return { error: "That block has started: it stays in their history." };
+  if (!b || !(await pairOfCoach(coach, b.coachingId))) return { error: "You don't have permission to delete this block." };
   await db.delete(coachBlocks).where(eq(coachBlocks.id, blockId));
-  return { ok: "Deleted." };
+  return { ok: "Block deleted." };
+}
+
+/**
+ * Compute a single started block's during-vs-before progress report on demand
+ * for any viewer with access to that coaching workspace.
+ */
+export async function getBlockReport(viewer: Who, pairId: string, blockId: string, now: Date) {
+  const [pair] = await db.select().from(coachings).where(eq(coachings.id, pairId));
+  if (!pair || !pair.traineeId) return { error: "Training plan not found." } as const;
+  const access = await coachingAccess(viewer, pair.traineeId);
+  if (!access || access.current?.id !== pair.id) {
+    return { error: "You don't have permission to view this block report." } as const;
+  }
+  const [block] = await db
+    .select()
+    .from(coachBlocks)
+    .where(and(eq(coachBlocks.id, blockId), eq(coachBlocks.coachingId, pair.id)));
+  if (!block) return { error: "Block not found." } as const;
+  if (blockState(block, dayKey(now)) === "upcoming") {
+    return { error: "Reports are available once a block starts." } as const;
+  }
+  const [set, tracker] = await Promise.all([problemSet(pair.id, pair.traineeId), trackerData(pair.traineeId)]);
+  return {
+    report: blockReport(block, now, {
+      set: set.filter((a) => a.blockId === block.id),
+      solves: tracker.list,
+      history: tracker.history,
+    }),
+  } as const;
 }
 
 /** Whether `blockId` (if given) is one of the pair's blocks. */
@@ -1088,17 +1130,43 @@ export async function inPlan(pairId: string, topicId: string | null | undefined)
   return Boolean(t);
 }
 
-/** The current coach moves a problem or goal into one of the pair's blocks, or out of any (`blockId` null). */
+/** Resolve a topic inside `pairId` and return its `blockId`, or `undefined` if not found. */
+async function resolveTopicBlock(pairId: string, topicId: string): Promise<{ blockId: string | null } | undefined> {
+  const [t] = await db
+    .select({ blockId: coachTopics.blockId })
+    .from(coachTopics)
+    .where(and(eq(coachTopics.id, topicId), eq(coachTopics.coachingId, pairId), isNull(coachTopics.deletedAt)));
+  return t;
+}
+
+/**
+ * The current coach moves a problem or goal into one of the pair's blocks, or
+ * out of any (`blockId` null). Moving an assignment across blocks clears any
+ * topic link whose block differs so block/topic alignment stays consistent.
+ */
 export async function moveToBlock(coach: Who, what: "assignment" | "goal", id: string, blockId: string | null): Promise<Result> {
   const [row] =
     what === "assignment"
-      ? await db.select({ coachingId: coachAssignments.coachingId }).from(coachAssignments).where(and(eq(coachAssignments.id, id), isNull(coachAssignments.removedAt)))
-      : await db.select({ coachingId: coachGoals.coachingId }).from(coachGoals).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
+      ? await db
+          .select({ coachingId: coachAssignments.coachingId, blockId: coachAssignments.blockId, topicId: coachAssignments.topicId })
+          .from(coachAssignments)
+          .where(and(eq(coachAssignments.id, id), isNull(coachAssignments.removedAt)))
+      : await db
+          .select({ coachingId: coachGoals.coachingId, blockId: coachGoals.blockId })
+          .from(coachGoals)
+          .where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
   if (!row || !(await pairOfCoach(coach, row.coachingId))) return { error: "Only their current coach can move it." };
-  if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in their plan." };
+  if (!(await inPair(row.coachingId, blockId))) return { error: "That block isn't in this plan." };
   // Its position was for the old list: it joins the new list's never-moved problems, which sort first.
-  if (what === "assignment") await db.update(coachAssignments).set({ blockId, position: null }).where(eq(coachAssignments.id, id));
-  else await db.update(coachGoals).set({ blockId }).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
+  if (what === "assignment") {
+    const clearTopic = "topicId" in row && row.topicId !== null && row.blockId !== blockId;
+    await db
+      .update(coachAssignments)
+      .set({ blockId, position: null, ...(clearTopic ? { topicId: null } : {}) })
+      .where(eq(coachAssignments.id, id));
+  } else {
+    await db.update(coachGoals).set({ blockId }).where(and(eq(coachGoals.id, id), isNull(coachGoals.deletedAt)));
+  }
   return { ok: "Moved." };
 }
 
@@ -1112,6 +1180,9 @@ export const doneWhen = sql<Date | null>`coalesce(${solves.solvedAt}, ${coachAss
  * yet) keep their problem key, so a solve still ticks them off (a group
  * problem also keeps its group code, for its link). The trainee marks the
  * rest done themselves (`markLink`).
+ *
+ * When a `topicId` is provided, the assignment automatically inherits that
+ * topic's `blockId` so PLAN, NEXT, and block reports always agree.
  */
 export async function assign(
   actor: Who,
@@ -1123,10 +1194,15 @@ export async function assign(
   const pair = coachPair ?? traineePair;
   if (!pair) return { error: "Only the coach (or trainee for self items) can add problems." };
   const isSelfItem = pair.mode === "self" || Boolean(traineePair);
-  const blockId = traineePair ? null : (input.blockId ?? null);
+  let blockId = traineePair ? null : (input.blockId ?? null);
   const topicId = traineePair ? null : (input.topicId ?? null);
-  if (!(await inPair(pairId, blockId))) return { error: "That block isn't in their plan." };
-  if (!(await inPlan(pairId, topicId))) return { error: "That topic isn't in their learning plan." };
+  if (topicId) {
+    const topicRow = await resolveTopicBlock(pairId, topicId);
+    if (!topicRow) return { error: "That topic isn't in this learning plan." };
+    blockId = topicRow.blockId;
+  } else if (!(await inPair(pairId, blockId))) {
+    return { error: "That block isn't in this plan." };
+  }
   const p = await problemFor(pairId, input);
   if (p.error !== undefined) return { error: p.error };
   await db.insert(coachAssignments).values({
@@ -1159,28 +1235,69 @@ async function problemFor(pairId: string, input: { problem: string; name: string
     .select({ id: coachAssignments.id })
     .from(coachAssignments)
     .where(and(eq(coachAssignments.coachingId, pairId), eq(coachAssignments.problemKey, p.key), isNull(coachAssignments.removedAt), except ? ne(coachAssignments.id, except) : undefined));
-  if (dup) return { error: "That problem is already in their set." };
+  if (dup) return { error: "That problem is already in this set." };
   const customName = cleanText(input.name || p.name || "").slice(0, 200);
   const row = { problemKey: p.key, name: customName || known?.name || p.fallbackName, rating: known?.rating ?? null, tags: known?.tags ?? [], groupCode: p.group };
   return { ...p, row };
 }
 
 /**
- * The current coach changes an assigned problem: its link or ID (same checks
- * as `assign`, and not once the trainee opened one of its hints), name, note
- * and due date.
+ * The coach (or self-coach) changes an assigned problem: its link or ID (same
+ * checks as `assign`, and not once the trainee opened one of its hints), name,
+ * note, due date, and optionally its block/topic (aligning `blockId` to the
+ * topic's block whenever a topic is chosen).
  */
-export async function editAssignment(coach: Who, assignmentId: string, input: { problem: string; name: string; note: string; dueAt: Date | null }): Promise<Result> {
-  const [a] = await db.select({ coachingId: coachAssignments.coachingId, problemKey: coachAssignments.problemKey }).from(coachAssignments).where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
-  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "Only their current coach can edit problems." };
+export async function editAssignment(
+  coach: Who,
+  assignmentId: string,
+  input: { problem: string; name: string; note: string; dueAt: Date | null; blockId?: string | null; topicId?: string | null },
+): Promise<Result> {
+  const [a] = await db
+    .select({
+      coachingId: coachAssignments.coachingId,
+      problemKey: coachAssignments.problemKey,
+      blockId: coachAssignments.blockId,
+      topicId: coachAssignments.topicId,
+    })
+    .from(coachAssignments)
+    .where(and(eq(coachAssignments.id, assignmentId), isNull(coachAssignments.removedAt)));
+  if (!a || !(await pairOfCoach(coach, a.coachingId))) return { error: "You don't have permission to edit this problem." };
   const p = await problemFor(a.coachingId, input, assignmentId);
   if (p.error !== undefined) return { error: p.error };
   // An opened hint marks this problem's solve "needed help" (progress.ts hintsOpened), so the problem stays.
   const [opened] = p.key === a.problemKey ? [] : await db.select({ id: coachHints.id }).from(coachHints).where(and(eq(coachHints.assignmentId, assignmentId), isNotNull(coachHints.openedAt))).limit(1);
   if (opened) return { error: "They've opened a hint on this problem, so its link can't change." };
+
+  let nextBlockId: string | null | undefined = input.blockId;
+  let nextTopicId: string | null | undefined = input.topicId;
+  if (nextTopicId !== undefined) {
+    if (nextTopicId) {
+      const topicRow = await resolveTopicBlock(a.coachingId, nextTopicId);
+      if (!topicRow) return { error: "That topic isn't in this learning plan." };
+      nextBlockId = topicRow.blockId;
+    } else if (nextBlockId !== undefined && !(await inPair(a.coachingId, nextBlockId))) {
+      return { error: "That block isn't in this plan." };
+    }
+  } else if (nextBlockId !== undefined) {
+    if (!(await inPair(a.coachingId, nextBlockId))) return { error: "That block isn't in this plan." };
+    if (a.topicId !== null && nextBlockId !== a.blockId) nextTopicId = null;
+  }
+
   // A changed link is a new item: the old one's done mark doesn't count for it.
   const doneAt = p.key === a.problemKey ? undefined : null;
-  await db.update(coachAssignments).set({ ...p.row, note: input.note || null, dueAt: input.dueAt, doneAt }).where(eq(coachAssignments.id, assignmentId));
+  const blockChanged = nextBlockId !== undefined && nextBlockId !== a.blockId;
+  await db
+    .update(coachAssignments)
+    .set({
+      ...p.row,
+      note: input.note || null,
+      dueAt: input.dueAt,
+      doneAt,
+      ...(nextBlockId !== undefined ? { blockId: nextBlockId } : {}),
+      ...(nextTopicId !== undefined ? { topicId: nextTopicId } : {}),
+      ...(blockChanged ? { position: null } : {}),
+    })
+    .where(eq(coachAssignments.id, assignmentId));
   return { ok: `Saved ${p.label}.` };
 }
 
@@ -1198,10 +1315,15 @@ export async function assignMany(
   const canCoach = await pairOfCoach(actor, pairId);
   const canTrainee = canCoach ? null : await pairOfTrainee(actor, pairId);
   if (!canCoach && !canTrainee) return { error: "Only the coach (or trainee for self items) can add problems." };
-  const effBlock = canTrainee ? null : blockId;
+  let effBlock = canTrainee ? null : blockId;
   const effTopic = canTrainee ? null : topicId;
-  if (!(await inPair(pairId, effBlock))) return { error: "That block isn't in their plan." };
-  if (!(await inPlan(pairId, effTopic))) return { error: "That topic isn't in their learning plan." };
+  if (effTopic) {
+    const topicRow = await resolveTopicBlock(pairId, effTopic);
+    if (!topicRow) return { error: "That topic isn't in this learning plan." };
+    effBlock = topicRow.blockId;
+  } else if (!(await inPair(pairId, effBlock))) {
+    return { error: "That block isn't in this plan." };
+  }
   const list = parseProblemList(text);
   if (!list.length) return { error: "Paste problem links or IDs." };
   if (list.length > MAX_PROBLEM_LIST) return { error: `Paste up to ${MAX_PROBLEM_LIST} at a time.` };
@@ -1627,6 +1749,32 @@ export async function saveRule(coach: Who, pairId: string, rule: RuleName, input
   return { ok: on ? "Saved: on." : "Saved: off." };
 }
 
+/** Atomically save both Bare Minimum and Stretch contest rules in one transaction. */
+export async function saveContestRules(
+  coach: Who,
+  pairId: string,
+  entries: { rule: RuleName; input: RuleNumbers & { on: boolean } }[],
+): Promise<Result> {
+  if (!(await pairOfCoach(coach, pairId))) return { error: "Only their current coach can set rules." };
+  await db.transaction(async (tx) => {
+    for (const { rule, input } of entries) {
+      const { on, targets: rawTargets, ...numbers } = input;
+      const norm = rawTargets ? normalizeLetterTargets(rawTargets) : null;
+      const targets = norm && Object.keys(norm).length > 0 ? norm : null;
+      const targetsJson = targets ? JSON.stringify(targets) : null;
+      const same = sql`${coachRules.count} = ${numbers.count} and ${coachRules.offset} = ${numbers.offset} and ${coachRules.days} = ${numbers.days} and ${coachRules.targets} is not distinct from ${targetsJson}::jsonb`;
+      await tx
+        .insert(coachRules)
+        .values({ coachingId: pairId, rule, ...numbers, targets, onSince: on ? sql`now()` : null })
+        .onConflictDoUpdate({
+          target: [coachRules.coachingId, coachRules.rule],
+          set: { ...numbers, targets, onSince: on ? sql`coalesce(case when ${same} then ${coachRules.onSince} end, now())` : null },
+        });
+    }
+  });
+  return { ok: "Contest rules saved." };
+}
+
 /**
  * Both rules of a pair with each one's results: for a rule that's on, every
  * live contest since it was switched on (newest first), with its result, bar
@@ -1734,15 +1882,19 @@ export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType
     if (list) list.push(a);
     else assignedByPair.set(a.pairId, [a]);
   }
-  const activeBlockByPair = new Map<string, (typeof blockRows)[number]>();
+  const activeBlocksByPair = new Map<string, (typeof blockRows)[number][]>();
   for (const b of blockRows) {
-    if (!activeBlockByPair.has(b.coachingId) && blockState(b, today) === "active") activeBlockByPair.set(b.coachingId, b);
+    if (blockState(b, today) !== "active") continue;
+    const list = activeBlocksByPair.get(b.coachingId);
+    if (list) list.push(b);
+    else activeBlocksByPair.set(b.coachingId, [b]);
   }
   return pairs.map((p) => {
     const s = solveByUser.get(p.traineeId);
     const mine = assignedByPair.get(p.id) ?? [];
-    const active = activeBlockByPair.get(p.id);
-    const inBlock = active ? mine.filter((a) => a.blockId === active.id) : [];
+    const activeBlocks = activeBlocksByPair.get(p.id) ?? [];
+    const activeIds = new Set(activeBlocks.map((b) => b.id));
+    const inBlocks = activeIds.size > 0 ? mine.filter((a) => a.blockId !== null && activeIds.has(a.blockId)) : [];
     return {
       ...p,
       trainee: p.traineeHandle,
@@ -1752,24 +1904,27 @@ export async function traineeTable(now: Date, preloadedTree?: Awaited<ReturnType
       // Only coach-assigned items trigger overdue red flags.
       overdue: mine.filter((a) => a.source === "coach" && assignmentState(a, now) === "overdue").length,
       fails: fails.get(p.id) ?? 0,
-      block: active ? { done: inBlock.filter((a) => a.solvedAt).length, total: inBlock.length } : null,
+      block: activeBlocks.length > 0 ? { done: inBlocks.filter((a) => a.solvedAt).length, total: inBlocks.length, count: activeBlocks.length } : null,
     };
   });
 }
+
+export type ActiveBlockSummary = { id: string; name: string; startsOn: string; endsOn: string; done: number; total: number };
 
 export type PairSummary = {
   open: number;
   overdue: number;
   done: number;
   total: number;
-  activeBlock: { name: string; startsOn: string; endsOn: string; done: number; total: number } | null;
+  activeBlock: ActiveBlockSummary | null;
+  activeBlocks: ActiveBlockSummary[];
   nextDue: { problemKey: string; name: string; dueAt: Date } | null;
 };
 
 /**
  * Lightweight batched plan snapshot for a set of active pairs: open/overdue/done
- * assignment counts, active training block progress, and next upcoming deadline.
- * Self-added items never inflate coach overdue flags on paired coachings.
+ * assignment counts, active training block progress (supporting overlapping blocks),
+ * and next upcoming deadline. Self-added items never inflate coach overdue flags on paired coachings.
  */
 export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<string, PairSummary>> {
   const out = new Map<string, PairSummary>();
@@ -1801,9 +1956,15 @@ export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<s
     if (list) list.push(a);
     else assignedByPair.set(a.pairId, [a]);
   }
-  const activeBlockByPair = new Map<string, (typeof blockRows)[number]>();
+  const activeBlocksByPair = new Map<string, (typeof blockRows)[number][]>();
   for (const b of blockRows) {
-    if (!activeBlockByPair.has(b.coachingId) && blockState(b, today) === "active") activeBlockByPair.set(b.coachingId, b);
+    if (blockState(b, today) !== "active") continue;
+    const list = activeBlocksByPair.get(b.coachingId);
+    if (list) list.push(b);
+    else activeBlocksByPair.set(b.coachingId, [b]);
+  }
+  for (const list of activeBlocksByPair.values()) {
+    list.sort((a, b) => a.endsOn.localeCompare(b.endsOn) || a.startsOn.localeCompare(b.startsOn));
   }
 
   for (const id of pairIds) {
@@ -1828,23 +1989,25 @@ export async function pairSummaries(pairIds: string[], now: Date): Promise<Map<s
       }
     }
 
-    const active = activeBlockByPair.get(id);
-    const inBlock = active ? mine.filter((a) => a.blockId === active.id) : [];
+    const activeBlocks: ActiveBlockSummary[] = (activeBlocksByPair.get(id) ?? []).map((b) => {
+      const inBlock = mine.filter((a) => a.blockId === b.id);
+      return {
+        id: b.id,
+        name: b.name,
+        startsOn: b.startsOn,
+        endsOn: b.endsOn,
+        done: inBlock.filter((a) => a.solvedAt).length,
+        total: inBlock.length,
+      };
+    });
 
     out.set(id, {
       open,
       overdue,
       done,
       total: mine.length,
-      activeBlock: active
-        ? {
-            name: active.name,
-            startsOn: active.startsOn,
-            endsOn: active.endsOn,
-            done: inBlock.filter((a) => a.solvedAt).length,
-            total: inBlock.length,
-          }
-        : null,
+      activeBlock: activeBlocks[0] ?? null,
+      activeBlocks,
       nextDue,
     });
   }

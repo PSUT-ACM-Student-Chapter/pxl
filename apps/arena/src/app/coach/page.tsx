@@ -175,6 +175,7 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
               done: sum.done,
               total: sum.total,
               activeBlock: sum.activeBlock,
+              activeBlockCount: sum.activeBlocks.length,
               nextDueLabel: sum.nextDue ? dateTimeFmt.format(sum.nextDue.dueAt) : null,
             }
           : null,
@@ -662,9 +663,13 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                       </div>
                     </Card>
                     <Card padding="sm">
-                      <div className="font-mono text-[11px] font-semibold uppercase text-ink/65">Active Block</div>
+                      <div className="font-mono text-[11px] font-semibold uppercase text-ink/65">
+                        {mySummary.activeBlocks.length > 1
+                          ? `Active Blocks (${mySummary.activeBlocks.length})`
+                          : "Active Block"}
+                      </div>
                       {mySummary.activeBlock ? (
-                        <div className="mt-1.5">
+                        <div className="mt-1.5 space-y-1">
                           <Meter
                             label={mySummary.activeBlock.name}
                             value={mySummary.activeBlock.done}
@@ -673,6 +678,11 @@ export default async function CoachPage({ searchParams }: PageProps<"/coach">) {
                           >
                             {mySummary.activeBlock.done}/{mySummary.activeBlock.total}
                           </Meter>
+                          {mySummary.activeBlocks.length > 1 && (
+                            <p className="font-mono text-[11px] text-ink/65">
+                              +{mySummary.activeBlocks.length - 1} more running
+                            </p>
+                          )}
                         </div>
                       ) : (
                         <p className="mt-1 text-xs text-ink/65">None yet</p>

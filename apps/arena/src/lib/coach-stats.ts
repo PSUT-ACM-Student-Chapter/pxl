@@ -141,17 +141,19 @@ export function blockState(b: Block, today: string): BlockState {
 
 const isDay = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
 
+export const MAX_BLOCK_DAYS = 365;
+
 /**
- * Why a block can't have these dates (null if it can): real days, 14 to 28
- * days long counting both ends, and no overlap with the pair's other blocks
- * (`b.id` leaves out the block itself when it's re-dated).
+ * Why a block can't have these dates (null if it can): real days, end on or
+ * after start, and up to `MAX_BLOCK_DAYS` long. Overlapping blocks are allowed
+ * so coaches and students can run parallel training tracks.
  */
-export function blockProblem(b: Block & { id?: string }, others: (Block & { id: string; name: string })[]) {
+export function blockProblem(b: Block & { id?: string }, _others?: (Block & { id: string; name: string })[]) {
   if (!isDay(b.startsOn) || !isDay(b.endsOn)) return "Pick a start and an end date.";
   const days = daysBetween(b.startsOn, b.endsOn) + 1;
-  if (days < 14 || days > 28) return "A block is 14 to 28 days long.";
-  const clash = others.find((o) => o.id !== b.id && b.startsOn <= o.endsOn && o.startsOn <= b.endsOn);
-  return clash ? `It overlaps "${clash.name}".` : null;
+  if (days < 1) return "End date must be on or after the start date.";
+  if (days > MAX_BLOCK_DAYS) return `A block can be up to ${MAX_BLOCK_DAYS} days long.`;
+  return null;
 }
 
 /**
@@ -163,7 +165,13 @@ export function byBlock<B extends Block & { id: string }, T extends { blockId: s
   const rank = { active: 0, upcoming: 1, past: 2 } as const;
   const groups = blocks
     .map((block) => ({ block, state: blockState(block, today) as BlockState | null, items: items.filter((i) => i.blockId === block.id) }))
-    .sort((a, b) => rank[a.state!] - rank[b.state!] || (a.state === "past" ? b.block.startsOn.localeCompare(a.block.startsOn) : a.block.startsOn.localeCompare(b.block.startsOn)));
+    .sort((a, b) => {
+      const r = rank[a.state!] - rank[b.state!];
+      if (r !== 0) return r;
+      if (a.state === "active") return a.block.endsOn.localeCompare(b.block.endsOn) || a.block.startsOn.localeCompare(b.block.startsOn);
+      if (a.state === "past") return b.block.endsOn.localeCompare(a.block.endsOn) || b.block.startsOn.localeCompare(a.block.startsOn);
+      return a.block.startsOn.localeCompare(b.block.startsOn) || a.block.endsOn.localeCompare(b.block.endsOn);
+    });
   const loose = items.filter((i) => !blocks.some((b) => b.id === i.blockId));
   return [...groups, ...(loose.length || !blocks.length ? [{ block: null, state: null, items: loose }] : [])];
 }
@@ -184,7 +192,8 @@ export function blockReport(
   const from = ammanMidnight(b.startsOn).getTime();
   const end = ammanMidnight(addDaysKey(b.endsOn, 1)).getTime();
   const to = Math.min(end, now.getTime());
-  const ratingAt = (t: number) => data.history.filter((h) => h.at.getTime() < t).sort((x, y) => y.at.getTime() - x.at.getTime())[0]?.newRating ?? null;
+  const sortedHistory = [...data.history].sort((x, y) => y.at.getTime() - x.at.getTime());
+  const ratingAt = (t: number) => sortedHistory.find((h) => h.at.getTime() < t)?.newRating ?? null;
   const period = (f: number, t: number): Period => {
     const list = data.solves.filter((s) => s.solvedAt.getTime() >= f && s.solvedAt.getTime() < t);
     const rated = list.flatMap((s) => (s.rating ? [s.rating] : []));
@@ -408,7 +417,7 @@ export function isLetterRule(rule: Pick<RuleNumbers, "targets">): boolean {
   return Boolean(rule.targets && Object.keys(rule.targets).length > 0);
 }
 
-export const RULE_NAMES = ["stretch", "minimum"] as const;
+export const RULE_NAMES = ["minimum", "stretch"] as const;
 export type RuleName = (typeof RULE_NAMES)[number];
 /**
  * A rule's settings. Each rule runs either By Rating (`targets` null) or By Letter (`targets` non-empty):
@@ -424,6 +433,44 @@ export const RULE_DEFAULTS: Record<RuleName, RuleNumbers> = {
 export type RuleSettings = RuleNumbers & { rule: RuleName };
 // "none": not judged (too few qualifying problems, or an unconfigured division in By Letter mode).
 export type RuleResult = "pass" | "fail" | "open" | "none";
+
+/**
+ * Why a combined Bare Minimum + Stretch contest-rules configuration is invalid
+ * (null when valid). Enforces at least one division target when a letter rule
+ * is ON, and requires Stretch targets to be strictly higher than Bare Minimum.
+ */
+export function contestRulesProblem(input: {
+  mode: "rating" | "letter";
+  minOn: boolean;
+  minOffset: number;
+  minTargets: LetterTargets | null;
+  stretchOn: boolean;
+  stretchOffset: number;
+  stretchTargets: LetterTargets | null;
+}): string | null {
+  if (input.mode === "letter") {
+    if (input.minOn && Object.keys(input.minTargets ?? {}).length === 0) {
+      return "Pick at least one division letter for Bare Minimum.";
+    }
+    if (input.stretchOn && Object.keys(input.stretchTargets ?? {}).length === 0) {
+      return "Pick at least one division letter for Stretch.";
+    }
+    if (input.minOn && input.stretchOn && input.minTargets && input.stretchTargets) {
+      for (const { id, label } of CONTEST_TYPES) {
+        const m = input.minTargets[id];
+        const s = input.stretchTargets[id];
+        if (m && s && s <= m) {
+          return `Stretch letter for ${label} must be higher than Bare Minimum (${m}).`;
+        }
+      }
+    }
+    return null;
+  }
+  if (input.minOn && input.stretchOn && input.stretchOffset <= input.minOffset) {
+    return "Stretch rating target should be higher than Bare Minimum.";
+  }
+  return null;
+}
 
 /** A contest the trainee took part in live, with each of its problems: rating, tried during it, first solved when. */
 export type ContestTaken = {
@@ -760,7 +807,7 @@ export function upsolveByLetter(contests: EvaluatedRuleContest[]): { rows: Lette
 // ---------------------------------------------------------------------------
 
 /** One active pair's row: days since the last solve (null: never), solves in 14 days, overdue assignments, rule FAILs in 30 days, the active block's done/total. */
-export type TraineeRow = { trainee: string | null; coach: string | null; daysSince: number | null; solves14: number; overdue: number; fails: number; block: { done: number; total: number } | null };
+export type TraineeRow = { trainee: string | null; coach: string | null; daysSince: number | null; solves14: number; overdue: number; fails: number; block: { done: number; total: number; count?: number } | null };
 
 /** Which of a row's numbers are red flags. */
 export function traineeFlags(r: TraineeRow) {
@@ -807,14 +854,30 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
   now: Date,
 ) {
   const today = dayKey(now);
-  const block = data.blocks.find((b) => blockState(b, today) === "active");
-  const inBlock = block ? data.set.filter((a) => a.blockId === block.id) : [];
+  const activeBlocks = data.blocks
+    .filter((b) => blockState(b, today) === "active")
+    .sort((x, y) => x.endsOn.localeCompare(y.endsOn) || x.startsOn.localeCompare(y.startsOn))
+    .map((block) => {
+      const inBlock = data.set.filter((a) => a.blockId === block.id);
+      return {
+        block,
+        daysLeft: daysBetween(today, block.endsOn) + 1,
+        done: inBlock.filter((a) => a.solvedAt).length,
+        total: inBlock.length,
+      };
+    });
   const due = (a: A) => a.dueAt?.getTime() ?? Infinity;
   const byDue = (x: A, y: A) => due(x) - due(y) || x.assignedAt.getTime() - y.assignedAt.getTime();
+  const openSorted = data.set.filter((a) => assignmentState(a, now) === "open").sort(byDue);
+  const upcomingBlocks = data.blocks
+    .filter((b) => blockState(b, today) === "upcoming")
+    .sort((x, y) => x.startsOn.localeCompare(y.startsOn));
   return {
-    active: block ? { block, daysLeft: daysBetween(today, block.endsOn) + 1, done: inBlock.filter((a) => a.solvedAt).length, total: inBlock.length } : null,
+    active: activeBlocks[0] ?? null,
+    activeBlocks,
     overdue: data.set.filter((a) => assignmentState(a, now) === "overdue").sort(byDue),
-    next: data.set.filter((a) => assignmentState(a, now) === "open").sort(byDue)[0] ?? null,
+    next: openSorted[0] ?? null,
+    upNext: openSorted.slice(0, 5),
     windows: data.rules
       .flatMap((r) =>
         r.contests
@@ -826,7 +889,8 @@ export function roadmap<B extends Block & { id: string }, A extends Planned, C e
       )
       .filter((w) => w.left > 0)
       .sort((x, y) => x.deadline.getTime() - y.deadline.getTime()),
-    upcoming: data.blocks.filter((b) => blockState(b, today) === "upcoming").sort((x, y) => x.startsOn.localeCompare(y.startsOn))[0] ?? null,
+    upcoming: upcomingBlocks[0] ?? null,
+    upcomingBlocks,
   };
 }
 
@@ -875,8 +939,11 @@ export function frameWindow(frame: string, now: Date, o: { pairStart?: Date | nu
   let to = now;
   if (frame === "7d" || frame === "30d" || frame === "90d") from = ammanMidnight(addDaysKey(today, 1 - parseInt(frame)));
   else if (frame === "pair" && o.pairStart) from = o.pairStart;
-  else if (frame === "block" && o.block) from = ammanMidnight(o.block.startsOn);
-  else if (frame === "custom" && o.from && o.to && DATE_RE.test(o.from) && DATE_RE.test(o.to) && o.from <= o.to && o.from <= today) {
+  else if (frame === "block" && o.block && o.block.startsOn <= today) {
+    from = ammanMidnight(o.block.startsOn);
+    const end = ammanMidnight(addDaysKey(o.block.endsOn, 1));
+    if (end < now) to = end;
+  } else if (frame === "custom" && o.from && o.to && DATE_RE.test(o.from) && DATE_RE.test(o.to) && o.from <= o.to && o.from <= today) {
     from = ammanMidnight(o.from);
     const end = ammanMidnight(addDaysKey(o.to, 1));
     if (end < now) to = end;
