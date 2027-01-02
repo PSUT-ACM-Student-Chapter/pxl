@@ -15,12 +15,17 @@ export function buildVerdictMemoKey(input: {
   language: string;
   judgeSpecHash: string;
   toolchainHash?: string | null;
+  filename?: string | null;
 }): string {
+  const lang = input.language.trim().toLowerCase();
+  const normalizedFilename =
+    lang === "java" && input.filename ? input.filename.trim() : "";
   const canonical = [
     input.sourceSha256.trim().toLowerCase(),
-    input.language.trim().toLowerCase(),
+    lang,
     input.judgeSpecHash.trim().toLowerCase(),
     (input.toolchainHash ?? "").trim().toLowerCase(),
+    ...(normalizedFilename ? [normalizedFilename] : []),
   ].join("|");
   return createHash("sha256").update(canonical).digest("hex");
 }

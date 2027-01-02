@@ -162,7 +162,8 @@ export function SubmissionDetailClient({
 
   const isStaff = data.scope === "staff";
   const isPublicAc = data.scope === "public_ac";
-  const isHybrid = data.judgingMode === "auto_manual";
+  const isHybrid = data.judgingMode === "auto_manual" || data.judgingMode === "manual";
+  const isPureManual = data.judgingMode === "manual";
   const isUnreviewedHybrid = !isStaff && !isPublicAc && isHybrid && !data.manualReview;
 
   const tcByOrdinal = useMemo(
@@ -406,7 +407,7 @@ export function SubmissionDetailClient({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="font-mono text-xs font-black uppercase text-title">
-                HYBRID MANUAL VERDICT
+                {isPureManual ? "MANUAL VERDICT" : "HYBRID MANUAL VERDICT"}
               </p>
               <p className="font-term text-sm text-ink/80">
                 {data.manualReview ? (

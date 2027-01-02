@@ -538,6 +538,24 @@ export function isManualJudgingMode(mode: IcpcJudgingMode | null | undefined): b
   return mode === "auto_manual" || mode === "manual";
 }
 
+const PENALTY_EXCLUDED_VERDICTS = new Set([
+  "CE",
+  "JUDGE_ERROR",
+  "JE",
+  "IE",
+  "INTERNAL_ERROR",
+  "SYSTEM_ERROR",
+]);
+
+/**
+ * Standard ICPC penalty exclusion: Compilation Errors (CE) and judge infrastructure
+ * errors (JUDGE_ERROR / JE / IE) never incur a +20 min wrong-attempt penalty.
+ */
+export function isPenaltyExcludedVerdict(verdict: string | null | undefined): boolean {
+  if (!verdict) return false;
+  return PENALTY_EXCLUDED_VERDICTS.has(verdict.trim().toUpperCase());
+}
+
 /** Format elapsed contest milliseconds as `H:MM:SS` (matching CLICS `contest_time`). */
 export function formatContestClock(elapsedMs: number): string {
   const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
@@ -786,8 +804,8 @@ export function computeContestScoreboard(params: {
       if (isOfficialTeam && !team.isDisqualified && !firstSolveByProblem.has(prob.id)) {
         firstSolveByProblem.set(prob.id, { teamId: team.id, ms: subMs });
       }
-    } else if (rawVerdict !== "CE") {
-      // Standard ICPC rule: CE does not incur a penalty attempt.
+    } else if (!isPenaltyExcludedVerdict(rawVerdict)) {
+      // Standard ICPC rule: CE and JUDGE_ERROR do not incur a penalty attempt.
       cell.attempts++;
     }
   }

@@ -39,6 +39,7 @@ import {
   appendClusterEvent,
   awardNativeBalloonIfEligible,
   findReusableMemoJudgement,
+  invalidateNativeTeamSubmissionsCache,
   nextLocalHlc,
   revokeNativeUndeliveredBalloonIfNeeded,
   type ReusableMemoJudgement,
@@ -51,6 +52,7 @@ import {
 } from "./icpc-native-ops";
 import { resolveEffectiveVerdict, resolveProblemJudgingMode } from "./icpc-rules";
 import { bumpIcpcCacheGen } from "./icpc-runtime-cache";
+import { invalidateIncrementalScoreboard } from "./icpc-scoreboard-delta";
 import { listContestWorkers } from "./icpc-worker-scheduler";
 import { notifyWorkersOfNewJob } from "./icpc-worker-wakeups";
 
@@ -1065,6 +1067,7 @@ export async function commitTestcasePreview(params: {
             reason: "rejudge",
             submissionId: s.id,
             problemId: prob.id,
+            problemRevisionId: insertedRev.id,
             language: s.language,
             filename: s.filename,
             sourceSha256: s.sourceSha256,
@@ -1136,6 +1139,8 @@ export async function commitTestcasePreview(params: {
 
   bumpCasRevisionGen();
   bumpIcpcCacheGen();
+  invalidateIncrementalScoreboard(params.contestId);
+  invalidateNativeTeamSubmissionsCache(params.contestId);
   invalidateJudgeConsoleCache(params.contestId);
   const { invalidatePrewarmTargetsCache } = await import("./cas-gc");
   invalidatePrewarmTargetsCache(params.contestId);
@@ -1189,12 +1194,16 @@ export async function enqueueSurgicalRejudge(params: {
   untilIso?: string | null;
   forceFreshRun?: boolean;
   requiredPool?: "official" | "reference";
+  onlyOutdatedSpec?: boolean;
+  cursorSubmittedAtIso?: string | null;
+  cursorSubmissionId?: string | null;
 }): Promise<{
   matched: number;
   enqueued: number;
   memoApplied: number;
   skippedLocked: number;
   truncated: boolean;
+  nextCursor: { submittedAtIso: string; submissionId: string } | null;
 }> {
   const cleanVerdicts = (params.verdicts ?? [])
     .map((v) => v.trim().toUpperCase())
@@ -1205,13 +1214,15 @@ export async function enqueueSurgicalRejudge(params: {
     cleanVerdicts.length > 0 ||
     Boolean(params.language?.trim()) ||
     Boolean(params.sinceIso) ||
-    Boolean(params.untilIso);
+    Boolean(params.untilIso) ||
+    Boolean(params.onlyOutdatedSpec);
 
   if (!hasFilter) {
     throw new Error("Select at least one filter (verdict, problem, language, or time window) before rejudging.");
   }
 
-  if (params.requiredPool === "reference") {
+  const targetPool: "official" | "reference" = params.requiredPool ?? "official";
+  if (targetPool === "reference") {
     const fleet = await listContestWorkers(params.contestId);
     if (fleet.referenceOnlineCount <= 0) {
       throw new Error(
@@ -1241,6 +1252,29 @@ export async function enqueueSurgicalRejudge(params: {
     const d = new Date(params.untilIso);
     if (Number.isFinite(d.getTime())) conditions.push(lte(icpcSubmissions.submittedAt, d));
   }
+  if (params.cursorSubmittedAtIso && params.cursorSubmissionId) {
+    const cursorDate = new Date(params.cursorSubmittedAtIso);
+    if (Number.isFinite(cursorDate.getTime())) {
+      const cursorIso = cursorDate.toISOString();
+      conditions.push(
+        sql`(${icpcSubmissions.submittedAt}, ${icpcSubmissions.id}) < (${cursorIso}::timestamptz, ${params.cursorSubmissionId})`,
+      );
+    }
+  }
+  if (params.onlyOutdatedSpec) {
+    conditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM icpc_problems p
+        WHERE p.id = ${icpcSubmissions.problemId}
+          AND p.judge_spec_hash IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM icpc_judgements j
+            WHERE j.id = ${icpcSubmissions.autoJudgementId}
+              AND j.judge_spec_hash = p.judge_spec_hash
+          )
+      )`,
+    );
+  }
 
   const [contestRow, subsRaw, problems] = await Promise.all([
     db
@@ -1265,13 +1299,14 @@ export async function enqueueSurgicalRejudge(params: {
       })
       .from(icpcSubmissions)
       .where(and(...conditions))
-      .orderBy(desc(icpcSubmissions.submittedAt))
+      .orderBy(desc(icpcSubmissions.submittedAt), desc(icpcSubmissions.id))
       .limit(MAX_REJUDGE_BATCH + 1),
     db
       .select({
         id: icpcProblems.id,
         letter: icpcProblems.letter,
         judgingMode: icpcProblems.judgingMode,
+        activeRevisionId: icpcProblems.activeRevisionId,
         manifestSha256: icpcProblems.manifestSha256,
         judgeSpecHash: icpcProblems.judgeSpecHash,
         timeLimitMs: icpcProblems.timeLimitMs,
@@ -1283,6 +1318,10 @@ export async function enqueueSurgicalRejudge(params: {
 
   const truncated = subsRaw.length > MAX_REJUDGE_BATCH;
   const subs = subsRaw.slice(0, MAX_REJUDGE_BATCH);
+  const lastSub = truncated ? subs[subs.length - 1] : null;
+  const nextCursor = lastSub
+    ? { submittedAtIso: lastSub.submittedAt.toISOString(), submissionId: lastSub.id }
+    : null;
   const probMap = new Map(problems.map((p) => [p.id, p]));
   const now = new Date();
   let skippedLocked = 0;
@@ -1290,6 +1329,10 @@ export async function enqueueSurgicalRejudge(params: {
   let balloonChanged = false;
   const jobs: Array<typeof judgeJobs.$inferInsert> = [];
   const memoCache = new Map<string, ReusableMemoJudgement | null>();
+  const deferredBalloonAwardsByKey = new Map<
+    string,
+    { teamId: string; problemId: string; submissionId: string; solvedAt: Date }
+  >();
 
   for (const s of subs) {
     if (s.verdictSource === "manual_locked") {
@@ -1297,11 +1340,13 @@ export async function enqueueSurgicalRejudge(params: {
       continue;
     }
     const prob = probMap.get(s.problemId);
-    if (!prob) continue;
+    if (!prob || !prob.manifestSha256) continue;
+    const effectiveMode = resolveProblemJudgingMode(contestRow?.judgingMode ?? "auto", prob.judgingMode);
+    if (effectiveMode === "manual") continue;
 
     // When forceFreshRun is false, reuse an existing verified memoized judgement on the active judgeSpecHash!
-    if (!params.forceFreshRun && prob.judgeSpecHash && s.sourceSha256 && params.requiredPool !== "reference") {
-      const cacheKey = `${prob.id}:${s.language}:${s.sourceSha256}`;
+    if (!params.forceFreshRun && prob.judgeSpecHash && s.sourceSha256 && targetPool !== "reference") {
+      const cacheKey = `${prob.id}:${s.language}:${s.sourceSha256}:${s.language === "java" ? s.filename.trim() : ""}`;
       let memo: ReusableMemoJudgement | null;
       if (memoCache.has(cacheKey)) {
         memo = memoCache.get(cacheKey) ?? null;
@@ -1311,13 +1356,13 @@ export async function enqueueSurgicalRejudge(params: {
           problemId: prob.id,
           sourceSha256: s.sourceSha256,
           language: s.language,
+          filename: s.filename,
           judgeSpecHash: prob.judgeSpecHash,
           timeLimitMs: prob.timeLimitMs,
         });
         memoCache.set(cacheKey, memo);
       }
       if (memo) {
-        const effectiveMode = resolveProblemJudgingMode(contestRow?.judgingMode ?? "auto", prob.judgingMode);
         const judgementId = newUlid(now.getTime());
         const txApply = await db.transaction(async (tx) => {
           await tx.execute(sql`SELECT id FROM icpc_submissions WHERE id = ${s.id} FOR UPDATE`);
@@ -1368,25 +1413,34 @@ export async function enqueueSurgicalRejudge(params: {
             })
             .where(eq(icpcSubmissions.id, s.id));
 
+          await appendClusterEvent(tx, {
+            contestId: params.contestId,
+            eventType: "judgement_completed",
+            payload: {
+              judgementId,
+              submissionId: s.id,
+              problemId: prob.id,
+              problemRevisionId: memo.problemRevisionId ?? null,
+              problemRevision: memo.problemRevision,
+              workerId: "memo-cache",
+              attemptEpoch: 0,
+              isReferenceVerified: memo.isReferenceVerified,
+              verdict: memo.verdict,
+              effectiveVerdict: nextEffective,
+              maxCpuMs: memo.maxCpuMs,
+              rawCpuMs: memo.rawCpuMs,
+              maxMemoryKb: memo.maxMemoryKb,
+            },
+          });
+
           let changed = false;
-          if (s.teamId) {
-            if (nextEffective === "AC") {
-              changed = await awardNativeBalloonIfEligible(tx, {
-                contestId: params.contestId,
-                teamId: s.teamId,
-                problemId: prob.id,
-                submissionId: s.id,
-                solvedAt: s.submittedAt,
-                balloonRules: contestRow?.balloonRules,
-              });
-            } else if (fresh.effectiveVerdict === "AC") {
-              changed = await revokeNativeUndeliveredBalloonIfNeeded(tx, {
-                contestId: params.contestId,
-                teamId: s.teamId,
-                problemId: prob.id,
-                excludeSubmissionId: s.id,
-              });
-            }
+          if (s.teamId && nextEffective !== "AC" && fresh.effectiveVerdict === "AC") {
+            changed = await revokeNativeUndeliveredBalloonIfNeeded(tx, {
+              contestId: params.contestId,
+              teamId: s.teamId,
+              problemId: prob.id,
+              excludeSubmissionId: s.id,
+            });
           }
           return { applied: true as const, locked: false, nextEffective, changed };
         });
@@ -1397,6 +1451,22 @@ export async function enqueueSurgicalRejudge(params: {
         }
         if (txApply.applied) {
           if (txApply.changed) balloonChanged = true;
+          if (s.teamId && txApply.nextEffective === "AC") {
+            const tpKey = `${s.teamId}:${prob.id}`;
+            const existing = deferredBalloonAwardsByKey.get(tpKey);
+            if (
+              !existing ||
+              s.submittedAt.getTime() < existing.solvedAt.getTime() ||
+              (s.submittedAt.getTime() === existing.solvedAt.getTime() && s.id < existing.submissionId)
+            ) {
+              deferredBalloonAwardsByKey.set(tpKey, {
+                teamId: s.teamId,
+                problemId: prob.id,
+                submissionId: s.id,
+                solvedAt: s.submittedAt,
+              });
+            }
+          }
           publishIcpcContestantEvent({
             type: "submission_verdict",
             contestId: params.contestId,
@@ -1422,11 +1492,12 @@ export async function enqueueSurgicalRejudge(params: {
       problemId: s.problemId,
       teamId: s.teamId,
       priority: 1, // P1 rejudge queue
-      requiredPool: params.requiredPool ?? "official",
+      requiredPool: targetPool,
       payloadJson: {
         reason: "rejudge",
         submissionId: s.id,
         problemId: s.problemId,
+        problemRevisionId: prob.activeRevisionId ?? null,
         language: s.language,
         filename: s.filename,
         sourceSha256: s.sourceSha256,
@@ -1438,6 +1509,26 @@ export async function enqueueSurgicalRejudge(params: {
       },
       status: "queued",
       stage: "queued",
+    });
+  }
+
+  if (deferredBalloonAwardsByKey.size > 0) {
+    const orderedAwards = [...deferredBalloonAwardsByKey.values()].sort((a, b) => {
+      const diff = a.solvedAt.getTime() - b.solvedAt.getTime();
+      return diff !== 0 ? diff : a.submissionId.localeCompare(b.submissionId);
+    });
+    await db.transaction(async (tx) => {
+      for (const award of orderedAwards) {
+        const ok = await awardNativeBalloonIfEligible(tx, {
+          contestId: params.contestId,
+          teamId: award.teamId,
+          problemId: award.problemId,
+          submissionId: award.submissionId,
+          solvedAt: award.solvedAt,
+          balloonRules: contestRow?.balloonRules,
+        });
+        if (ok) balloonChanged = true;
+      }
     });
   }
 
@@ -1455,23 +1546,25 @@ export async function enqueueSurgicalRejudge(params: {
 
   if (memoApplied > 0) {
     bumpIcpcCacheGen();
+    invalidateIncrementalScoreboard(params.contestId);
+    invalidateNativeTeamSubmissionsCache(params.contestId);
     invalidateJudgeConsoleCache(params.contestId);
     if (balloonChanged) invalidateBalloonQueueCache(params.contestId);
     publishIcpcJudgeEvent({ type: "verdict", contestId: params.contestId });
   }
   if (enqueued > 0) {
-    notifyWorkersOfNewJob({ requiredPool: "official", contestId: params.contestId, count: Math.min(32, enqueued) });
+    notifyWorkersOfNewJob({ requiredPool: targetPool, contestId: params.contestId, count: Math.min(32, enqueued) });
     if (isCoordinatorEnabled()) {
       const batch = buildCoordinatorTickets(
         jobs.filter((j) => insertedIds.has(j.id)),
-        { kind: "submission", requiredPool: "official" },
+        { kind: "submission", requiredPool: targetPool },
       );
       if (batch.length > 0) {
         void pushCoordinatorTicketsBatch(batch).catch(() => {});
       }
     }
   }
-  return { matched: subs.length, enqueued, memoApplied, skippedLocked, truncated };
+  return { matched: subs.length, enqueued, memoApplied, skippedLocked, truncated, nextCursor };
 }
 
 export async function cancelQueuedRejudges(contestId: string): Promise<number> {

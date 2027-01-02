@@ -29,6 +29,33 @@ describe("icpc-native-ops", () => {
     });
     assert.equal(k1, k2);
     assert.notEqual(k1, k3);
+
+    const javaMain = buildVerdictMemoKey({
+      sourceSha256: "a".repeat(64),
+      language: "java",
+      judgeSpecHash: "b".repeat(64),
+      filename: "Main.java",
+    });
+    const javaSolution = buildVerdictMemoKey({
+      sourceSha256: "a".repeat(64),
+      language: "java",
+      judgeSpecHash: "b".repeat(64),
+      filename: "Solution.java",
+    });
+    const cppA = buildVerdictMemoKey({
+      sourceSha256: "a".repeat(64),
+      language: "cpp",
+      judgeSpecHash: "b".repeat(64),
+      filename: "a.cpp",
+    });
+    const cppB = buildVerdictMemoKey({
+      sourceSha256: "a".repeat(64),
+      language: "cpp",
+      judgeSpecHash: "b".repeat(64),
+      filename: "b.cpp",
+    });
+    assert.notEqual(javaMain, javaSolution);
+    assert.equal(cppA, cppB);
   });
 
   it("computes Shadow Mode verdict parity and isolates mismatches", () => {

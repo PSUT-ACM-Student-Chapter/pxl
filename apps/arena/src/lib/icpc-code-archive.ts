@@ -2,7 +2,9 @@ import "server-only";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
   db,
+  icpcContests,
   icpcSubmissionArchives,
+  icpcSubmissions,
   icpcTeamFiles,
   icpcTeamMembers,
   icpcTeams,
@@ -10,7 +12,6 @@ import {
   ideContestParticipants,
   ideContestSessions,
   ideContestSnapshots,
-  type icpcContests,
 } from "@/db";
 import { getIcpcContestProblemsCached } from "./icpc";
 import {
@@ -30,7 +31,9 @@ import {
   type TeamWorkspaceFileItem,
 } from "./icpc-code-policy";
 import { getCachedContestReviewsBySub } from "./icpc-control-plane";
+import { isNativeBackedContest } from "./icpc-native-judge";
 import {
+  formatContestClock,
   hasAnyManualJudgingProblem,
   resolveEffectiveVerdict,
   resolveProblemJudgingMode,
@@ -348,7 +351,9 @@ export async function loadTeamWorkspaceFiles(
 type ContestForArchive = Pick<
   typeof icpcContests.$inferSelect,
   "id" | "slug" | "title" | "domjudgeContestId" | "judgingMode" | "ideContestSessionId"
->;
+> & {
+  judgeBackend?: (typeof icpcContests.$inferSelect)["judgeBackend"] | null;
+};
 
 async function runBounded<T, R>(
   items: readonly T[],
@@ -406,6 +411,71 @@ export async function loadTeamSubmissionsArchive(
   }
 
   const run = async (): Promise<TeamSubmissionArchiveItem[]> => {
+    if (isNativeBackedContest(contest.judgeBackend)) {
+      const deferSourceFetch = Boolean(opts?.includeSource && opts?.bestPerProblemOnly);
+      const [nativeRows, problems] = await Promise.all([
+        db
+          .select({
+            id: icpcSubmissions.id,
+            problemId: icpcSubmissions.problemId,
+            language: icpcSubmissions.language,
+            filename: icpcSubmissions.filename,
+            effectiveVerdict: icpcSubmissions.effectiveVerdict,
+            maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+            contestTimeMs: icpcSubmissions.contestTimeMs,
+            submittedAt: icpcSubmissions.submittedAt,
+            ...(opts?.includeSource && !deferSourceFetch ? { sourceCode: icpcSubmissions.sourceCode } : {}),
+          })
+          .from(icpcSubmissions)
+          .where(
+            and(
+              eq(icpcSubmissions.contestId, contest.id),
+              eq(icpcSubmissions.teamId, teamId),
+            ),
+          )
+          .orderBy(desc(icpcSubmissions.submittedAt), desc(icpcSubmissions.id)),
+        getIcpcContestProblemsCached(contest.id),
+      ]);
+
+      const probById = new Map(problems.map((p) => [p.id, p]));
+      const mapped: TeamSubmissionArchiveItem[] = nativeRows.map((r) => {
+        const p = probById.get(r.problemId) ?? null;
+        const rawCode = "sourceCode" in r && typeof r.sourceCode === "string" ? r.sourceCode : null;
+        return {
+          id: r.id,
+          problemId: r.problemId,
+          problemLetter: p?.letter ?? "?",
+          problemTitle: p?.title ?? "Problem",
+          language: normalizeTeamFileLanguage(r.language),
+          filename: r.filename || `solution.${fileExtensionForLanguage(r.language)}`,
+          verdict: r.effectiveVerdict ?? "PENDING",
+          maxRunTimeMs: r.maxRunTimeMs ?? null,
+          contestTime: formatContestClock(r.contestTimeMs ?? 0),
+          submittedAt: r.submittedAt.toISOString(),
+          code: opts?.includeSource && !deferSourceFetch && rawCode !== null ? rawCode.slice(0, 128_000) : null,
+        };
+      });
+
+      const target = opts?.bestPerProblemOnly ? selectBestSubmissionPerProblem(mapped) : mapped;
+      if (deferSourceFetch && target.length > 0) {
+        const codeRows = await db
+          .select({ id: icpcSubmissions.id, sourceCode: icpcSubmissions.sourceCode })
+          .from(icpcSubmissions)
+          .where(
+            and(
+              eq(icpcSubmissions.contestId, contest.id),
+              eq(icpcSubmissions.teamId, teamId),
+              inArray(icpcSubmissions.id, target.map((t) => t.id)),
+            ),
+          );
+        const codeById = new Map(codeRows.map((r) => [r.id, r.sourceCode.slice(0, 128_000)]));
+        for (const item of target) {
+          item.code = codeById.get(item.id) ?? null;
+        }
+      }
+      return target;
+    }
+
     const [archivedRows, problems] = await Promise.all([
       db
         .select()
@@ -607,10 +677,75 @@ export type PublicAcceptedSubmissionItem = {
  * continues working even after DOMjudge is reset.
  */
 export async function loadPublicAcceptedSubmissions(
-  contest: Pick<typeof icpcContests.$inferSelect, "id" | "domjudgeContestId" | "judgingMode">,
+  contest: Pick<typeof icpcContests.$inferSelect, "id" | "domjudgeContestId" | "judgingMode"> & {
+    judgeBackend?: (typeof icpcContests.$inferSelect)["judgeBackend"] | null;
+  },
 ): Promise<PublicAcceptedSubmissionItem[]> {
   const key = `${contest.id}:g${getIcpcCacheGen()}`;
   return publicSolutionsCache.getOrLoad(key, PUBLIC_SOLUTIONS_TTL_MS, async () => {
+    if (isNativeBackedContest(contest.judgeBackend)) {
+      const [problems, teamRows, nativeAcRows] = await Promise.all([
+        getIcpcContestProblemsCached(contest.id),
+        db
+          .select({
+            id: icpcTeams.id,
+            name: icpcTeams.name,
+            isDisqualified: icpcTeams.isDisqualified,
+          })
+          .from(icpcTeams)
+          .where(eq(icpcTeams.contestId, contest.id)),
+        db
+          .select({
+            id: icpcSubmissions.id,
+            problemId: icpcSubmissions.problemId,
+            teamId: icpcSubmissions.teamId,
+            language: icpcSubmissions.language,
+            maxRunTimeMs: icpcSubmissions.maxRunTimeMs,
+            contestTimeMs: icpcSubmissions.contestTimeMs,
+            submittedAt: icpcSubmissions.submittedAt,
+          })
+          .from(icpcSubmissions)
+          .where(
+            and(
+              eq(icpcSubmissions.contestId, contest.id),
+              eq(icpcSubmissions.effectiveVerdict, "AC"),
+              sql`${icpcSubmissions.teamId} IS NOT NULL`,
+            ),
+          ),
+      ]);
+
+      const probById = new Map(problems.map((p) => [p.id, p]));
+      const teamById = new Map(teamRows.map((t) => [t.id, t]));
+      const items: PublicAcceptedSubmissionItem[] = [];
+      for (const r of nativeAcRows) {
+        if (!r.teamId) continue;
+        const team = teamById.get(r.teamId);
+        if (!team || team.isDisqualified) continue;
+        const p = probById.get(r.problemId) ?? null;
+        items.push({
+          id: r.id,
+          problemId: r.problemId,
+          problemLetter: p?.letter ?? "?",
+          problemTitle: p?.title ?? "Problem",
+          teamId: team.id,
+          teamName: team.name,
+          language: normalizeTeamFileLanguage(r.language),
+          maxRunTimeMs: r.maxRunTimeMs ?? null,
+          contestTime: formatContestClock(r.contestTimeMs ?? 0),
+          submittedAt: r.submittedAt.toISOString(),
+        });
+      }
+
+      return items.sort((a, b) => {
+        const letterCmp = a.problemLetter.localeCompare(b.problemLetter, undefined, { numeric: true });
+        if (letterCmp !== 0) return letterCmp;
+        const rtA = a.maxRunTimeMs ?? Number.MAX_SAFE_INTEGER;
+        const rtB = b.maxRunTimeMs ?? Number.MAX_SAFE_INTEGER;
+        if (rtA !== rtB) return rtA - rtB;
+        return a.teamName.localeCompare(b.teamName);
+      });
+    }
+
     const [problems, teamRows, archivedAcRows] = await Promise.all([
       getIcpcContestProblemsCached(contest.id),
       db
@@ -731,7 +866,7 @@ export async function loadContestCodeArchiveStats(contestId: string): Promise<{
   totalWorkspaceFiles: number;
   archivedSubmissions: number;
 }> {
-  const [[fileStats], [subStats]] = await Promise.all([
+  const [[fileStats], [subStats], [nativeSubStats], [contestRow]] = await Promise.all([
     db
       .select({
         teamsWithFiles: sql<number>`count(distinct ${icpcTeamFiles.teamId})::int`,
@@ -745,10 +880,25 @@ export async function loadContestCodeArchiveStats(contestId: string): Promise<{
       })
       .from(icpcSubmissionArchives)
       .where(eq(icpcSubmissionArchives.contestId, contestId)),
+    db
+      .select({
+        nativeSubmissions: sql<number>`count(*)::int`,
+      })
+      .from(icpcSubmissions)
+      .where(eq(icpcSubmissions.contestId, contestId)),
+    db
+      .select({ judgeBackend: icpcContests.judgeBackend })
+      .from(icpcContests)
+      .where(eq(icpcContests.id, contestId))
+      .limit(1),
   ]);
+  const archivedCount = subStats?.archivedSubmissions ?? 0;
+  const nativeCount = nativeSubStats?.nativeSubmissions ?? 0;
   return {
     teamsWithFiles: fileStats?.teamsWithFiles ?? 0,
     totalWorkspaceFiles: fileStats?.totalWorkspaceFiles ?? 0,
-    archivedSubmissions: subStats?.archivedSubmissions ?? 0,
+    archivedSubmissions: isNativeBackedContest(contestRow?.judgeBackend)
+      ? nativeCount
+      : Math.max(archivedCount, nativeCount),
   };
 }

@@ -12,6 +12,7 @@ import {
   generateHumanPasscode,
   generateSequentialUsername,
   hasAnyManualJudgingProblem,
+  isPenaltyExcludedVerdict,
   normalizePasscodeInput,
   normalizeStudentId,
   parseLabCapacities,
@@ -744,6 +745,41 @@ describe("per-problem judging mode resolution & summary", () => {
     // Live switch back to `auto` keeps finalized human decisions locked, while releasing unlocked auto verdicts:
     assert.equal(resolveEffectiveVerdict("auto", "WA", "AC", "manual_locked"), "AC");
     assert.equal(resolveEffectiveVerdict("auto", "AC", null, "auto"), "AC");
+  });
+
+  it("excludes CE and JUDGE_ERROR from wrong-attempt penalty in computeContestScoreboard", () => {
+    assert.equal(isPenaltyExcludedVerdict("CE"), true);
+    assert.equal(isPenaltyExcludedVerdict("JUDGE_ERROR"), true);
+    assert.equal(isPenaltyExcludedVerdict("JE"), true);
+    assert.equal(isPenaltyExcludedVerdict("WA"), false);
+    assert.equal(isPenaltyExcludedVerdict("TLE"), false);
+
+    const startMs = Date.parse("2026-05-01T10:00:00Z");
+    const endMs = Date.parse("2026-05-01T15:00:00Z");
+    const rows = computeContestScoreboard({
+      submissions: [
+        { id: "s1", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:05:00Z" },
+        { id: "s2", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:10:00Z" },
+        { id: "s3", teamDjId: "t1", problemDjId: "p1", timeIso: "2026-05-01T10:15:00Z" },
+      ],
+      verdicts: new Map([
+        ["s1", "JUDGE_ERROR"],
+        ["s2", "CE"],
+        ["s3", "AC"],
+      ]),
+      problems: [{ id: "prob-a", letter: "A", domjudgeProblemId: "p1" }],
+      teams: [
+        { id: "team-1", name: "Alpha", affiliation: null, isDisqualified: false, penaltyAdjustmentMin: 0, domjudgeTeamId: "t1" },
+      ],
+      contestStartsAtMs: startMs,
+      contestEndsAtMs: endMs,
+      freezeCutoffMs: null,
+      publicOnly: true,
+      actorTeamId: null,
+    });
+    assert.equal(rows[0].solved, 1);
+    assert.equal(rows[0].penalty, 15);
+    assert.equal(rows[0].problems[0].attempts, 1);
   });
 });
 

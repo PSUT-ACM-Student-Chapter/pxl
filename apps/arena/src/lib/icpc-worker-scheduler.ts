@@ -2758,12 +2758,17 @@ export async function completeJudgeJob(
 
     if (!subRow || !contestRow || !probRow) return { stale: true as const };
 
+    const effectiveProblemRevisionId =
+      typeof payload.problemRevisionId === "string" && payload.problemRevisionId.length > 0
+        ? payload.problemRevisionId
+        : probRow.activeRevisionId;
+
     // Record the immutable judgement row (1 compact DB write per submission).
     await tx.insert(icpcJudgements).values({
       id: judgementId,
       submissionId: subRow.id,
       contestId: job.contestId!,
-      problemRevisionId: probRow.activeRevisionId,
+      problemRevisionId: effectiveProblemRevisionId,
       judgeSpecHash:
         (typeof payload.judgeSpecHash === "string" ? payload.judgeSpecHash : probRow.judgeSpecHash) ?? null,
       attemptEpoch: input.attemptEpoch,
@@ -2844,7 +2849,7 @@ export async function completeJudgeJob(
         judgementId,
         submissionId: subRow.id,
         problemId: job.problemId,
-        problemRevisionId: probRow.activeRevisionId ?? null,
+        problemRevisionId: effectiveProblemRevisionId ?? null,
         problemRevision: probRow.activeRevision ?? 0,
         workerId: worker.id,
         attemptEpoch: input.attemptEpoch,
